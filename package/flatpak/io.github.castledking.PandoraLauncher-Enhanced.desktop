@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Pandora Enhanced
+GenericName=Minecraft Launcher
+Comment=A fast, native Minecraft launcher with instance, mod and server management
+Exec=pandora_launcher
+Icon=io.github.castledking.PandoraLauncher-Enhanced
+StartupWMClass=io.github.castledking.PandoraLauncher-Enhanced
+Terminal=false
+Categories=Game;
+Keywords=Games;Minecraft;Mods;Modpacks;Servers;Launcher;

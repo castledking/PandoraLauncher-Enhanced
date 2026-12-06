@@ -1680,6 +1680,12 @@ en = "Installed"
 en = "Show Older Versions"
 [system.update.install_error]
 en = "Unable to install update"
+[system.update.download]
+en = "Download"
+[system.update.flatpak_note]
+en = "This is the Flatpak version, which updates by installing the new release's .flatpak file. Download it, then open it or run flatpak install on it."
+[system.update.flatpak_downloading]
+en = "Downloading Pandora ${version: &str}. Open the .flatpak once it's downloaded to update."
 tr = "Güncelleme yüklenemedi"
 pl = "Nie można zainstalować aktualizacji"
 de = "Update konnte nicht installiert werden"

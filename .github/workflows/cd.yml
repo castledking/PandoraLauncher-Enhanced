@@ -72,8 +72,56 @@ jobs:
           name: artifacts-${{ matrix.platform.os_name }}
           path: dist/*
 
-  release:
+  # Packages the Linux binary the build job made as a Flatpak bundle, so it runs exactly what the
+  # AppImage does. Installing it pulls the runtime from Flathub; updates come from installing the
+  # next release's bundle, which the launcher offers to download
+  flatpak:
     needs: [build]
+    runs-on: ubuntu-latest
+    # A broken Flatpak build shouldn't hold back the release of everything else
+    continue-on-error: true
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:freedesktop-26.08
+      options: --privileged
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # vendor/ alone is over a gigabyte and none of it is needed here
+          sparse-checkout: |
+            package/flatpak
+            assets/icons
+
+      - name: Download the Linux build
+        uses: actions/download-artifact@v4
+        with:
+          name: artifacts-Linux-x86_64
+          path: dist
+
+      - name: Add the release to the metainfo
+        env:
+          TAG: ${{ github.event.inputs.version || github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          sed -i "s|</component>|  <releases>\n    <release version=\"$version\" date=\"$(date -u +%F)\"/>\n  </releases>\n</component>|" \
+            package/flatpak/io.github.castledking.PandoraLauncher-Enhanced.metainfo.xml
+
+      - name: Build the Flatpak
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          manifest-path: package/flatpak/io.github.castledking.PandoraLauncher-Enhanced.yml
+          bundle: PandoraLauncher-Linux-x86_64.flatpak
+          cache: false
+          upload-artifact: false
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-Linux-x86_64-Flatpak
+          path: PandoraLauncher-Linux-x86_64.flatpak
+
+  release:
+    needs: [build, flatpak]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

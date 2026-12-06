@@ -16,7 +16,7 @@ use gpui_component::{
     notification::NotificationType,
     v_flex,
 };
-use schema::pandora_update::UpdatePrompt;
+use schema::pandora_update::{UpdateInstallType, UpdatePrompt};
 
 use crate::{
     entity::{
@@ -96,7 +96,8 @@ pub fn open_update_dialog(update: PendingUpdate, data: &DataEntities, window: &m
 
 /// Updates straight away when nothing has to close first, and otherwise asks before closing it.
 pub fn start_update(update: PendingUpdate, data: &DataEntities, window: &mut Window, cx: &mut App) {
-    if running_instances(data, cx).is_empty() {
+    // Downloading a Flatpak doesn't close or restart anything
+    if running_instances(data, cx).is_empty() || is_flatpak(&update) {
         match update {
             PendingUpdate::Available(update) => install(update, &data.backend_handle, window, cx),
             PendingUpdate::Restart(restart) => restart_launcher(&restart.relaunch, window, cx),
@@ -134,7 +135,22 @@ pub fn update_installed(restart: PendingRestart, data: &DataEntities, window: &m
     });
 }
 
+/// Whether this is a Flatpak's update, which can only be downloaded for the person to install.
+pub fn is_flatpak(update: &PendingUpdate) -> bool {
+    matches!(update, PendingUpdate::Available(update) if matches!(update.install_type, UpdateInstallType::Flatpak))
+}
+
 fn install(update: UpdatePrompt, backend_handle: &BackendHandle, window: &mut Window, cx: &mut App) {
+    // Flatpak owns a Flatpak's files, so the new release's bundle is handed to the browser to
+    // download, and installing it is up to the person
+    if matches!(update.install_type, UpdateInstallType::Flatpak) {
+        cx.open_url(&update.exe.download);
+        window.close_all_dialogs(cx);
+        let message = SharedString::from(t::system::update::flatpak_downloading(&update.new_version));
+        window.push_notification((NotificationType::Info, message), cx);
+        return;
+    }
+
     RESTART_WHEN_INSTALLED.store(true, Ordering::Relaxed);
 
     let modal_action = ModalAction::default();
@@ -235,7 +251,13 @@ impl UpdateDialog {
     }
 
     fn render(&mut self, dialog: Dialog, _window: &mut Window, cx: &mut Context<Self>) -> Dialog {
-        let running = running_instances(&self.data, cx);
+        let flatpak = is_flatpak(&self.update);
+        // Nothing has to close for a Flatpak's update to be downloaded
+        let running = if flatpak {
+            Vec::new()
+        } else {
+            running_instances(&self.data, cx)
+        };
         let theme = cx.theme();
         let (radius, row_background, muted, warning, success) =
             (theme.radius, theme.secondary, theme.muted_foreground, theme.warning, theme.success);
@@ -254,7 +276,10 @@ impl UpdateDialog {
                 let summary = v_flex()
                     .child(SharedString::from(t::system::update::current(&update.old_version)))
                     .child(SharedString::from(t::system::update::new(&update.new_version)))
-                    .child(SharedString::from(size));
+                    .when(!flatpak, |this| this.child(SharedString::from(size)))
+                    .when(flatpak, |this| {
+                        this.child(div().mt_2().text_sm().text_color(muted).child(t::system::update::flatpak_note()))
+                    });
                 (SharedString::from(t::system::update::title()), summary)
             },
             PendingUpdate::Restart(restart) => {
@@ -353,6 +378,7 @@ impl UpdateDialog {
                 )))
         } else {
             let label = match (&self.update, running.is_empty()) {
+                (PendingUpdate::Available(_), _) if flatpak => t::system::update::download(),
                 (PendingUpdate::Available(_), true) => t::common::update(),
                 (PendingUpdate::Available(_), false) => t::system::update::close_and_update(),
                 (PendingUpdate::Restart(_), true) => t::system::update::restart::now(),

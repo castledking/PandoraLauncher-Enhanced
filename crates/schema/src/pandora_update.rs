@@ -2,11 +2,18 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use serde::Deserialize;
 
+/// The Flatpak attached to each release. Flatpak installs can't replace themselves, so their
+/// update prompt points here instead of installing anything.
+pub const FLATPAK_BUNDLE: &str = "PandoraLauncher-Linux-x86_64.flatpak";
+
 #[derive(Debug, Clone)]
 pub enum UpdateInstallType {
     AppImage(PathBuf),
     Executable,
     App(PathBuf),
+    /// Updated by installing the new release's [`FLATPAK_BUNDLE`], which the launcher only offers
+    /// to download.
+    Flatpak,
 }
 
 impl UpdateInstallType {
@@ -15,6 +22,7 @@ impl UpdateInstallType {
             UpdateInstallType::AppImage(..) => "appimage",
             UpdateInstallType::Executable => "executable",
             UpdateInstallType::App(..) => "app",
+            UpdateInstallType::Flatpak => "flatpak",
         }
     }
 }

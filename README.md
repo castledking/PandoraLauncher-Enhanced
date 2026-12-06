@@ -17,6 +17,18 @@ Pandora Launcher is a native Minecraft launcher focused on performance, a clean 
 - Native application with no Electron or Tauri runtime
 - No third-party metadata servers
 
+## Installing
+
+Downloads for Windows, macOS and Linux are on the [latest release](https://github.com/castledking/PandoraLauncher-Enhanced/releases/latest).
+
+On Linux there's an AppImage, a `.deb`, and a Flatpak (`PandoraLauncher-Linux-x86_64.flatpak`):
+
+```sh
+flatpak install --user PandoraLauncher-Linux-x86_64.flatpak
+```
+
+The Flatpak tells you when a new version is out; install that release's `.flatpak` the same way to update. It keeps its own data in `~/.var/app/io.github.castledking.PandoraLauncher-Enhanced`, separate from the AppImage's. Mods can be dragged in from your Downloads folder; for anywhere else, use the file picker.
+
 ## Screenshots
 
 ### Quickplay

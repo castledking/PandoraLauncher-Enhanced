@@ -314,7 +314,11 @@ impl Render for ChangelogPage {
                 Button::new("update")
                     .success()
                     .icon(PandoraIcon::Download)
-                    .label(t::common::update())
+                    .label(if update_prompt::is_flatpak(&update) {
+                        t::system::update::download()
+                    } else {
+                        t::common::update()
+                    })
                     .on_click({
                         let data = self.data.clone();
                         move |_, window, cx| update_prompt::start_update(update.clone(), &data, window, cx)

@@ -15,7 +15,9 @@ use rand::RngCore;
 use reqwest::StatusCode;
 use schema::{
     forge::VersionFragment,
-    pandora_update::{ReleaseNotes, UpdateInstallType, UpdateManifest, UpdatePrompt},
+    pandora_update::{
+        FLATPAK_BUNDLE, ReleaseNotes, UpdateInstallType, UpdateManifest, UpdateManifestExe, UpdatePrompt,
+    },
 };
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
@@ -188,13 +190,24 @@ pub async fn check_for_updates(http_client: reqwest::Client, send: FrontendHandl
     };
 
     let install_type_key = install_type.key();
-    let Some(executable) = exes.exes.get(install_type_key) else {
-        log::warn!(
-            "Unable to update, installation type \"{}\" not in {:?}",
-            install_type_key,
-            exes.exes.keys()
-        );
-        return;
+    let executable = match exes.exes.get(install_type_key) {
+        Some(executable) => executable.clone(),
+        // Nothing is downloaded or verified for a Flatpak, so the manifest doesn't list one; the
+        // prompt sends people to the release's bundle instead
+        None if matches!(install_type, UpdateInstallType::Flatpak) => UpdateManifestExe {
+            download: format!("{repository_url}/releases/download/v{}/{FLATPAK_BUNDLE}", manifest.version).into(),
+            size: 0,
+            sha1: "".into(),
+            sig: "".into(),
+        },
+        None => {
+            log::warn!(
+                "Unable to update, installation type \"{}\" not in {:?}",
+                install_type_key,
+                exes.exes.keys()
+            );
+            return;
+        },
     };
 
     send.send(MessageToFrontend::UpdateAvailable {
@@ -202,7 +215,7 @@ pub async fn check_for_updates(http_client: reqwest::Client, send: FrontendHandl
             old_version: version.into(),
             new_version: manifest.version.clone(),
             install_type,
-            exe: executable.clone(),
+            exe: executable,
         },
     });
 }
@@ -289,6 +302,7 @@ fn determine_update_install_type() -> Option<UpdateInstallType> {
         LauncherKind::AppImage => UpdateInstallType::AppImage(install.path.clone()),
         LauncherKind::MacApp => UpdateInstallType::App(install.path.clone()),
         LauncherKind::Executable => UpdateInstallType::Executable,
+        LauncherKind::Flatpak => UpdateInstallType::Flatpak,
     })
 }
 
@@ -320,6 +334,11 @@ async fn install_update_inner(
     update: UpdatePrompt,
     modal_action: ModalAction,
 ) -> Result<PathBuf, Arc<str>> {
+    // Its files are read-only and Flatpak owns them; the prompt offers the new bundle instead
+    if matches!(update.install_type, UpdateInstallType::Flatpak) {
+        return Err("A Flatpak install is updated by installing the new release's .flatpak".into());
+    }
+
     let title = format!("Downloading Pandora {}", update.new_version);
     let tracker = modal_action.push_tracker(title.into());
 
@@ -466,6 +485,7 @@ fn replace_launcher(update: UpdatePrompt, bytes: &[u8], dirs: &LauncherDirectori
             // The bundle was replaced where it was, so its executable is where ours was
             Ok(bridge::launcher::current().executable.clone())
         },
+        UpdateInstallType::Flatpak => unreachable!("refused before downloading"),
     }
 }
 

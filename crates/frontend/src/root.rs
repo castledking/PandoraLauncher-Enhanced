@@ -188,7 +188,7 @@ pub fn start_new_account_login(backend_handle: &BackendHandle, window: &mut Wind
 /// widening to read doesn't go back to being unreadable the next launch.
 fn game_output_window_options(cx: &App) -> WindowOptions {
     WindowOptions {
-        app_id: Some("PandoraLauncher".into()),
+        app_id: Some(crate::window_app_id().into()),
         window_min_size: Some(size(px(360.0), px(240.0))),
         titlebar: Some(TitlebarOptions {
             title: Some(t::system::game_output().into()),

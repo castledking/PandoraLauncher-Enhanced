@@ -2035,12 +2035,17 @@ impl BackendState {
             },
             MessageToBackend::CreateInstanceShortcut { id, path } => {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    // Not current_exe: inside an AppImage that's in a mount that's gone once it exits
-                    let executable = &bridge::launcher::current().executable;
-
-                    let args = &["--run-instance", instance.name.as_str()];
-                    let created =
-                        crate::shortcut::create_shortcut(path, &format!("Launch {}", instance.name), executable, args);
+                    // Not current_exe: inside an AppImage that's in a mount that's gone once it
+                    // exits, and inside a Flatpak a path only the sandbox has
+                    let (executable, args) =
+                        bridge::launcher::shortcut_command(&["--run-instance", instance.name.as_str()]);
+                    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                    let created = crate::shortcut::create_shortcut(
+                        path,
+                        &format!("Launch {}", instance.name),
+                        &executable,
+                        &args,
+                    );
 
                     // Remembered so it can be pointed at the new name if the instance is renamed
                     if let Some(created) = created {

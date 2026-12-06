@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.castledking.PandoraLauncher-Enhanced</id>
+  <name>Pandora Enhanced</name>
+  <summary>Fast, native Minecraft launcher with instance, mod and server management</summary>
+  <developer id="io.github.castledking">
+    <name>castledking</name>
+  </developer>
+  <metadata_license>FSFAP</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Pandora Enhanced is a fork of Pandora Launcher, a native Minecraft launcher focused on
+      performance, a clean interface, and practical tools for managing instances and game content.
+    </p>
+    <ul>
+      <li>Modrinth and CurseForge content browsing, with drag-and-drop installs</li>
+      <li>Modpack management and cross-instance file syncing</li>
+      <li>Hosting Vanilla, Paper, Purpur, Fabric, Forge and NeoForge servers</li>
+      <li>Uncapped live game log output with automatic token redaction</li>
+      <li>Account credentials kept in the system keyring</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.castledking.PandoraLauncher-Enhanced.desktop</launchable>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Quickplay</caption>
+      <image type="source">https://castled.codes/assets/PE/quickplay.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The server list</caption>
+      <image type="source">https://castled.codes/assets/PE/servers.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Skins</caption>
+      <image type="source">https://castled.codes/assets/PE/skins.png</image>
+    </screenshot>
+  </screenshots>
+  <url type="homepage">https://github.com/castledking/PandoraLauncher-Enhanced</url>
+  <url type="bugtracker">https://github.com/castledking/PandoraLauncher-Enhanced/issues</url>
+  <url type="vcs-browser">https://github.com/castledking/PandoraLauncher-Enhanced</url>
+  <content_rating type="oars-1.1"/>
+  <categories>
+    <category>Game</category>
+  </categories>
+  <!-- CD adds the release being built here -->
+</component>

@@ -1,0 +1,54 @@
+# Packages the Linux binary CD has already built (dist/PandoraLauncher-Linux-x86_64-Portable), so
+# the Flatpak runs exactly what the AppImage does. Built by the `flatpak` job in
+# .github/workflows/cd.yml and attached to each release as PandoraLauncher-Linux-x86_64.flatpak.
+#
+# Locally: put a binary at dist/PandoraLauncher-Linux-x86_64-Portable, then
+#   flatpak run org.flatpak.Builder --user --install-deps-from=flathub --force-clean \
+#     --repo=target/flatpak-repo target/flatpak-build package/flatpak/io.github.castledking.PandoraLauncher-Enhanced.yml
+#   flatpak build-bundle target/flatpak-repo PandoraLauncher-Linux-x86_64.flatpak \
+#     io.github.castledking.PandoraLauncher-Enhanced --runtime-repo=https://dl.flathub.org/repo/flathub.flatpakrepo
+app-id: io.github.castledking.PandoraLauncher-Enhanced
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: pandora_launcher
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=dri
+  - --socket=pulseaudio
+  - --share=network
+  # Mods and packs downloaded in a browser can be dragged in from Downloads. Anywhere else needs
+  # the file picker, which goes through the portal
+  - --filesystem=xdg-download:ro
+
+modules:
+  # Minecraft versions up to 1.12 (LWJGL 2) run xrandr to find the screen modes. Taken from
+  # upstream's Flathub manifest, flathub/com.moulberry.PandoraLauncher
+  - name: xrandr
+    buildsystem: autotools
+    sources:
+      - type: archive
+        url: https://xorg.freedesktop.org/archive/individual/app/xrandr-1.5.4.tar.xz
+        sha256: 2cafccb2aaf2491a4068676117a0d4f90ab307724b96fffc54cd1da953779400
+    cleanup:
+      - /share/man
+      - /bin/xkeystone
+
+  - name: pandora-launcher
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 PandoraLauncher-Linux-x86_64-Portable /app/bin/pandora_launcher
+      - install -Dm644 io.github.castledking.PandoraLauncher-Enhanced.desktop -t /app/share/applications
+      - install -Dm644 io.github.castledking.PandoraLauncher-Enhanced.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 pandora.svg /app/share/icons/hicolor/scalable/apps/io.github.castledking.PandoraLauncher-Enhanced.svg
+    sources:
+      - type: file
+        path: ../../dist/PandoraLauncher-Linux-x86_64-Portable
+      - type: file
+        path: io.github.castledking.PandoraLauncher-Enhanced.desktop
+      - type: file
+        path: io.github.castledking.PandoraLauncher-Enhanced.metainfo.xml
+      - type: file
+        path: ../../assets/icons/pandora.svg

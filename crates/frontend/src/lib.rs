@@ -383,7 +383,7 @@ pub fn open_main_window(data: &DataEntities, cx: &mut App) -> AnyWindowHandle {
     let handle = cx
         .open_window(
             WindowOptions {
-                app_id: Some("PandoraLauncher".into()),
+                app_id: Some(crate::window_app_id().into()),
                 window_min_size: Some(size(px(480.0), px(270.0))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Pandora Launcher".into()),
@@ -463,6 +463,12 @@ pub(crate) fn labelled(label: impl Into<SharedString>, element: impl IntoElement
         .gap_0p5()
         .child(div().text_sm().font_medium().child(label.into()))
         .child(element)
+}
+
+/// What windows identify themselves as to the desktop. A Flatpak's desktop file is named after its
+/// app ID, and the window has to match it for the dock to show the right name and icon.
+pub(crate) fn window_app_id() -> &'static str {
+    bridge::launcher::flatpak_id().unwrap_or("PandoraLauncher")
 }
 
 pub(crate) fn open_folder(path: &Path, window: &mut Window, cx: &mut App) {

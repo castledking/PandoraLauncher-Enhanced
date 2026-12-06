@@ -1,9 +1,9 @@
 //! What the running launcher was started from, which isn't always where its code is loaded from.
 //!
-//! An AppImage runs its binary out of a temporary mount that's gone once it exits, and a macOS
-//! app runs one from inside its bundle, so anything that starts the launcher again (shortcuts,
-//! restarting into an update) or replaces it goes through [`current`] rather than
-//! [`std::env::current_exe`].
+//! An AppImage runs its binary out of a temporary mount that's gone once it exits, a macOS app
+//! runs one from inside its bundle, and a Flatpak's binary only exists inside its sandbox, so
+//! anything that starts the launcher again (shortcuts, restarting into an update) or replaces it
+//! goes through [`current`] rather than [`std::env::current_exe`].
 
 use std::{
     ffi::OsStr,
@@ -22,6 +22,9 @@ pub enum LauncherKind {
     AppImage,
     MacApp,
     Executable,
+    /// Installed with Flatpak, which owns updating it: its files are read-only, and the binary's
+    /// path means nothing outside the sandbox.
+    Flatpak,
 }
 
 #[derive(Debug)]
@@ -69,6 +72,16 @@ pub fn current() -> &'static LauncherInstall {
 fn detect() -> LauncherInstall {
     let executable = std::env::current_exe().unwrap_or_default();
 
+    if flatpak_id().is_some() {
+        return LauncherInstall {
+            kind: LauncherKind::Flatpak,
+            path: executable.clone(),
+            executable,
+            // Flatpak swaps in a new version beside the running one, never underneath it
+            stamp: None,
+        };
+    }
+
     let appimage = own_appimage(
         &executable,
         std::env::var_os("APPIMAGE").as_deref(),
@@ -112,6 +125,57 @@ fn macos_app_bundle(executable: &Path) -> Option<&Path> {
 
     let is_bundle = macos.file_name()? == "MacOS" && contents.file_name()? == "Contents" && app.extension()? == "app";
     is_bundle.then_some(app)
+}
+
+/// The app ID of the Flatpak the launcher is running as, if it is one.
+///
+/// `FLATPAK_ID` alone isn't proof: anything started from inside some other Flatpak, like a
+/// terminal app, inherits that one's. `/.flatpak-info` only exists inside a sandbox, and the
+/// launcher's own binary is under `/app`, which is where a Flatpak installs it.
+pub fn flatpak_id() -> Option<&'static str> {
+    static ID: OnceLock<Option<String>> = OnceLock::new();
+    ID.get_or_init(|| {
+        if !cfg!(target_os = "linux") {
+            return None;
+        }
+        let executable = std::env::current_exe().ok()?;
+        if !executable.starts_with("/app") {
+            return None;
+        }
+        let info = std::fs::read_to_string("/.flatpak-info").ok()?;
+        flatpak_info_app_id(&info).map(str::to_string)
+    })
+    .as_deref()
+}
+
+/// The `name` under `[Application]` in a `/.flatpak-info`.
+fn flatpak_info_app_id(info: &str) -> Option<&str> {
+    let mut in_application = false;
+    for line in info.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_application = line == "[Application]";
+        } else if in_application
+            && let Some(name) = line.strip_prefix("name=")
+            && !name.is_empty()
+        {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// What a desktop shortcut runs to start the launcher with `args`. A Flatpak's binary is only at
+/// its path inside the sandbox, so its shortcuts go through `flatpak run`.
+pub fn shortcut_command(args: &[&str]) -> (PathBuf, Vec<String>) {
+    let args = args.iter().map(|arg| arg.to_string());
+    match flatpak_id() {
+        Some(id) => (
+            PathBuf::from("flatpak"),
+            ["run".to_string(), id.to_string()].into_iter().chain(args).collect(),
+        ),
+        None => (current().executable.clone(), args.collect()),
+    }
 }
 
 /// Starts the launcher at `executable`, which waits for this one to exit before it opens.
@@ -227,7 +291,18 @@ fn without_appdir_entries(value: &std::ffi::OsStr, appdir: &Path) -> Option<std:
 mod tests {
     use std::path::Path;
 
-    use super::{macos_app_bundle, own_appimage};
+    use super::{flatpak_info_app_id, macos_app_bundle, own_appimage};
+
+    #[test]
+    fn reads_the_app_id_from_flatpak_info() {
+        let info = "[Application]\nname=io.github.castledking.PandoraLauncher-Enhanced\nruntime=runtime/org.freedesktop.Platform/x86_64/26.08\n\n[Instance]\ninstance-id=12345\nname=something-else\n";
+        assert_eq!(flatpak_info_app_id(info), Some("io.github.castledking.PandoraLauncher-Enhanced"));
+
+        // Only the [Application] section names the app
+        assert_eq!(flatpak_info_app_id("[Instance]\nname=nope\n"), None);
+        assert_eq!(flatpak_info_app_id("[Application]\nname=\n"), None);
+        assert_eq!(flatpak_info_app_id(""), None);
+    }
 
     #[test]
     fn only_takes_the_appimage_it_runs_from() {

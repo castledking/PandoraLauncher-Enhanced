@@ -1851,8 +1851,8 @@ impl BackendState {
         if instance.configuration.get().created_shortcuts.is_empty() {
             return;
         }
-        let executable = &bridge::launcher::current().executable;
-        let args = &["--run-instance", new_name];
+        let (executable, args) = bridge::launcher::shortcut_command(&["--run-instance", new_name]);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let shortcuts: Vec<Arc<str>> = instance
             .configuration
             .get()
@@ -1860,7 +1860,7 @@ impl BackendState {
             .iter()
             .map(|path| PathBuf::from(&**path))
             .filter(|path| path.exists())
-            .filter_map(|path| crate::shortcut::update_shortcut(path, old_name, new_name, executable, args))
+            .filter_map(|path| crate::shortcut::update_shortcut(path, old_name, new_name, &executable, &args))
             .map(|path| path.to_string_lossy().into())
             .collect();
         instance.configuration.modify(|configuration| configuration.created_shortcuts = shortcuts);

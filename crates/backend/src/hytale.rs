@@ -7,6 +7,7 @@
 //! processes are supervised from [`BackendState::check_child_processes`].
 
 mod auth;
+mod properties;
 
 use std::{
     path::{Path, PathBuf},
@@ -19,7 +20,10 @@ use std::{
 
 use bridge::{
     game_output::GameOutputLogLevel,
-    hytale::{HytaleServerId, HytaleServerSettings, HytaleServerSummary},
+    hytale::{
+        HytaleConfigRevision, HytalePropertiesPatch, HytaleServerId, HytaleServerPropertiesFile, HytaleServerSettings,
+        HytaleServerSummary,
+    },
     instance::InstanceStatus,
     message::{GameOutputMsg, MessageToBackend, MessageToFrontend},
     modal_action::{ModalAction, ProgressTrackerFinishType},
@@ -664,6 +668,44 @@ impl BackendState {
             entry.name = settings.name;
         }
         Ok(())
+    }
+
+    /// The public details in a server's own `config.json`.
+    pub(crate) fn get_hytale_server_properties(
+        &self,
+        id: HytaleServerId,
+    ) -> Result<HytaleServerPropertiesFile, Arc<str>> {
+        let entries = self.hytale.entries.lock();
+        let Some(entry) = entries.get(&id) else {
+            return Err("Unable to find that Hytale server".into());
+        };
+        properties::read(&entry.server_dir().join(properties::CONFIG_FILE)).map_err(Into::into)
+    }
+
+    /// Changes some of the public details in a server's own `config.json`. The entries stay locked
+    /// throughout, so the server can't start, be renamed or be deleted in between.
+    pub(crate) fn save_hytale_server_properties(
+        &self,
+        id: HytaleServerId,
+        revision: HytaleConfigRevision,
+        patch: &HytalePropertiesPatch,
+    ) -> Result<HytaleServerPropertiesFile, Arc<str>> {
+        let entries = self.hytale.entries.lock();
+        let Some(entry) = entries.get(&id) else {
+            return Err("Unable to find that Hytale server".into());
+        };
+        if entry.running.is_some() || entry.starting {
+            return Err("Stop the server before changing these. It saves its own settings when it stops.".into());
+        }
+        let server_dir = entry.server_dir();
+        if !server_dir.is_dir() {
+            return Err(format!("The Hytale server files are missing from {}", server_dir.display()).into());
+        }
+        let saved = properties::save(&server_dir.join(properties::CONFIG_FILE), revision, patch)?;
+        if !patch.is_empty() {
+            log::info!("Saved the public details of Hytale server {}", entry.name);
+        }
+        Ok(saved)
     }
 
     /// Removes a stopped server and its folder, saves included.

@@ -1,6 +1,6 @@
 //! Drives the Hytale server flow end to end without the GUI or the real server: importing official
 //! server files, starting, the console, stopping (asked, then terminated), a crash, saving settings
-//! (renaming included) and deleting.
+//! (renaming included), editing the server's own config.json and deleting.
 //!
 //! cargo run -p backend --example hytale_smoke
 //!
@@ -16,7 +16,10 @@ use std::{
 };
 
 use bridge::{
-    hytale::{HytaleServerId, HytaleServerSettings, HytaleServerSummary},
+    hytale::{
+        HytaleConfigRevision, HytalePropertiesPatch, HytaleServerId, HytaleServerPropertiesFile, HytaleServerSettings,
+        HytaleServerSummary,
+    },
     instance::InstanceStatus,
     message::{GameOutputMsg, MessageToBackend, MessageToFrontend},
     modal_action::ModalAction,
@@ -406,6 +409,40 @@ fn main() {
     println!("  {args}");
     assert!(args.ends_with("--assets ../Assets.zip --bind 127.0.0.1:5599"), "bind passed: {args}");
 
+    let get_properties = |id: HytaleServerId| -> Result<HytaleServerPropertiesFile, Arc<str>> {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        backend_handle.send(MessageToBackend::GetHytaleServerProperties { id, channel: send });
+        helper.block_on(recv).unwrap()
+    };
+    let save_properties = |id: HytaleServerId,
+                           revision: HytaleConfigRevision,
+                           patch: HytalePropertiesPatch|
+     -> Result<HytaleServerPropertiesFile, Arc<str>> {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        backend_handle.send(MessageToBackend::SaveHytaleServerProperties {
+            id,
+            revision,
+            patch,
+            channel: send,
+        });
+        helper.block_on(recv).unwrap()
+    };
+    let patch = |name: &str, motd: &str, max_players: i32| HytalePropertiesPatch {
+        server_name: Some(name.into()),
+        motd: Some(motd.into()),
+        max_players: Some(max_players),
+    };
+
+    step("properties: read while it runs, but not saved");
+    let config = prepared.join(hytale::GAME_DIR).join(hytale::SERVER_DIR).join("config.json");
+    let file = get_properties(id).unwrap();
+    assert_eq!(file.revision, HytaleConfigRevision(None), "this server has never written one");
+    assert_eq!(&*file.properties.server_name, "Hytale Server");
+    let error = save_properties(id, file.revision, patch("Smoke", "", 5)).unwrap_err();
+    assert!(error.contains("Stop the server"), "{error}");
+    assert!(!config.exists());
+    println!("  refused: {error}");
+
     step("stop it");
     backend_handle.send(MessageToBackend::StopHytaleServer { id });
     wait("stopped", Duration::from_secs(15), status_is("prepared", InstanceStatus::NotRunning));
@@ -623,6 +660,45 @@ fn main() {
     backend_handle.send(MessageToBackend::StopHytaleServer { id });
     wait("stopped", Duration::from_secs(15), status_is("Renamed", InstanceStatus::NotRunning));
     std::fs::remove_dir_all(&squatter).unwrap();
+
+    step("properties: saved into the server's own config.json once it's stopped");
+    let config = renamed.join(hytale::GAME_DIR).join(hytale::SERVER_DIR).join("config.json");
+    let file = get_properties(id).unwrap();
+    let saved = save_properties(id, file.revision, patch("Smoke Test", "Hello from the smoke", 12)).unwrap();
+    assert_eq!(&*saved.properties.server_name, "Smoke Test");
+    assert_eq!(saved.properties.max_players, 12);
+    assert_eq!(
+        std::fs::read_to_string(&config).unwrap(),
+        "{\n  \"Version\": 4,\n  \"ServerName\": \"Smoke Test\",\n  \"MOTD\": \"Hello from the smoke\",\n  \"MaxPlayers\": 12\n}"
+    );
+    assert_eq!(get_properties(id).unwrap(), saved);
+
+    step("properties: an edit of a file that changed since is refused, and the rest of the file is kept");
+    // As the server writes it when it stops: everything, in its own order
+    let rewritten = "{\n  \"Version\": 4,\n  \"ServerName\": \"Smoke Test\",\n  \"MOTD\": \"Hello from the smoke\",\n  \"Password\": \"secret\",\n  \"MaxPlayers\": 40,\n  \"Defaults\": {\n    \"World\": \"default\"\n  }\n}";
+    std::fs::write(&config, rewritten).unwrap();
+    let error = save_properties(id, saved.revision, patch("Stale", "", 3)).unwrap_err();
+    assert!(error.contains("changed since"), "{error}");
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), rewritten);
+    println!("  refused: {error}");
+    let file = get_properties(id).unwrap();
+    assert_eq!(file.properties.max_players, 40);
+    save_properties(
+        id,
+        file.revision,
+        HytalePropertiesPatch {
+            max_players: Some(20),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), rewritten.replace("40", "20"));
+
+    step("properties: a file the server can't read either is refused");
+    std::fs::write(&config, "{\"Version\": 4, \"ServerName\": ").unwrap();
+    let error = get_properties(id).unwrap_err();
+    assert!(error.contains("can't be read"), "{error}");
+    println!("  refused: {error}");
 
     step("none of it reached the Minecraft side");
     assert!(seen.lock().unwrap().minecraft_instances.is_empty());

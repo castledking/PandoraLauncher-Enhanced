@@ -29,6 +29,51 @@ impl std::fmt::Debug for HytaleDeviceCode {
     }
 }
 
+/// The public details Pandora edits in a Hytale server's own `config.json`: what players see in
+/// the server list. The rest of that file, its password included, never leaves the backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HytaleServerProperties {
+    pub server_name: Arc<str>,
+    pub motd: Arc<str>,
+    pub max_players: i32,
+}
+
+/// Which `config.json` some properties were read from: a digest of its exact contents, or `None`
+/// when the server didn't have one yet. A save based on a file that has since changed is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HytaleConfigRevision(pub Option<[u8; 20]>);
+
+/// A server's properties as its `config.json` has them, with the server's own defaults for the
+/// ones it leaves out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HytaleServerPropertiesFile {
+    pub properties: HytaleServerProperties,
+    pub revision: HytaleConfigRevision,
+}
+
+/// Changes to some of a server's properties. A field left `None` stays as the file has it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HytalePropertiesPatch {
+    pub server_name: Option<Arc<str>>,
+    pub motd: Option<Arc<str>>,
+    pub max_players: Option<i32>,
+}
+
+impl HytalePropertiesPatch {
+    /// What changed from `from` to `to`.
+    pub fn between(from: &HytaleServerProperties, to: &HytaleServerProperties) -> Self {
+        Self {
+            server_name: (from.server_name != to.server_name).then(|| to.server_name.clone()),
+            motd: (from.motd != to.motd).then(|| to.motd.clone()),
+            max_players: (from.max_players != to.max_players).then_some(to.max_players),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.server_name.is_none() && self.motd.is_none() && self.max_players.is_none()
+    }
+}
+
 /// Identifies a Hytale server for as long as the launcher runs. Not saved anywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HytaleServerId(pub u32);

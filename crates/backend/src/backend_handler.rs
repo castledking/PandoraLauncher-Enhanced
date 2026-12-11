@@ -1822,6 +1822,17 @@ impl BackendState {
             } => {
                 self.save_hytale_server_settings(id, settings, modal_action);
             },
+            MessageToBackend::GetHytaleServerProperties { id, channel } => {
+                _ = channel.send(self.get_hytale_server_properties(id));
+            },
+            MessageToBackend::SaveHytaleServerProperties {
+                id,
+                revision,
+                patch,
+                channel,
+            } => {
+                _ = channel.send(self.save_hytale_server_properties(id, revision, &patch));
+            },
             MessageToBackend::DeleteHytaleServer { id } => {
                 self.delete_hytale_server(id);
             },

@@ -10,7 +10,10 @@ use std::{
 };
 
 use bridge::{
-    hytale::{HytaleDeviceCode, HytaleServerId, HytaleServerSettings, HytaleServerSummary},
+    hytale::{
+        HytaleConfigRevision, HytaleDeviceCode, HytalePropertiesPatch, HytaleServerId, HytaleServerProperties,
+        HytaleServerPropertiesFile, HytaleServerSettings, HytaleServerSummary,
+    },
     instance::InstanceStatus,
     message::{GameOutputMsg, MessageToBackend},
     modal_action::ModalAction,
@@ -913,11 +916,26 @@ struct SettingsState {
     use_aot_cache: bool,
     port_input: Entity<InputState>,
     address_input: Entity<InputState>,
+    /// The public details from the server's own `config.json`, read once the dialog is open.
+    properties: PropertiesLoad,
+    /// Whether they were read while the server was running: it writes the file again as it stops.
+    properties_read_running: bool,
+    public_name_input: Entity<InputState>,
+    motd_input: Entity<InputState>,
+    max_players_input: Entity<InputState>,
     saving: bool,
     save_error: Option<SharedString>,
     _pick_java_task: Task<()>,
+    _properties_task: Task<()>,
     _save_task: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+enum PropertiesLoad {
+    Loading,
+    Loaded(HytaleServerPropertiesFile),
+    /// The file can't be edited here, and why.
+    Failed(SharedString),
 }
 
 /// What's wrong with the settings as typed, field by field. An empty message means a field is
@@ -925,6 +943,8 @@ struct SettingsState {
 #[derive(Default)]
 struct SettingsErrors {
     name: Option<&'static str>,
+    public_name: Option<&'static str>,
+    max_players: Option<&'static str>,
     memory: Option<&'static str>,
     port: Option<&'static str>,
     address: Option<&'static str>,
@@ -932,8 +952,18 @@ struct SettingsErrors {
 
 impl SettingsErrors {
     fn any(&self) -> bool {
-        self.name.is_some() || self.memory.is_some() || self.port.is_some() || self.address.is_some()
+        self.name.is_some()
+            || self.public_name.is_some()
+            || self.max_players.is_some()
+            || self.memory.is_some()
+            || self.port.is_some()
+            || self.address.is_some()
     }
+}
+
+/// A player limit as typed: a whole number, 1 or more.
+fn parse_max_players(text: &str) -> Option<i32> {
+    text.trim().parse::<i32>().ok().filter(|max_players| *max_players >= 1)
 }
 
 /// A port as typed: empty for the default, or 1 to 65535.
@@ -990,6 +1020,15 @@ impl SettingsState {
             };
         }
 
+        if self.properties_editable(running) {
+            if self.public_name_input.read(cx).value().trim().is_empty() {
+                errors.public_name = Some(t::hytale::server::public_name_empty());
+            }
+            if parse_max_players(&self.max_players_input.read(cx).value()).is_none() {
+                errors.max_players = Some(t::hytale::server::max_players_invalid());
+            }
+        }
+
         if self.memory_enabled {
             errors.memory = match self.memory_values(cx) {
                 None | Some((0, _)) | Some((_, 0)) => Some(t::hytale::server::memory_invalid()),
@@ -1044,6 +1083,96 @@ impl SettingsState {
         }
     }
 
+    /// Whether the public details can be changed: read, and with the server stopped.
+    fn properties_editable(&self, running: bool) -> bool {
+        !running && matches!(self.properties, PropertiesLoad::Loaded(_))
+    }
+
+    /// The public details changed as typed, and the file they were read from. Only meaningful
+    /// once [`Self::errors`] has none.
+    fn properties_patch(&self, running: bool, cx: &App) -> Option<(HytaleConfigRevision, HytalePropertiesPatch)> {
+        let PropertiesLoad::Loaded(file) = &self.properties else {
+            return None;
+        };
+        if running {
+            return None;
+        }
+        let current = &file.properties;
+        let name = self.public_name_input.read(cx).value();
+        let name = name.trim();
+        let typed = HytaleServerProperties {
+            // Left alone, a name the file has with spaces around it stays as it is
+            server_name: if name == current.server_name.trim() {
+                current.server_name.clone()
+            } else {
+                name.into()
+            },
+            motd: self.motd_input.read(cx).value().as_ref().into(),
+            max_players: parse_max_players(&self.max_players_input.read(cx).value())?,
+        };
+        let patch = HytalePropertiesPatch::between(current, &typed);
+        (!patch.is_empty()).then_some((file.revision, patch))
+    }
+
+    /// Reads the public details from the server's `config.json` into the fields.
+    fn load_properties(&mut self, running: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.data.backend_handle.send(MessageToBackend::GetHytaleServerProperties {
+            id: self.id,
+            channel: send,
+        });
+        self.properties_read_running = running;
+        self._properties_task = cx.spawn_in(window, async move |this, cx| {
+            let result = recv.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(Ok(file)) => this.show_properties(file, window, cx),
+                    Ok(Err(error)) => this.properties = PropertiesLoad::Failed(error.to_string().into()),
+                    Err(_) => this.properties = PropertiesLoad::Failed(t::hytale::server::details_unavailable().into()),
+                }
+                cx.notify();
+            });
+        });
+    }
+
+    fn show_properties(&mut self, file: HytaleServerPropertiesFile, window: &mut Window, cx: &mut Context<Self>) {
+        let properties = &file.properties;
+        self.public_name_input
+            .update(cx, |input, cx| input.set_value(properties.server_name.to_string(), window, cx));
+        self.motd_input
+            .update(cx, |input, cx| input.set_value(properties.motd.to_string(), window, cx));
+        self.max_players_input
+            .update(cx, |input, cx| input.set_value(properties.max_players.to_string(), window, cx));
+        self.properties = PropertiesLoad::Loaded(file);
+    }
+
+    fn on_servers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Read again once a server that was running has stopped and written its file
+        let stopped = self.server(cx).is_some_and(|server| server.status == InstanceStatus::NotRunning);
+        if stopped && self.properties_read_running && !self.saving {
+            self.load_properties(false, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn on_players_step(
+        &mut self,
+        state: &Entity<InputState>,
+        event: &NumberInputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let NumberInputEvent::Step(action) = event;
+        let Some(value) = parse_max_players(&state.read(cx).value()) else {
+            return;
+        };
+        let value = match action {
+            StepAction::Increment => value.saturating_add(1),
+            StepAction::Decrement => value.saturating_sub(1).max(1),
+        };
+        state.update(cx, |input, cx| input.set_value(value.to_string(), window, cx));
+    }
+
     fn on_memory_step(
         &mut self,
         state: &Entity<InputState>,
@@ -1086,8 +1215,9 @@ impl SettingsState {
         });
     }
 
-    /// Sends the settings and keeps the dialog open until they're saved, so a refusal (a name
-    /// taken meanwhile, a folder that can't be renamed) shows here rather than in a toast.
+    /// Sends what changed and keeps the dialog open until it's saved, so a refusal (a name taken
+    /// meanwhile, a folder that can't be renamed, a config.json changed elsewhere) shows here
+    /// rather than in a toast.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(server) = self.server(cx) else {
             return;
@@ -1096,30 +1226,67 @@ impl SettingsState {
         if self.saving || self.errors(running, &server.name, cx).any() {
             return;
         }
-        let modal_action = ModalAction::default();
-        self.data.backend_handle.send(MessageToBackend::SaveHytaleServerSettings {
-            id: self.id,
-            settings: self.settings(&server, cx),
-            modal_action: modal_action.clone(),
-        });
+        let properties = self.properties_patch(running, cx);
+        let settings = self.settings(&server, cx);
+        let settings =
+            (settings != HytaleServerSettings::of(server.name.clone(), &server.configuration)).then_some(settings);
+        if properties.is_none() && settings.is_none() {
+            return;
+        }
         self.saving = true;
         self.save_error = None;
         cx.notify();
 
-        let notify = modal_action.get_notify();
+        let id = self.id;
+        let backend_handle = self.data.backend_handle.clone();
         self._save_task = cx.spawn_in(window, async move |this, cx| {
-            while modal_action.get_finished_at().is_none() {
-                notify.notified().await;
+            let failed = |this: WeakEntity<Self>, cx: &mut AsyncWindowContext, error: SharedString| {
+                _ = this.update(cx, |this, cx| {
+                    this.saving = false;
+                    this.save_error = Some(error);
+                    cx.notify();
+                });
+            };
+
+            // The server's own file first. A rename in the settings moves the folder it's in, which
+            // the backend follows by the server's id either way.
+            if let Some((revision, patch)) = properties {
+                let (send, recv) = tokio::sync::oneshot::channel();
+                backend_handle.send(MessageToBackend::SaveHytaleServerProperties {
+                    id,
+                    revision,
+                    patch,
+                    channel: send,
+                });
+                match recv.await {
+                    Ok(Ok(file)) => {
+                        // Saved, so a refusal of the settings below doesn't offer them again
+                        _ = this.update_in(cx, |this, window, cx| this.show_properties(file, window, cx));
+                    },
+                    Ok(Err(error)) => return failed(this, cx, error.to_string().into()),
+                    Err(_) => return failed(this, cx, t::hytale::server::details_unavailable().into()),
+                }
             }
+
+            if let Some(settings) = settings {
+                let modal_action = ModalAction::default();
+                backend_handle.send(MessageToBackend::SaveHytaleServerSettings {
+                    id,
+                    settings,
+                    modal_action: modal_action.clone(),
+                });
+                let notify = modal_action.get_notify();
+                while modal_action.get_finished_at().is_none() {
+                    notify.notified().await;
+                }
+                if let Some(error) = modal_action.get_error_message() {
+                    return failed(this, cx, error.to_string().into());
+                }
+            }
+
             _ = this.update_in(cx, |this, window, cx| {
                 this.saving = false;
-                match modal_action.get_error_message() {
-                    Some(error) => {
-                        this.save_error = Some(error.to_string().into());
-                        cx.notify();
-                    },
-                    None => window.close_dialog(cx),
-                }
+                window.close_dialog(cx);
             });
         });
     }
@@ -1137,7 +1304,8 @@ impl SettingsState {
         let running = server.status != InstanceStatus::NotRunning;
         let errors = self.errors(running, &server.name, cx);
         let changed = !errors.any()
-            && self.settings(&server, cx) != HytaleServerSettings::of(server.name.clone(), &server.configuration);
+            && (self.properties_patch(running, cx).is_some()
+                || self.settings(&server, cx) != HytaleServerSettings::of(server.name.clone(), &server.configuration));
 
         let error_text = |error: Option<&'static str>| {
             error
@@ -1185,6 +1353,36 @@ impl SettingsState {
                 })
                 .children(error_text(errors.name.filter(|_| !running))),
         );
+
+        let editable = self.properties_editable(running);
+        let details = section(t::hytale::server::details_title(), t::hytale::server::details_desc())
+            .when(running, |this| this.child(note(false, t::hytale::server::details_running().into())))
+            .when_some(
+                match &self.properties {
+                    PropertiesLoad::Failed(error) => Some(error.clone()),
+                    _ => None,
+                },
+                |this, error| this.child(note(true, error)),
+            )
+            .child(
+                crate::labelled(
+                    t::hytale::server::public_name(),
+                    Input::new(&self.public_name_input).small().disabled(!editable),
+                )
+                .children(error_text(errors.public_name)),
+            )
+            .child(crate::labelled(
+                t::hytale::server::motd(),
+                Input::new(&self.motd_input).small().disabled(!editable),
+            ))
+            .child(
+                crate::labelled(
+                    t::hytale::server::max_players(),
+                    NumberInput::new(&self.max_players_input).small().disabled(!editable),
+                )
+                .w(px(160.0)),
+            )
+            .children(error_text(errors.max_players));
 
         let memory_enabled = self.memory_enabled;
         let memory_low = memory_enabled
@@ -1320,20 +1518,10 @@ impl SettingsState {
             .gap_4()
             .when(running, |this| this.child(note(false, t::hytale::server::settings_running().into())))
             .child(name)
+            .child(details)
             .child(memory)
             .child(java)
-            .child(network)
-            .when_some(self.save_error.clone(), |this, error| {
-                this.child(
-                    div()
-                        .p_2()
-                        .rounded(theme.radius)
-                        .bg(theme.danger.opacity(0.1))
-                        .text_sm()
-                        .text_color(theme.danger)
-                        .child(error),
-                )
-            });
+            .child(network);
 
         dialog
             .title(SharedString::from(t::hytale::server::settings_title(&server.name)))
@@ -1342,23 +1530,40 @@ impl SettingsState {
             .overlay_closable(false)
             .child(content)
             .footer(
-                h_flex()
+                // A refusal shows by the buttons, where it's seen however far the settings scroll
+                v_flex()
                     .w_full()
                     .gap_2()
+                    .when_some(self.save_error.clone(), |this, error| {
+                        this.child(
+                            div()
+                                .p_2()
+                                .rounded(theme.radius)
+                                .bg(theme.danger.opacity(0.1))
+                                .text_sm()
+                                .text_color(theme.danger)
+                                .child(error),
+                        )
+                    })
                     .child(
-                        Button::new("cancel")
-                            .flex_1()
-                            .label(t::common::cancel())
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("save")
-                            .flex_1()
-                            .primary()
-                            .label(t::common::save())
-                            .loading(self.saving)
-                            .disabled(!changed || self.saving)
-                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .child(
+                                Button::new("cancel")
+                                    .flex_1()
+                                    .label(t::common::cancel())
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                            .child(
+                                Button::new("save")
+                                    .flex_1()
+                                    .primary()
+                                    .label(t::common::save())
+                                    .loading(self.saving)
+                                    .disabled(!changed || self.saving)
+                                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                            ),
                     ),
             )
     }
@@ -1407,14 +1612,22 @@ pub fn open_settings_dialog(data: &DataEntities, id: HytaleServerId, window: &mu
                 .placeholder(t::hytale::server::address_placeholder())
                 .default_value(configuration.bind_address.map(|address| address.to_string()).unwrap_or_default())
         });
+        // Filled in once the server's config.json has been read
+        let public_name_input = cx.new(|cx| InputState::new(window, cx));
+        let motd_input = cx.new(|cx| InputState::new(window, cx));
+        let max_players_input = cx.new(|cx| InputState::new(window, cx));
 
         let mut subscriptions = vec![
             cx.subscribe_in(&memory_min, window, SettingsState::on_memory_step),
             cx.subscribe_in(&memory_max, window, SettingsState::on_memory_step),
-            cx.observe(&data.hytale_servers, |_, _, cx| cx.notify()),
+            cx.subscribe_in(&max_players_input, window, SettingsState::on_players_step),
+            cx.observe_in(&data.hytale_servers, window, |this, _, window, cx| this.on_servers_changed(window, cx)),
         ];
         for input in [
             &name_input,
+            &public_name_input,
+            &motd_input,
+            &max_players_input,
             &memory_min,
             &memory_max,
             &jvm_flags_input,
@@ -1424,7 +1637,7 @@ pub fn open_settings_dialog(data: &DataEntities, id: HytaleServerId, window: &mu
             subscriptions.push(cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify()));
         }
 
-        SettingsState {
+        let mut state = SettingsState {
             id,
             data: data.clone(),
             taken_names,
@@ -1440,12 +1653,20 @@ pub fn open_settings_dialog(data: &DataEntities, id: HytaleServerId, window: &mu
             use_aot_cache: configuration.use_aot_cache,
             port_input,
             address_input,
+            properties: PropertiesLoad::Loading,
+            properties_read_running: false,
+            public_name_input,
+            motd_input,
+            max_players_input,
             saving: false,
             save_error: None,
             _pick_java_task: Task::ready(()),
+            _properties_task: Task::ready(()),
             _save_task: Task::ready(()),
             _subscriptions: subscriptions,
-        }
+        };
+        state.load_properties(server.status != InstanceStatus::NotRunning, window, cx);
+        state
     });
 
     window.open_dialog(cx, move |dialog, window, cx| {
@@ -1463,7 +1684,7 @@ fn unique_name(base: &str, taken: &[String]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_address, parse_port, unique_name};
+    use super::{parse_address, parse_max_players, parse_port, unique_name};
 
     #[test]
     fn ports_and_addresses_are_read_as_typed() {
@@ -1481,6 +1702,16 @@ mod tests {
         assert_eq!(parse_address("[::1]"), Ok(Some("::1".parse().unwrap())));
         for bad in ["localhost", "192.168.1", "1.2.3.4:5520"] {
             assert_eq!(parse_address(bad), Err(()), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn player_limits_are_whole_numbers_from_one() {
+        assert_eq!(parse_max_players("1"), Some(1));
+        assert_eq!(parse_max_players(" 24 "), Some(24));
+        assert_eq!(parse_max_players("2147483647"), Some(i32::MAX));
+        for bad in ["", "0", "-3", "2.5", "2147483648", "lots"] {
+            assert_eq!(parse_max_players(bad), None, "{bad:?}");
         }
     }
 

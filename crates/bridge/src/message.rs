@@ -27,7 +27,10 @@ use uuid::Uuid;
 use crate::{
     account::Account,
     game_output::GameOutputLogLevel,
-    hytale::{HytaleServerId, HytaleServerSettings, HytaleServerSummary},
+    hytale::{
+        HytaleConfigRevision, HytalePropertiesPatch, HytaleServerId, HytaleServerPropertiesFile, HytaleServerSettings,
+        HytaleServerSummary,
+    },
     import::{ImportFromOtherLauncherJob, OtherLauncher},
     install::ContentInstall,
     instance::{
@@ -527,6 +530,20 @@ pub enum MessageToBackend {
         id: HytaleServerId,
         settings: HytaleServerSettings,
         modal_action: ModalAction,
+    },
+    /// Reads the public details from a Hytale server's own `config.json`, fresh from disk.
+    GetHytaleServerProperties {
+        id: HytaleServerId,
+        channel: tokio::sync::oneshot::Sender<Result<HytaleServerPropertiesFile, Arc<str>>>,
+    },
+    /// Changes some of those details and keeps the rest of the file as it was. Needs the server
+    /// stopped, since it rewrites the file when it stops, and the file as it was at `revision`.
+    /// Answers with the file as saved.
+    SaveHytaleServerProperties {
+        id: HytaleServerId,
+        revision: HytaleConfigRevision,
+        patch: HytalePropertiesPatch,
+        channel: tokio::sync::oneshot::Sender<Result<HytaleServerPropertiesFile, Arc<str>>>,
     },
     /// Removes a stopped server, with its saves and files.
     DeleteHytaleServer {

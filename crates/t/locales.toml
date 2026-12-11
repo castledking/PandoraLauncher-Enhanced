@@ -6303,3 +6303,21 @@ en = "Every address"
 en = "Enter a port from 1 to 65535."
 [hytale.server.address_invalid]
 en = "Enter an IP address, like 192.168.1.20, or leave it empty."
+[hytale.server.details_title]
+en = "Public details"
+[hytale.server.details_desc]
+en = "What players see when they find the server. These are kept in the server's own config.json."
+[hytale.server.details_running]
+en = "Stop the server to change these. It writes its config.json again when it stops."
+[hytale.server.public_name]
+en = "Server name"
+[hytale.server.motd]
+en = "Message of the day"
+[hytale.server.max_players]
+en = "Player limit"
+[hytale.server.public_name_empty]
+en = "Enter a name for players to see."
+[hytale.server.max_players_invalid]
+en = "Enter a whole number, 1 or more."
+[hytale.server.details_unavailable]
+en = "Unable to reach the server's config.json."

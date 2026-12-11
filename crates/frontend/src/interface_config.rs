@@ -23,6 +23,7 @@ use crate::{
     },
     pages::instance::instance_page::InstanceSubpageType,
     ui::PageType,
+    workspace::WorkspaceNavigation,
 };
 
 struct InterfaceConfigHolder {
@@ -71,6 +72,8 @@ pub struct InterfaceConfig {
     pub page_path: Arc<[PageType]>,
 
     // Sidebar options
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub workspace: WorkspaceNavigation,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub sidebar_width: f32,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
@@ -565,6 +568,7 @@ impl Default for InterfaceConfig {
             main_page: Default::default(),
             page_path: Default::default(),
             sidebar_width: Default::default(),
+            workspace: Default::default(),
             show_sidebar_icons: true,
             show_quickplay_page: true,
             quick_delete_mods: Default::default(),

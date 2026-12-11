@@ -201,6 +201,12 @@ impl Processor {
             MessageToFrontend::InstanceServersUpdated { id, servers } => {
                 InstanceEntries::set_servers(&self.data.instances, id, servers, cx);
             },
+            MessageToFrontend::HytaleServersUpdated { servers } => {
+                self.data.hytale_servers.update(cx, |entries, cx| {
+                    entries.servers = servers;
+                    cx.notify();
+                });
+            },
             MessageToFrontend::InstanceContentUpdated {
                 id,
                 content_folder,

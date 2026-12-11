@@ -15,6 +15,7 @@ schema.workspace = true
 nbt.workspace = true
 bridge.workspace = true
 chrono.workspace = true
+directories.workspace = true
 enumset.workspace = true
 hex.workspace = true
 futures.workspace = true

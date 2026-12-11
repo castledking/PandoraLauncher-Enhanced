@@ -6,6 +6,8 @@ use std::{
 pub struct LauncherDirectories {
     pub instances_dir: Arc<Path>,
     pub servers_dir: Arc<Path>,
+    /// Hytale dedicated servers, out of the way of the Minecraft folders older versions scan.
+    pub hytale_servers_dir: Arc<Path>,
 
     pub synced_dir: Arc<Path>,
     pub skin_library_dir: Arc<Path>,
@@ -38,6 +40,7 @@ impl LauncherDirectories {
     pub fn new(launcher_dir: PathBuf) -> Self {
         let instances_dir = launcher_dir.join("instances");
         let servers_dir = launcher_dir.join("servers");
+        let hytale_servers_dir = launcher_dir.join("games").join("hytale").join("servers");
 
         let synced_dir = launcher_dir.join("synced");
         let skin_library_dir = launcher_dir.join("skins");
@@ -69,6 +72,7 @@ impl LauncherDirectories {
         Self {
             instances_dir: instances_dir.into(),
             servers_dir: servers_dir.into(),
+            hytale_servers_dir: hytale_servers_dir.into(),
 
             synced_dir: synced_dir.into(),
             skin_library_dir: skin_library_dir.into(),

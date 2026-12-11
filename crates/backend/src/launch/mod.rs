@@ -30,7 +30,8 @@ use schema::{
     fabric_launch::FabricLaunch,
     forge::{ForgeInstallProfile, ForgeInstallProfileLegacy, ForgeSide},
     instance::{
-        AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceWrapperCommandConfiguration,
+        AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceJavaRuntimeConfiguration,
+        InstanceJvmBinaryConfiguration, InstanceWrapperCommandConfiguration,
     },
     java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest},
     loader::Loader,
@@ -64,6 +65,27 @@ pub use defaults::apply_global_launch_defaults;
 
 #[cfg(target_os = "linux")]
 mod linux_gpu;
+
+/// A Java chosen in place of the one the game would get: a binary of the user's own, or another
+/// of Mojang's runtimes. Taken apart from any one game's settings so that a Hytale server can
+/// resolve its Java the same way a Minecraft instance does.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct JavaOverrides<'a> {
+    pub jvm_binary: Option<&'a InstanceJvmBinaryConfiguration>,
+    pub java_runtime: Option<&'a InstanceJavaRuntimeConfiguration>,
+    /// Check downloaded runtime files by size only, as an instance can ask to.
+    pub skip_integrity_checks: bool,
+}
+
+impl<'a> JavaOverrides<'a> {
+    pub(crate) fn of(configuration: &'a InstanceConfiguration) -> Self {
+        Self {
+            jvm_binary: configuration.jvm_binary.as_ref(),
+            java_runtime: configuration.java_runtime.as_ref(),
+            skip_integrity_checks: configuration.skip_integrity_checks,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Launcher {
@@ -1094,7 +1116,7 @@ impl Launcher {
         &self,
         meta: &MetadataManager,
         http_client: &reqwest::Client,
-        configuration: &InstanceConfiguration,
+        overrides: JavaOverrides<'_>,
         default_component: Ustr,
         default_major: u32,
         modal_action: Option<&ModalAction>,
@@ -1114,7 +1136,7 @@ impl Launcher {
             .load_mojang_java_binary_for_requirement(
                 meta,
                 http_client,
-                configuration,
+                overrides,
                 default_component,
                 default_major,
                 action,
@@ -1167,7 +1189,7 @@ impl Launcher {
         self.load_mojang_java_binary_for_requirement(
             meta,
             http_client,
-            configuration,
+            JavaOverrides::of(configuration),
             default_component,
             default_major,
             modal_action,
@@ -1180,13 +1202,13 @@ impl Launcher {
         &self,
         meta: &MetadataManager,
         http_client: &reqwest::Client,
-        configuration: &InstanceConfiguration,
+        overrides: JavaOverrides<'_>,
         default_component: Ustr,
         default_major: u32,
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
     ) -> Result<PathBuf, LoadJavaRuntimeError> {
-        if let Some(jvm_binary) = &configuration.jvm_binary {
+        if let Some(jvm_binary) = overrides.jvm_binary {
             if jvm_binary.enabled
                 && let Some(path) = &jvm_binary.path
             {
@@ -1229,9 +1251,8 @@ impl Launcher {
         // An instance can be pinned to a runtime other than the one its version asks for,
         // which is the whole point of the override: the version's choice is only used when
         // the instance hasn't made one of its own
-        let jre_component = configuration
+        let jre_component = overrides
             .java_runtime
-            .as_ref()
             .filter(|java_runtime| java_runtime.enabled)
             .and_then(|java_runtime| java_runtime.component)
             .unwrap_or(default_component);
@@ -1276,7 +1297,11 @@ impl Launcher {
             })
             .await?;
 
-        let file_check = FileCheck::for_instance(configuration);
+        let file_check = if overrides.skip_integrity_checks {
+            FileCheck::Size
+        } else {
+            FileCheck::Hash
+        };
         let initial_title = if fresh_install {
             "Downloading Java Runtime"
         } else {
@@ -1701,7 +1726,7 @@ impl Launcher {
         None
     }
 
-    fn get_major_java_version(&self, binary: &Path) -> Option<u32> {
+    pub(crate) fn get_major_java_version(&self, binary: &Path) -> Option<u32> {
         let mut command = std::process::Command::new(binary);
         command.arg("-jar");
         command.arg(self.launch_wrapper.as_os_str().to_os_string());

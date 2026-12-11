@@ -127,6 +127,8 @@ impl GetId for Instance {
 
 #[derive(Error, Debug)]
 pub enum InstanceLoadError {
+    #[error("This game has no installed instance provider: {0}")]
+    UnsupportedGame(&'static str),
     #[error("Not a directory")]
     NotADirectory,
     #[error("An I/O error occured while trying to read the instance")]
@@ -812,6 +814,16 @@ impl Instance {
         summaries
     }
 
+    pub(crate) fn read_game(info_path: &Path) -> Result<schema::game::GameId, InstanceLoadError> {
+        #[derive(Deserialize)]
+        struct GameHeader {
+            #[serde(default)]
+            game: schema::game::GameId,
+        }
+
+        Ok(crate::fs::read_json::<GameHeader>(info_path)?.game)
+    }
+
     pub fn load_from_folder(path: impl AsRef<Path>) -> Result<Self, InstanceLoadError> {
         let path = path.as_ref();
         log::info!("Loading instance from {:?}", path);
@@ -822,6 +834,13 @@ impl Instance {
 
         let info_path: Arc<Path> = path.join("info_v1.json").into();
 
+        if info_path.exists() {
+            let game = Self::read_game(&info_path)?;
+            if game != schema::game::GameId::Minecraft {
+                return Err(InstanceLoadError::UnsupportedGame(game.name()));
+            }
+        }
+
         let mut instance_info = if !info_path.exists()
             && let Some(fallback) = launcher_import::try_load_from_other_launcher_formats(&path)
         {
@@ -829,6 +848,10 @@ impl Instance {
         } else {
             Persistent::try_load(info_path.clone())?
         };
+        let game = instance_info.get().game;
+        if game != schema::game::GameId::Minecraft {
+            return Err(InstanceLoadError::UnsupportedGame(game.name()));
+        }
         let stats = Persistent::load(path.join("stats_v1.json").into());
 
         let mut dot_minecraft_path = path.to_owned();
@@ -1595,4 +1618,24 @@ fn load_servers_summary(
     }
 
     Ok(summaries)
+}
+
+#[cfg(test)]
+mod game_dispatch_tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_metadata_is_rejected_before_creating_minecraft_paths() {
+        let root = std::env::temp_dir().join(format!("pandora-game-dispatch-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        let info = root.join("info_v1.json");
+        for (game, label) in [("hytale", "Hytale"), ("future_game", "Unsupported game")] {
+            let json = format!(r#"{{"game":"{game}","game_version":"release"}}"#);
+            std::fs::write(&info, &json).unwrap();
+            assert!(matches!(Instance::load_from_folder(&root), Err(InstanceLoadError::UnsupportedGame(name)) if name == label));
+            assert_eq!(std::fs::read_to_string(&info).unwrap(), json);
+            assert!(!root.join(".minecraft").exists());
+        }
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }

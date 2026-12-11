@@ -19,3 +19,4 @@ urlencoding.workspace = true
 uuid.workspace = true
 parking_lot.workspace = true
 rustc-hash.workspace = true
+shell-words.workspace = true

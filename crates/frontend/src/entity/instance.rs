@@ -12,7 +12,11 @@ use bridge::{
 use gpui::{prelude::*, *};
 use gpui_component::select::SelectItem;
 use indexmap::IndexMap;
-use schema::{instance::InstanceConfiguration, unique_bytes::UniqueBytes};
+use schema::{
+    game::{GameId, InstanceKind},
+    instance::InstanceConfiguration,
+    unique_bytes::UniqueBytes,
+};
 
 pub struct InstanceEntries {
     pub entries: IndexMap<InstanceID, Entity<InstanceEntry>>,
@@ -312,7 +316,8 @@ impl InstanceEntry {
     /// Whether this is an instance people play themselves: not a server, which has its own page,
     /// and not the old hidden quickplay instance before it's carried over.
     pub fn is_regular_instance(&self) -> bool {
-        self.name != schema::quickplay::INSTANCE_NAME && self.configuration.server.is_none()
+        self.name != schema::quickplay::INSTANCE_NAME
+            && self.configuration.is_for(GameId::Minecraft, InstanceKind::Client)
     }
 
     /// A preset instance the launcher set up itself that hasn't been played. Being newly made

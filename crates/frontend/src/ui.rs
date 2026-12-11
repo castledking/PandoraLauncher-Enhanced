@@ -3,13 +3,17 @@ use std::{collections::VecDeque, sync::Arc};
 use bridge::message::MessageToBackend;
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, Icon, InteractiveElementExt, WindowExt, h_flex,
+    ActiveTheme as _, Icon, InteractiveElementExt, Sizable, WindowExt,
+    button::{Button, ButtonVariants},
+    h_flex,
+    menu::{DropdownMenu, PopupMenuItem},
     notification::{Notification, NotificationType},
     scroll::ScrollableElement,
     tooltip::Tooltip,
     v_flex,
 };
 use rustc_hash::FxHashMap;
+use schema::game::GameId;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -17,7 +21,6 @@ use crate::{
         background_effect::SnowOverlay,
         generic_title_bar::TitleBarState,
         main_title_bar::MainTitleBar,
-        menu::{MenuGroup, MenuGroupItem},
         page_path::PagePath,
         resize_panel::{ResizePanel, ResizePanelState},
         shrinking_text::ShrinkingText,
@@ -39,7 +42,10 @@ use crate::{
         server::server_page::ServerPage, servers_page::ServersPage, skins_page::SkinsPage, syncing_page::SyncingPage,
     },
     png_render_cache,
+    workspace::{AccountProvider, DiscoverProvider, SidebarLayout, WorkspacePage, account_provider},
 };
+
+mod sidebar;
 
 pub struct LauncherUI {
     data: DataEntities,
@@ -60,10 +66,6 @@ pub struct LauncherUI {
     /// Whether files from outside the launcher are being dragged over it.
     file_drag_active: bool,
 }
-
-pub const ICONIZED_SIDEBAR_WIDTH: f32 = 64.0;
-pub const MIN_SIDEBAR_WIDTH: f32 = 150.0;
-pub const MAX_SIDEBAR_WIDTH: f32 = 225.0;
 
 #[derive(Default, Clone, Debug, PartialEq, Eq, Deserialize, Serialize, Hash, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +96,9 @@ pub enum PageType {
         name: SharedString,
     },
     Servers,
+    Hytale {
+        page: WorkspacePage,
+    },
     ServerPage {
         name: SharedString,
     },
@@ -130,6 +135,7 @@ impl PageType {
                 InstanceEntries::find_title_by_name(&data.instances, name, cx).unwrap_or_else(|| name.clone())
             },
             PageType::Servers => t::server::title().into(),
+            PageType::Hytale { page } => format!("{} {}", GameId::Hytale.name(), page.title()).into(),
             PageType::ServerPage { name } => {
                 InstanceEntries::find_title_by_name(&data.instances, name, cx).unwrap_or_else(|| name.clone())
             },
@@ -152,6 +158,8 @@ pub enum LauncherPage {
     CurseforgeProject(Entity<crate::pages::curseforge_project_page::CurseforgeProjectPage>),
     InstancePage(Entity<InstancePage>),
     Servers(Entity<ServersPage>),
+    Hytale(WorkspacePage),
+    HytaleServers(Entity<crate::pages::hytale_servers_page::HytaleServersPage>),
     ServerPage(Entity<ServerPage>),
     Changelog(Entity<ChangelogPage>),
     Settings(Entity<crate::settings::SettingsRoot>),
@@ -184,6 +192,8 @@ impl LauncherPage {
             LauncherPage::CurseforgeProject(entity) => process(entity, window, cx),
             LauncherPage::InstancePage(entity) => process(entity, window, cx),
             LauncherPage::Servers(entity) => process(entity, window, cx),
+            LauncherPage::Hytale(page) => (true, div().into_any_element(), hytale_preview(page, cx).into_any_element()),
+            LauncherPage::HytaleServers(entity) => process(entity, window, cx),
             LauncherPage::ServerPage(entity) => process(entity, window, cx),
             LauncherPage::Changelog(entity) => process(entity, window, cx),
             LauncherPage::Settings(_) => unreachable!(),
@@ -198,23 +208,29 @@ impl LauncherPage {
             data: ui.data.clone(),
         };
 
-        if scrollable {
-            v_flex().size_full().child(title_bar).child(
-                div()
-                    .flex_1()
-                    .overflow_hidden()
-                    .child(v_flex().size_full().overflow_y_scrollbar().child(page)),
-            )
+        let route = &config.main_page;
+        let tabs = (SidebarLayout::from_width(ui.sidebar_state.width().as_f32()) == SidebarLayout::Rail)
+            .then(|| sidebar::workspace_tabs(route, cx))
+            .flatten();
+        let providers = discover_selector(route, cx);
+
+        v_flex()
+            .size_full()
+            .child(title_bar)
+            .when_some(tabs, ParentElement::child)
+            .when_some(providers, ParentElement::child)
+            .child(v_flex().flex_1().min_h_0().w_full().overflow_hidden().child(if scrollable {
+                v_flex().size_full().overflow_y_scrollbar().child(page).into_any_element()
+            } else {
+                page
+            }))
             .into_any_element()
-        } else {
-            v_flex().size_full().child(title_bar).child(page).into_any_element()
-        }
     }
 }
 
 impl LauncherUI {
     pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let recent_instances = data
+        let mut recent_instances: Vec<_> = data
             .instances
             .read(cx)
             .entries
@@ -223,18 +239,26 @@ impl LauncherUI {
                 let entry = entry.read(cx).clone();
                 if entry.is_recent() { Some(entry) } else { None }
             })
-            .take(3)
             .collect();
+        recent_instances.sort_by_key(|entry| std::cmp::Reverse(entry.playtime.last_played_unix_ms));
+        let recent_instances = recent_instances.into_iter().take(3).collect();
 
         let _instance_added_subscription =
             cx.subscribe::<_, InstanceAddedEvent>(&data.instances, |this, _, event, cx| {
                 if !event.instance.is_recent() {
                     return;
                 }
-                if this.recent_instances.is_full() {
-                    this.recent_instances.pop();
+                let rank = this
+                    .recent_instances
+                    .iter()
+                    .position(|entry| entry.playtime.last_played_unix_ms <= event.instance.playtime.last_played_unix_ms)
+                    .unwrap_or(this.recent_instances.len());
+                if rank < this.recent_instances.capacity() {
+                    if this.recent_instances.is_full() {
+                        this.recent_instances.pop();
+                    }
+                    let _ = this.recent_instances.insert(rank, event.instance.clone());
                 }
-                let _ = this.recent_instances.insert(0, event.instance.clone());
                 cx.notify();
             });
         let _instance_modified_subscription =
@@ -318,39 +342,27 @@ impl LauncherUI {
 
         let config = InterfaceConfig::get(cx);
 
-        let mut default_sidebar_width = config.sidebar_width;
-        if default_sidebar_width <= 0.0 {
-            default_sidebar_width = (MIN_SIDEBAR_WIDTH + MAX_SIDEBAR_WIDTH) / 2.0;
-        } else if default_sidebar_width < MIN_SIDEBAR_WIDTH {
-            let min_distance = (default_sidebar_width - MIN_SIDEBAR_WIDTH).abs();
-            let icon_distance = (default_sidebar_width - ICONIZED_SIDEBAR_WIDTH).abs();
-            if icon_distance < min_distance {
-                default_sidebar_width = ICONIZED_SIDEBAR_WIDTH;
-            } else {
-                default_sidebar_width = MIN_SIDEBAR_WIDTH;
-            }
-        }
-
-        let sidebar_state = ResizePanelState::new(px(default_sidebar_width), px(150.0), px(225.0))
-            .snap_point(px(ICONIZED_SIDEBAR_WIDTH))
-            .on_resize(|width, _, cx| {
-                InterfaceConfig::get_mut(cx).sidebar_width = width.as_f32();
-            });
+        let sidebar_state = ResizePanelState::new(
+            px(SidebarLayout::restored_width(config.sidebar_width)),
+            px(SidebarLayout::RAIL_WIDTH),
+            px(SidebarLayout::MAX_WIDTH),
+        )
+        .fixed_width()
+        .on_resize(|width, _, cx| {
+            InterfaceConfig::get_mut(cx).sidebar_width = width.as_f32();
+        });
 
         let mut main_page = config.main_page.clone();
-        let original_page_path = config.page_path.clone();
-
-        // If quickplay is hidden, fall back to the instances page
-        if !config.show_quickplay_page && main_page == PageType::Quickplay {
-            main_page = PageType::Instances;
-            InterfaceConfig::get_mut(cx).main_page = PageType::Instances;
+        let mut original_page_path = config.page_path.clone();
+        let effective = workspace_route(&main_page, config);
+        if effective != main_page || main_page == PageType::Instances {
+            main_page = effective;
+            original_page_path = [].into();
         }
-
-        // If main_page failed to deserialize, also reset the path
-        if main_page == PageType::Instances {
-            let config = InterfaceConfig::get_mut(cx);
-            config.page_path = [].into();
-        }
+        let config = InterfaceConfig::get_mut(cx);
+        config.main_page = main_page.clone();
+        config.page_path = original_page_path.clone();
+        config.workspace.record_route(&main_page);
 
         let mut pending_page = None;
 
@@ -482,6 +494,12 @@ impl LauncherUI {
                 Ok(LauncherPage::InstancePage(cx.new(|cx| InstancePage::new(id, data, window, cx))))
             },
             PageType::Servers => Ok(LauncherPage::Servers(cx.new(|cx| ServersPage::new(data, window, cx)))),
+            PageType::Hytale {
+                page: WorkspacePage::Servers,
+            } => Ok(LauncherPage::HytaleServers(
+                cx.new(|cx| crate::pages::hytale_servers_page::HytaleServersPage::new(data, window, cx)),
+            )),
+            PageType::Hytale { page } => Ok(LauncherPage::Hytale(page)),
             PageType::ServerPage { ref name } => {
                 let Some(id) = InstanceEntries::find_id_by_name(&data.instances, name, cx) else {
                     return Err(PageType::Servers);
@@ -524,9 +542,12 @@ impl LauncherUI {
         self.pending_page = None;
 
         let config = InterfaceConfig::get_mut(cx);
+        let effective_page = workspace_route(&page, config);
+        let page_path = if page == effective_page { page_path } else { [].into() };
+        let page = effective_page;
         let previous_page_type = std::mem::replace(&mut config.main_page, page.clone());
-        config.main_page = page.clone();
         config.page_path = page_path.clone();
+        config.workspace.record_route(&page);
 
         if let Some(previous_page) = self.previous_pages.remove(&page) {
             self.page = previous_page;
@@ -547,6 +568,7 @@ impl LauncherUI {
                 let config = InterfaceConfig::get_mut(cx);
                 config.main_page = fallback.clone();
                 config.page_path = [].into();
+                config.workspace.record_route(&fallback);
                 self.previous_pages.clear();
                 self.page = Self::create_page(&self.data, fallback, window, cx).unwrap();
             },
@@ -562,11 +584,17 @@ impl LauncherUI {
             self.nav_backwards(window, cx);
             return;
         }
-        let page = if InterfaceConfig::get(cx).show_quickplay_page {
-            PageType::Quickplay
-        } else {
-            PageType::Instances
-        };
+        let config = InterfaceConfig::get(cx);
+        let page = config.workspace.target(
+            config.workspace.active_game(&config.main_page),
+            Some(if config.show_quickplay_page {
+                WorkspacePage::Quickplay
+            } else {
+                WorkspacePage::Instances
+            }),
+            config.show_quickplay_page,
+            !config.hide_skins,
+        );
         self.switch_page(page, &[], window, cx);
     }
 
@@ -606,309 +634,85 @@ impl Render for LauncherUI {
                 let config = InterfaceConfig::get_mut(cx);
                 config.main_page = pending_page.0.clone();
                 config.page_path = pending_page.1.clone();
+                config.workspace.record_route(&pending_page.0);
 
                 self.page = page;
             }
         }
 
-        let (page_type, show_skins, iconized_sidebar, show_sidebar_icons, show_quickplay_page) = {
-            let config = InterfaceConfig::get(cx);
-            (
-                config.main_page.clone(),
-                !config.hide_skins,
-                config.sidebar_width == ICONIZED_SIDEBAR_WIDTH,
-                config.show_sidebar_icons,
-                config.show_quickplay_page,
-            )
-        };
+        let config = InterfaceConfig::get(cx);
+        let effective = workspace_route(&config.main_page, config);
+        if effective != config.main_page {
+            self.switch_page_without_history(effective, [].into(), window, cx);
+        }
+        let config = InterfaceConfig::get(cx);
+        let game = config.workspace.active_game(&config.main_page);
+        let layout = SidebarLayout::from_width(self.sidebar_state.width().as_f32());
+        let iconized_sidebar = layout != SidebarLayout::Expanded;
+        let sidebar_pages = self.sidebar_navigation(layout, window, cx);
 
-        let page_groups: &[(&'static str, &[(bool, &'static str, PandoraIcon, PageType)])] = &[
-            (
-                "Minecraft",
-                &[
-                    (show_quickplay_page, t::quickplay::title(), PandoraIcon::Rocket, PageType::Quickplay),
-                    (true, t::instance::title(), PandoraIcon::Box, PageType::Instances),
-                    (true, t::server::title(), PandoraIcon::Server, PageType::Servers),
-                    (show_skins, t::skins::title(), PandoraIcon::FaceSlightlySmiling, PageType::Skins),
-                ],
-            ),
-            (
-                t::instance::content::title(),
-                &[
-                    (
-                        true,
-                        t::modrinth::name(),
-                        PandoraIcon::CircleCheck,
-                        PageType::Modrinth { installing_for: None },
-                    ),
-                    (
-                        true,
-                        t::curseforge::name(),
-                        PandoraIcon::Anvil,
-                        PageType::Curseforge { installing_for: None },
-                    ),
-                ],
-            ),
-            (
-                t::instance::sync::files(),
-                &[
-                    (true, t::import::label(), PandoraIcon::Download, PageType::Import),
-                    (true, t::instance::sync::label(), PandoraIcon::RefreshCcw, PageType::Syncing),
-                ],
-            ),
-        ];
+        let account_button = match account_provider(game) {
+            Some(AccountProvider::Microsoft) => {
+                let accounts = self.data.accounts.read(cx);
+                let (account_head, account_name) = if let Some(account) = &accounts.selected_account {
+                    let account_name = account.username(InterfaceConfig::get(cx).hide_usernames);
+                    let hide_skins = InterfaceConfig::get(cx).hide_skins;
 
-        let sidebar_pages = if !iconized_sidebar {
-            let mut groups: heapless::Vec<MenuGroup, 4> = heapless::Vec::new();
-
-            for (group_name, group_entries) in page_groups {
-                let mut group = MenuGroup::new(*group_name);
-                for (show, title, icon, page) in *group_entries {
-                    if !*show {
-                        continue;
-                    }
-                    let page = page.clone();
-                    group = group.child(
-                        MenuGroupItem::new(*title)
-                            .when(show_sidebar_icons, |this| this.icon(icon.clone()))
-                            .active(
-                                page_type == page
-                                    || (page == PageType::Servers && matches!(page_type, PageType::ServerPage { .. })),
-                            )
-                            .on_click(cx.listener(move |launcher, _, window, cx| {
-                                launcher.switch_page(page.clone(), &[], window, cx);
-                            })),
-                    );
-                }
-                let _ = groups.push(group);
-            }
-
-            if !self.recent_instances.is_empty() {
-                let mut recent_instances_group = MenuGroup::new(t::instance::recent());
-
-                for instance in &self.recent_instances {
-                    let name = instance.name.clone();
-                    let active = page_type == PageType::InstancePage { name: name.clone() };
-                    let item = MenuGroupItem::new(name.clone())
-                        .when(show_sidebar_icons, |this| {
-                            let size = (window.rem_size().as_f32() * 0.875).round() as u32;
-                            let size_px = px(size as f32);
-                            let icon = if let Some(icon) = instance.icon.clone() {
-                                let transform = png_render_cache::ImageTransformation::Resize {
-                                    width: size,
-                                    height: size,
-                                };
-                                png_render_cache::render_with_transform(icon, transform, cx)
-                                    .rounded(cx.theme().radius)
-                                    .size(size_px)
-                                    .min_w(size_px)
-                                    .min_h(size_px)
-                                    .into_any_element()
-                            } else {
-                                let icon_path = instance
-                                    .configuration
-                                    .instance_fallback_icon
-                                    .map(|s| s.as_str())
-                                    .unwrap_or("icons/box.svg");
-                                Icon::default()
-                                    .path(icon_path)
-                                    .size(size_px)
-                                    .min_w(size_px)
-                                    .min_h(size_px)
-                                    .into_any_element()
-                            };
-                            this.icon(icon)
-                        })
-                        .active(active)
-                        .on_click(cx.listener(move |launcher, _, window, cx| {
-                            launcher.switch_page(
-                                PageType::InstancePage { name: name.clone() },
-                                &[PageType::Instances],
-                                window,
-                                cx,
-                            );
-                        }));
-                    recent_instances_group = recent_instances_group.child(item);
-                }
-
-                let _ = groups.push(recent_instances_group);
-            }
-
-            v_flex()
-                .flex_1()
-                .min_h_0()
-                .px_3()
-                .gap_y_3()
-                .children(groups)
-                .overflow_y_scrollbar()
-                .into_any_element()
-        } else {
-            let mut groups = Vec::new();
-
-            for (_group_name, group_entries) in page_groups {
-                let mut group = v_flex().items_center().min_w_full().max_w_full().w_full().min_h_0().gap_y_0p5();
-                for (show, title, icon, page) in *group_entries {
-                    if !*show {
-                        continue;
-                    }
-                    let title = *title;
-                    let page = page.clone();
-                    group = group.child(
-                        div()
-                            .id(title)
-                            .p_2()
-                            .rounded(cx.theme().radius)
-                            .when_else(
-                                page_type == page,
-                                |this| {
-                                    this.bg(cx.theme().sidebar_accent).text_color(cx.theme().sidebar_accent_foreground)
-                                },
-                                |this| {
-                                    this.hover(|this| {
-                                        this.bg(cx.theme().sidebar_accent)
-                                            .text_color(cx.theme().sidebar_accent_foreground)
-                                    })
-                                },
-                            )
-                            .child(icon.clone())
-                            .tooltip(move |window, cx| Tooltip::new(title).build(window, cx))
-                            .on_click(cx.listener(move |launcher, _, window, cx| {
-                                launcher.switch_page(page.clone(), &[], window, cx);
-                            })),
-                    );
-                }
-                groups.push(group.into_any_element());
-            }
-
-            if !self.recent_instances.is_empty() {
-                let mut group = v_flex().items_center().min_w_full().max_w_full().w_full().min_h_0().gap_y_0p5();
-
-                for instance in &self.recent_instances {
-                    let name = instance.name.clone();
-                    let active = page_type == PageType::InstancePage { name: name.clone() };
-
-                    let size = window.rem_size().as_f32().round() as u32;
-                    let size_px = px(size as f32);
-                    let icon = if let Some(icon) = instance.icon.clone() {
-                        let transform = png_render_cache::ImageTransformation::Resize {
-                            width: size,
-                            height: size,
-                        };
-                        png_render_cache::render_with_transform(icon, transform, cx)
-                            .rounded(cx.theme().radius)
-                            .size(size_px)
-                            .min_w(size_px)
-                            .min_h(size_px)
-                            .into_any_element()
+                    let head = if hide_skins {
+                        png_render_cache::embedded_image("images/hidden_head.png")
+                    } else if let Some(head) = &account.head {
+                        let resize = png_render_cache::ImageTransformation::Resize { width: 32, height: 32 };
+                        png_render_cache::render_with_transform(head.clone(), resize, cx)
                     } else {
-                        let icon_path = instance
-                            .configuration
-                            .instance_fallback_icon
-                            .map(|s| s.as_str())
-                            .unwrap_or("icons/box.svg");
-                        Icon::default()
-                            .path(icon_path)
-                            .size(size_px)
-                            .min_w(size_px)
-                            .min_h(size_px)
-                            .into_any_element()
+                        png_render_cache::embedded_image("images/default_head.png")
                     };
+                    (head, account_name)
+                } else {
+                    (png_render_cache::embedded_image("images/default_head.png"), t::account::none().into())
+                };
 
-                    group = group.child(
-                        div()
-                            .id(name.clone())
-                            .p_2()
-                            .rounded(cx.theme().radius)
-                            .when_else(
-                                active,
-                                |this| {
-                                    this.bg(cx.theme().sidebar_accent).text_color(cx.theme().sidebar_accent_foreground)
-                                },
-                                |this| {
-                                    this.hover(|this| {
-                                        this.bg(cx.theme().sidebar_accent)
-                                            .text_color(cx.theme().sidebar_accent_foreground)
-                                    })
-                                },
-                            )
-                            .child(icon)
-                            .tooltip({
-                                let name = name.clone();
-                                move |window, cx| Tooltip::new(name.clone()).build(window, cx)
-                            })
-                            .on_click(cx.listener(move |launcher, _, window, cx| {
-                                launcher.switch_page(
-                                    PageType::InstancePage { name: name.clone() },
-                                    &[PageType::Instances],
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    );
-                }
-                groups.push(group.into_any_element());
-            }
+                h_flex()
+                    .id("account-button")
+                    .flex_1()
+                    .p_2()
+                    .max_w_full()
+                    .gap_2()
+                    .justify_center()
+                    .text_size(rems(0.9375))
+                    .line_height(rems(1.0))
+                    .rounded(cx.theme().radius)
+                    .hover(|this| this.bg(cx.theme().sidebar_accent).text_color(cx.theme().sidebar_accent_foreground))
+                    .child(account_head.size_8().min_w_8().min_h_8())
+                    .when(!iconized_sidebar, |this| this.child(ShrinkingText::new(account_name)))
+                    .on_click({
+                        let data = self.data.clone();
+                        move |_, window, cx| {
+                            if data.accounts.read(cx).accounts.is_empty() {
+                                crate::root::start_new_account_login(&data.backend_handle, window, cx);
+                                return;
+                            }
 
-            v_flex()
-                .items_center()
-                .min_w_full()
-                .max_w_full()
-                .w_full()
-                .min_h_0()
-                .pt_1()
-                .px_2()
-                .gap_y_3()
-                .children(groups)
-                .overflow_y_scrollbar()
-                .into_any_element()
+                            let build = crate::modals::accounts::build_accounts_sheet(&data, window, cx);
+                            window.open_sheet_at(gpui_component::Placement::Left, cx, build);
+                        }
+                    })
+                    .into_any_element()
+            },
+            Some(AccountProvider::HytalePreview) => Button::new("hytale-account")
+                .ghost()
+                .icon(PandoraIcon::CircleUser)
+                .tooltip(t::workspace::hytale_account())
+                .when(!iconized_sidebar, |button| button.label(t::workspace::hytale_account()))
+                .dropdown_menu(|menu, _, _| {
+                    menu.item(PopupMenuItem::new(t::workspace::hytale_account_unavailable()).disabled(true))
+                })
+                .into_any_element(),
+            None => div().into_any_element(),
         };
-
-        let accounts = self.data.accounts.read(cx);
-        let (account_head, account_name) = if let Some(account) = &accounts.selected_account {
-            let account_name = account.username(InterfaceConfig::get(cx).hide_usernames);
-            let hide_skins = InterfaceConfig::get(cx).hide_skins;
-
-            let head = if hide_skins {
-                png_render_cache::embedded_image("images/hidden_head.png")
-            } else if let Some(head) = &account.head {
-                let resize = png_render_cache::ImageTransformation::Resize { width: 32, height: 32 };
-                png_render_cache::render_with_transform(head.clone(), resize, cx)
-            } else {
-                png_render_cache::embedded_image("images/default_head.png")
-            };
-            (head, account_name)
-        } else {
-            (png_render_cache::embedded_image("images/default_head.png"), t::account::none().into())
-        };
-
-        let account_button = h_flex()
-            .id("account-button")
-            .flex_1()
-            .p_2()
-            .max_w_full()
-            .gap_2()
-            .justify_center()
-            .text_size(rems(0.9375))
-            .line_height(rems(1.0))
-            .rounded(cx.theme().radius)
-            .hover(|this| this.bg(cx.theme().sidebar_accent).text_color(cx.theme().sidebar_accent_foreground))
-            .child(account_head.size_8().min_w_8().min_h_8())
-            .when(!iconized_sidebar, |this| this.child(ShrinkingText::new(account_name)))
-            .on_click({
-                let data = self.data.clone();
-                move |_, window, cx| {
-                    if data.accounts.read(cx).accounts.is_empty() {
-                        crate::root::start_new_account_login(&data.backend_handle, window, cx);
-                        return;
-                    }
-
-                    let build = crate::modals::accounts::build_accounts_sheet(&data, window, cx);
-                    window.open_sheet_at(gpui_component::Placement::Left, cx, build);
-                }
-            });
 
         let settings_button = div()
             .id("settings-button")
+            .tooltip(move |window, cx| Tooltip::new(t::settings::title()).build(window, cx))
             .p_2()
             .rounded(cx.theme().radius)
             .hover(|this| this.bg(cx.theme().sidebar_accent).text_color(cx.theme().sidebar_accent_foreground))
@@ -1002,6 +806,9 @@ impl Render for LauncherUI {
             .min_w_full()
             .max_w_full()
             .w_full()
+            .pt_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
             .child(footer_buttons)
             .child(account_button);
         let sidebar = v_flex()
@@ -1053,15 +860,91 @@ impl Render for LauncherUI {
             ))
             .when(snow, |this| this.child(self.snow.clone()))
             .when(show_drop_hint, |this| {
-                this.child(
-                    div().absolute().top_0().left_0().size_full().p_4().child(crate::component::file_drop::drop_overlay(
+                this.child(div().absolute().top_0().left_0().size_full().p_4().child(
+                    crate::component::file_drop::drop_overlay(
                         "file-drop-anywhere",
                         t::instance::content::drop::anywhere().into(),
                         cx,
-                    )),
-                )
+                    ),
+                ))
             })
     }
+}
+
+/// Validates stored routes and routes requested after changing the sidebar settings.
+fn workspace_route(route: &PageType, config: &InterfaceConfig) -> PageType {
+    match route {
+        PageType::Quickplay if !config.show_quickplay_page => PageType::Instances,
+        PageType::Hytale { page } if !config.workspace.show_hytale => {
+            config
+                .workspace
+                .target(GameId::Minecraft, Some(*page), config.show_quickplay_page, !config.hide_skins)
+        },
+        PageType::Hytale { page } if !page.supported(GameId::Hytale) => PageType::Hytale {
+            page: WorkspacePage::Instances,
+        },
+        _ => route.clone(),
+    }
+}
+
+fn hytale_preview(page: WorkspacePage, cx: &App) -> impl IntoElement {
+    let message = match page {
+        WorkspacePage::Quickplay => t::workspace::hytale_quickplay(),
+        WorkspacePage::Servers => t::workspace::hytale_servers(),
+        WorkspacePage::Discover => t::workspace::hytale_discover(),
+        _ => t::workspace::hytale_instances(),
+    };
+    v_flex().w_full().p_6().gap_3().items_start()
+        .child(h_flex().gap_2().child(sidebar::game_icon(GameId::Hytale)).child(
+            div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t::workspace::hytale_preview())
+        ))
+        .child(div().text_color(cx.theme().muted_foreground).child(message))
+        .when(page == WorkspacePage::Quickplay, |this| this.child(
+            Button::new("get-hytale-launcher").outline().label(t::workspace::hytale_official_website())
+                .on_click(|_, _, cx| cx.open_url("https://support.hytale.com/hc/en-us/articles/45305997507739-How-to-Download-and-Play-Hytale"))
+        ))
+}
+
+fn discover_selector(route: &PageType, cx: &App) -> Option<AnyElement> {
+    let (game, provider) = match route {
+        PageType::Modrinth { installing_for: None } => (GameId::Minecraft, DiscoverProvider::Modrinth),
+        PageType::Curseforge { installing_for: None } => (GameId::Minecraft, DiscoverProvider::CurseForge),
+        PageType::Hytale {
+            page: WorkspacePage::Discover,
+        } => (GameId::Hytale, InterfaceConfig::get(cx).workspace.provider(GameId::Hytale)),
+        _ => return None,
+    };
+    let button = Button::new("discover-provider")
+        .outline()
+        .small()
+        .label(provider.name())
+        .tooltip(t::workspace::provider())
+        .dropdown_caret(true)
+        .dropdown_menu(move |menu, _, _| {
+            DiscoverProvider::for_game(game).iter().copied().fold(menu, |menu, choice| {
+                menu.item(PopupMenuItem::new(choice.name()).checked(choice == provider).on_click(
+                    move |_, window, cx| {
+                        if game == GameId::Minecraft {
+                            crate::root::switch_page(choice.minecraft_route(), &[], window, cx);
+                        } else {
+                            InterfaceConfig::get_mut(cx).workspace.set_provider(game, choice);
+                            window.refresh();
+                        }
+                    },
+                ))
+            })
+        });
+    Some(
+        h_flex()
+            .px_3()
+            .py_1()
+            .gap_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::workspace::provider()))
+            .child(button)
+            .into_any_element(),
+    )
 }
 
 /// Asks the backend for the Vanilla, Performance and Expanded instances the first time the
@@ -1183,4 +1066,35 @@ fn open_bug_report_url(window: &mut Window, cx: &mut App) {
     };
 
     cx.open_url(&format!("{}/issues/new?body={}", github, urlencoding::encode(&body)));
+}
+
+#[cfg(test)]
+mod workspace_route_tests {
+    use super::{InterfaceConfig, PageType, WorkspacePage, workspace_route};
+
+    #[test]
+    fn validates_restored_hytale_routes_at_the_launcher_entry_point() {
+        let mut config = InterfaceConfig::default();
+        assert_eq!(
+            workspace_route(
+                &PageType::Hytale {
+                    page: WorkspacePage::Skins
+                },
+                &config
+            ),
+            PageType::Hytale {
+                page: WorkspacePage::Instances
+            },
+        );
+        config.workspace.show_hytale = false;
+        assert_eq!(
+            workspace_route(
+                &PageType::Hytale {
+                    page: WorkspacePage::Servers
+                },
+                &config
+            ),
+            PageType::Servers,
+        );
+    }
 }

@@ -6157,3 +6157,125 @@ en = "Remove"
 en = "Neither instance has any mods."
 [server.sync.apply]
 en = "Apply sync"
+
+[workspace.discover]
+en = "Discover"
+[workspace.provider]
+en = "Content provider"
+[workspace.hytale_preview]
+en = "Hytale preview"
+[workspace.hytale_quickplay]
+en = "Play using the official Hytale Launcher."
+[workspace.hytale_instances]
+en = "Client instance management is in development."
+[workspace.hytale_servers]
+en = "Dedicated server installation and management are in development."
+[workspace.hytale_discover]
+en = "Browsing and installing Hytale content is in development."
+[workspace.hytale_account]
+en = "Hytale account"
+[workspace.hytale_account_unavailable]
+en = "Hytale sign-in is available through the official launcher."
+[workspace.hytale_official_website]
+en = "Official launcher"
+[workspace.no_recent]
+en = "No recent instances"
+[settings.appearance.sidebar.show_hytale]
+en = "Show Hytale preview"
+[settings.appearance.sidebar.show_hytale_desc]
+en = "Show the Hytale workspace in the sidebar and game selector."
+[workspace.expand_section]
+en = "Expand game section"
+[workspace.collapse_section]
+en = "Collapse game section"
+
+[hytale.server.add]
+en = "Add Server"
+[hytale.server.add_title]
+en = "Add a Hytale Server"
+[hytale.server.add_desc]
+en = "Hytale servers run from the official server files. Pandora copies them from your Hytale install, or from a folder you choose."
+[hytale.server.name]
+en = "Name"
+[hytale.server.default_name]
+en = "Hytale Server"
+[hytale.server.name_taken]
+en = "There's already a Hytale server with that name."
+[hytale.server.name_invalid]
+en = "That name can't be used for a folder."
+[hytale.server.source]
+en = "Server files"
+[hytale.server.official_install]
+en = "Hytale install (${patchline: &str})"
+[hytale.server.choose_folder]
+en = "Choose a Folder…"
+[hytale.server.pick_folder]
+en = "Select the folder holding Server/HytaleServer.jar and Assets.zip"
+[hytale.server.no_install]
+en = "No Hytale install with server files was found. Install Hytale with the official launcher, or choose a folder that has Server/HytaleServer.jar and Assets.zip."
+[hytale.server.add_error]
+en = "Unable to add the Hytale server"
+[hytale.server.start_error]
+en = "Unable to start the Hytale server"
+[hytale.server.empty_title]
+en = "No Hytale servers yet"
+[hytale.server.empty_desc]
+en = "Add a server from your Hytale install to host it on this computer. Players connect over UDP port 5520 by default."
+[hytale.server.imported_from]
+en = "From ${path: &str}"
+[hytale.server.official_files]
+en = "Official server files"
+[hytale.server.files_missing]
+en = "The server files are missing"
+[hytale.server.console]
+en = "Console"
+[hytale.server.console_offline]
+en = "Start the server to see its console. The last session stays here after it stops."
+[hytale.server.sign_in_hint]
+en = "A new Hytale server has to be signed in with your Hytale account before players can join. Follow what it prints here."
+[hytale.server.command_placeholder]
+en = "Type a server command"
+[hytale.server.send]
+en = "Send"
+[hytale.server.delete_title]
+en = "Delete ${name: &str}?"
+[hytale.server.delete_desc]
+en = "This removes the server, its worlds and its settings from this computer. It can't be undone."
+[hytale.server.settings]
+en = "Server settings"
+[hytale.server.settings_title]
+en = "${name: &str} settings"
+[hytale.server.settings_running]
+en = "The server is running. Changes take effect the next time it starts."
+[hytale.server.rename_stopped]
+en = "Stop the server to rename it."
+[hytale.server.memory_desc]
+en = "How much RAM the server may use. The Hytale server manual asks for at least 4 GB."
+[hytale.server.memory_invalid]
+en = "Enter both limits in MiB."
+[hytale.server.memory_order]
+en = "The minimum can't be more than the maximum."
+[hytale.server.memory_low]
+en = "That's less than the 4096 MiB the server manual asks for."
+[hytale.server.java_desc]
+en = "By default the server runs on Java 25, downloaded automatically. A Java installation of your own has to be version 25 or newer."
+[hytale.server.aot]
+en = "Use the startup cache"
+[hytale.server.aot_desc]
+en = "Starts the server faster with the HytaleServer.aot cache its files include. Turn this off if the server jar was replaced without its matching cache."
+[hytale.server.aot_absent]
+en = "These server files don't include a startup cache, so this has no effect."
+[hytale.server.network_title]
+en = "Network"
+[hytale.server.network_desc]
+en = "Players connect over UDP. To let players outside your network join, forward this port on your router."
+[hytale.server.port]
+en = "Port"
+[hytale.server.address]
+en = "Address"
+[hytale.server.address_placeholder]
+en = "Every address"
+[hytale.server.port_invalid]
+en = "Enter a port from 1 to 65535."
+[hytale.server.address_invalid]
+en = "Enter an IP address, like 192.168.1.20, or leave it empty."

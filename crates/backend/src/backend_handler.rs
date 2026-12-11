@@ -1786,6 +1786,45 @@ impl BackendState {
                 // Awaited here like StartServer: provisioning resolves Java, which isn't Send
                 self.set_server_software(id, platform, version, modal_action).await;
             },
+            MessageToBackend::FindHytaleInstalls { channel } => {
+                _ = channel.send(self.find_hytale_installs());
+            },
+            MessageToBackend::ImportHytaleServer {
+                name,
+                source,
+                modal_action,
+            } => {
+                let this = self.clone();
+                tokio::task::spawn(async move {
+                    this.import_hytale_server(name, source, modal_action).await;
+                });
+            },
+            MessageToBackend::StartHytaleServer { id, modal_action } => {
+                // Awaited here like StartServer: resolving Java isn't Send
+                self.start_hytale_server(id, modal_action).await;
+            },
+            MessageToBackend::StopHytaleServer { id } => {
+                self.stop_hytale_server(id);
+            },
+            MessageToBackend::RestartHytaleServer { id, modal_action } => {
+                self.restart_hytale_server(id, modal_action);
+            },
+            MessageToBackend::SendHytaleServerCommand { id, command } => {
+                self.send_hytale_server_command(id, &command);
+            },
+            MessageToBackend::SubscribeHytaleServerConsole { id, channel } => {
+                self.subscribe_hytale_server_console(id, channel);
+            },
+            MessageToBackend::SaveHytaleServerSettings {
+                id,
+                settings,
+                modal_action,
+            } => {
+                self.save_hytale_server_settings(id, settings, modal_action);
+            },
+            MessageToBackend::DeleteHytaleServer { id } => {
+                self.delete_hytale_server(id);
+            },
             MessageToBackend::PlanServerSync {
                 server_id,
                 client_id,

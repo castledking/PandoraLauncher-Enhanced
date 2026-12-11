@@ -366,6 +366,15 @@ impl BackendState {
                     return;
                 };
                 if file_name == "info_v1.json" {
+                    if let Ok(game) = crate::instance::Instance::read_game(&path)
+                        && game != schema::game::GameId::Minecraft
+                    {
+                        self.remove_instance(id);
+                        self.file_watching
+                            .write()
+                            .watch_filesystem(parent_path.into(), WatchTarget::InvalidInstanceDir);
+                        return;
+                    }
                     if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                         instance.configuration.mark_changed(&path);
                         self.send.send(instance.create_modify_message());

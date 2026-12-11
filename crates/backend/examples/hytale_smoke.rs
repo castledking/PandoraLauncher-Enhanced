@@ -1,0 +1,566 @@
+//! Drives the Hytale server flow end to end without the GUI or the real server: importing official
+//! server files, starting, the console, stopping (asked, then terminated), a crash, saving settings
+//! (renaming included) and deleting.
+//!
+//! cargo run -p backend --example hytale_smoke
+//!
+//! The server is a stand-in `java` script, so this runs anywhere with `sh` and needs no Hytale
+//! files. With `HYTALE_SMOKE_JAR=<a runnable jar>` it also starts an imported server whose
+//! `HytaleServer.jar` is that jar, under the managed Java 25 Pandora downloads, so the real JVM
+//! path is covered too. The jar should print its arguments and exit on `stop`.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use bridge::{
+    hytale::{HytaleServerId, HytaleServerSettings, HytaleServerSummary},
+    instance::InstanceStatus,
+    message::{GameOutputMsg, MessageToBackend, MessageToFrontend},
+    modal_action::ModalAction,
+    quit::QuitCoordinator,
+};
+use schema::hytale;
+
+#[derive(Default)]
+struct Seen {
+    servers: Vec<HytaleServerSummary>,
+    errors: Vec<String>,
+    warnings: Vec<String>,
+    minecraft_instances: Vec<String>,
+}
+
+const FAKE_JAVA: &str = r#"#!/bin/sh
+# Stand-in for java. Answers Pandora's version probe, then behaves like a server.
+case "$*" in
+  *LaunchWrapper*) while IFS= read -r line && [ "$line" != exit ]; do :; done; echo 25; exit 0 ;;
+esac
+echo "fake-hytale cwd=$(pwd)"
+echo "fake-hytale args=$*"
+if [ -f ../Assets.zip ]; then echo "fake-hytale assets=found"; else echo "fake-hytale assets=missing"; fi
+echo "fake-hytale a line on stderr" >&2
+while IFS= read -r line; do
+  echo "fake-hytale got=$line"
+  case "$line" in
+    stop) [ -f ignore-stop ] || { echo "fake-hytale saved, stopping"; exit 0; } ;;
+    crash) exit 3 ;;
+  esac
+done
+"#;
+
+fn official_layout(root: &Path, jar: Option<&Path>, with_aot: bool) {
+    std::fs::create_dir_all(root.join(hytale::SERVER_DIR)).unwrap();
+    let server_jar = root.join(hytale::SERVER_DIR).join(hytale::SERVER_JAR);
+    match jar {
+        Some(jar) => _ = std::fs::copy(jar, &server_jar).unwrap(),
+        None => std::fs::write(&server_jar, b"not a real jar").unwrap(),
+    }
+    if with_aot {
+        std::fs::write(root.join(hytale::SERVER_DIR).join(hytale::AOT_CACHE), b"aot").unwrap();
+    }
+    std::fs::write(root.join(hytale::ASSETS_ZIP), b"assets").unwrap();
+}
+
+fn main() {
+    let launcher_dir = std::env::temp_dir().join("pandora_hytale_smoke");
+    _ = std::fs::remove_dir_all(&launcher_dir);
+    std::fs::create_dir_all(&launcher_dir).unwrap();
+    let fixtures = std::env::temp_dir().join("pandora_hytale_smoke_fixtures");
+    _ = std::fs::remove_dir_all(&fixtures);
+    std::fs::create_dir_all(&fixtures).unwrap();
+    println!("launcher dir: {}", launcher_dir.display());
+
+    // A stand-in java, and a server already on disk that uses it, as if added earlier
+    let fake_java = fixtures.join("fake-java");
+    std::fs::write(&fake_java, FAKE_JAVA).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_java, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let prepared = launcher_dir.join("games/hytale/servers/prepared");
+    official_layout(&prepared.join(hytale::GAME_DIR), None, true);
+    std::fs::write(
+        prepared.join("info_v1.json"),
+        serde_json::json!({
+            "game": "hytale",
+            "memory": { "enabled": true, "min": 512, "max": 1024 },
+            "jvm_binary": { "enabled": true, "path": fake_java },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // A Minecraft-looking record in the Hytale folder is not Hytale's and is skipped
+    let stray = launcher_dir.join("games/hytale/servers/stray");
+    std::fs::create_dir_all(&stray).unwrap();
+    std::fs::write(stray.join("info_v1.json"), r#"{"game":"minecraft"}"#).unwrap();
+
+    // An official install to import from
+    let real_jar = std::env::var_os("HYTALE_SMOKE_JAR").map(PathBuf::from);
+    let official = fixtures.join("Hytale/install/release/package/game/latest");
+    official_layout(&official, real_jar.as_deref(), false);
+
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let helper = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+    let (backend_recv, backend_handle, mut frontend_recv, frontend_handle) = bridge::handle::create_pair();
+    let quit = QuitCoordinator::new(Box::new(|| {}));
+    backend::start(runtime, launcher_dir.clone(), frontend_handle, backend_handle.clone(), backend_recv, quit);
+
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    {
+        let seen = seen.clone();
+        helper.spawn(async move {
+            while let Some(message) = frontend_recv.recv().await {
+                match message {
+                    MessageToFrontend::HytaleServersUpdated { servers } => {
+                        seen.lock().unwrap().servers = servers.to_vec();
+                    },
+                    MessageToFrontend::InstanceAdded { name, .. } => {
+                        seen.lock().unwrap().minecraft_instances.push(name.to_string());
+                    },
+                    MessageToFrontend::AddNotification {
+                        notification_type,
+                        message,
+                    } => {
+                        println!("  notification ({notification_type:?}): {message}");
+                        let kind = format!("{notification_type:?}");
+                        let mut seen = seen.lock().unwrap();
+                        if kind.contains("Error") {
+                            seen.errors.push(message.to_string());
+                        } else if kind.contains("Warning") {
+                            seen.warnings.push(message.to_string());
+                        }
+                    },
+                    _ => {},
+                }
+            }
+        });
+    }
+
+    let step = |label: &str| println!("\n== {label}");
+    let wait = |what: &str, timeout: Duration, mut done: Box<dyn FnMut() -> bool>| {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < timeout, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        println!("  ok: {what} ({:.1}s)", start.elapsed().as_secs_f32());
+    };
+    let finish = |what: &str, modal: &ModalAction, timeout: Duration| -> Option<String> {
+        let start = Instant::now();
+        while modal.get_finished_at().is_none() {
+            assert!(start.elapsed() < timeout, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        modal.get_error_message().map(|error| error.to_string())
+    };
+    let server = |name: &str| -> Option<HytaleServerSummary> {
+        seen.lock().unwrap().servers.iter().find(|server| &*server.name == name).cloned()
+    };
+    let status_is = |name: &'static str, status: InstanceStatus| -> Box<dyn FnMut() -> bool> {
+        let seen = seen.clone();
+        Box::new(move || {
+            seen.lock()
+                .unwrap()
+                .servers
+                .iter()
+                .any(|server| &*server.name == name && server.status == status)
+        })
+    };
+
+    step("load the server that's already on disk");
+    wait("prepared server listed", Duration::from_secs(10), {
+        let seen = seen.clone();
+        Box::new(move || seen.lock().unwrap().servers.iter().any(|server| &*server.name == "prepared"))
+    });
+    let prepared_summary = server("prepared").unwrap();
+    assert!(prepared_summary.files_present);
+    assert!(server("stray").is_none(), "a record for another game isn't a Hytale server");
+    let id = prepared_summary.id;
+
+    // Everything below talks to the console
+    let console = |id: HytaleServerId| -> tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg> {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        backend_handle.send(MessageToBackend::SubscribeHytaleServerConsole { id, channel: send });
+        helper.block_on(recv).unwrap().1
+    };
+    let lines = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    {
+        let mut live = console(id);
+        let lines = lines.clone();
+        helper.spawn(async move {
+            while let Some(message) = live.recv().await {
+                for line in message.text.iter() {
+                    lines.lock().unwrap().push((format!("{:?}", message.level), line.to_string()));
+                }
+            }
+        });
+    }
+    let printed = |needle: &'static str| -> Box<dyn FnMut() -> bool> {
+        let lines = lines.clone();
+        Box::new(move || lines.lock().unwrap().iter().any(|(_, line)| line.contains(needle)))
+    };
+
+    step("start it");
+    let modal = ModalAction::default();
+    backend_handle.send(MessageToBackend::StartHytaleServer {
+        id,
+        modal_action: modal.clone(),
+    });
+    assert_eq!(finish("start", &modal, Duration::from_secs(30)), None);
+    wait("running", Duration::from_secs(10), status_is("prepared", InstanceStatus::Running));
+    wait("server printed its arguments", Duration::from_secs(10), printed("fake-hytale assets="));
+    {
+        let lines = lines.lock().unwrap();
+        let find = |prefix: &str| lines.iter().find(|(_, line)| line.starts_with(prefix)).unwrap().1.clone();
+        let cwd = find("fake-hytale cwd=");
+        let args = find("fake-hytale args=");
+        println!("  {cwd}\n  {args}");
+        assert!(
+            cwd.ends_with("games/hytale/servers/prepared/game/Server"),
+            "runs in the Server folder: {cwd}"
+        );
+        assert_eq!(
+            args,
+            "fake-hytale args=-Xms512M -Xmx1024M -XX:AOTCache=HytaleServer.aot -jar HytaleServer.jar --assets ../Assets.zip"
+        );
+        assert_eq!(find("fake-hytale assets="), "fake-hytale assets=found");
+        let stderr = lines.iter().find(|(_, line)| line.contains("on stderr")).unwrap();
+        assert_eq!(stderr.0, "Error", "stderr is shown as errors");
+    }
+
+    step("send a command");
+    backend_handle.send(MessageToBackend::SendHytaleServerCommand {
+        id,
+        command: "say hello".into(),
+    });
+    wait(
+        "command echoed and received",
+        Duration::from_secs(10),
+        printed("fake-hytale got=say hello"),
+    );
+    assert!(lines.lock().unwrap().iter().any(|(_, line)| line == "> say hello"));
+
+    step("deleting a running server is refused");
+    backend_handle.send(MessageToBackend::DeleteHytaleServer { id });
+    wait("warned", Duration::from_secs(10), {
+        let seen = seen.clone();
+        Box::new(move || !seen.lock().unwrap().warnings.is_empty())
+    });
+    assert!(prepared.exists());
+
+    step("restart it");
+    let modal = ModalAction::default();
+    backend_handle.send(MessageToBackend::RestartHytaleServer {
+        id,
+        modal_action: modal.clone(),
+    });
+    assert_eq!(finish("restart", &modal, Duration::from_secs(30)), None);
+    wait("running again", Duration::from_secs(10), status_is("prepared", InstanceStatus::Running));
+
+    let save = |id: HytaleServerId, settings: HytaleServerSettings| -> Option<String> {
+        let modal = ModalAction::default();
+        backend_handle.send(MessageToBackend::SaveHytaleServerSettings {
+            id,
+            settings,
+            modal_action: modal.clone(),
+        });
+        finish("save settings", &modal, Duration::from_secs(10))
+    };
+    let read_record = |root: &Path| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(root.join("info_v1.json")).unwrap()).unwrap()
+    };
+    let last_args = || -> String {
+        let lines = lines.lock().unwrap();
+        lines
+            .iter()
+            .rev()
+            .find(|(_, line)| line.starts_with("fake-hytale args="))
+            .unwrap()
+            .1
+            .clone()
+    };
+
+    step("settings: renaming a running server is refused, and nothing is saved");
+    let current = server("prepared").unwrap();
+    let before = std::fs::read_to_string(prepared.join("info_v1.json")).unwrap();
+    let error = save(
+        id,
+        HytaleServerSettings {
+            name: "renamed".into(),
+            port: Some(5599),
+            ..HytaleServerSettings::of(current.name.clone(), &current.configuration)
+        },
+    );
+    assert_eq!(error.as_deref(), Some("Stop the server before renaming it"));
+    assert_eq!(std::fs::read_to_string(prepared.join("info_v1.json")).unwrap(), before);
+    println!("  refused: {}", error.unwrap());
+
+    step("settings: the port and address are saved while it runs, and used from the next start");
+    let error = save(
+        id,
+        HytaleServerSettings {
+            port: Some(5599),
+            bind_address: Some("127.0.0.1".parse().unwrap()),
+            ..HytaleServerSettings::of(current.name.clone(), &current.configuration)
+        },
+    );
+    assert_eq!(error, None);
+    let saved = read_record(&prepared);
+    assert_eq!(saved["port"], 5599);
+    assert_eq!(saved["bind_address"], "127.0.0.1");
+    assert_eq!(saved["memory"]["max"], 1024, "the other settings are kept");
+    assert!(saved["jvm_binary"]["path"].is_string());
+    assert_eq!(server("prepared").unwrap().configuration.port, Some(5599));
+    assert!(!last_args().contains("--bind"), "the running server keeps its arguments");
+    let modal = ModalAction::default();
+    backend_handle.send(MessageToBackend::RestartHytaleServer {
+        id,
+        modal_action: modal.clone(),
+    });
+    assert_eq!(finish("restart", &modal, Duration::from_secs(30)), None);
+    wait("running again", Duration::from_secs(10), status_is("prepared", InstanceStatus::Running));
+    wait("restarted server printed its arguments", Duration::from_secs(10), {
+        let lines = lines.clone();
+        Box::new(move || {
+            lines
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, line)| line.starts_with("fake-hytale args="))
+                .count()
+                >= 3
+        })
+    });
+    let args = last_args();
+    println!("  {args}");
+    assert!(args.ends_with("--assets ../Assets.zip --bind 127.0.0.1:5599"), "bind passed: {args}");
+
+    step("stop it");
+    backend_handle.send(MessageToBackend::StopHytaleServer { id });
+    wait("stopped", Duration::from_secs(15), status_is("prepared", InstanceStatus::NotRunning));
+    assert!(printed("fake-hytale saved, stopping")());
+    assert!(printed("The server stopped (exitcode=0)")());
+    assert!(seen.lock().unwrap().errors.is_empty(), "a requested stop isn't a failure");
+
+    step("a crash is reported");
+    let modal = ModalAction::default();
+    backend_handle.send(MessageToBackend::StartHytaleServer {
+        id,
+        modal_action: modal.clone(),
+    });
+    assert_eq!(finish("start", &modal, Duration::from_secs(30)), None);
+    wait("running", Duration::from_secs(10), status_is("prepared", InstanceStatus::Running));
+    backend_handle.send(MessageToBackend::SendHytaleServerCommand {
+        id,
+        command: "crash".into(),
+    });
+    wait("crashed", Duration::from_secs(15), status_is("prepared", InstanceStatus::NotRunning));
+    wait("error shown", Duration::from_secs(5), {
+        let seen = seen.clone();
+        Box::new(move || seen.lock().unwrap().errors.iter().any(|error| error.contains("stopped unexpectedly")))
+    });
+    assert!(printed("The server stopped (exitcode=3)")());
+    seen.lock().unwrap().errors.clear();
+
+    step(&format!("a server that ignores stop is terminated after {}s", hytale::STOP_GRACE_SECONDS));
+    std::fs::write(prepared.join(hytale::GAME_DIR).join(hytale::SERVER_DIR).join("ignore-stop"), b"").unwrap();
+    let modal = ModalAction::default();
+    backend_handle.send(MessageToBackend::StartHytaleServer {
+        id,
+        modal_action: modal.clone(),
+    });
+    assert_eq!(finish("start", &modal, Duration::from_secs(30)), None);
+    wait("running", Duration::from_secs(10), status_is("prepared", InstanceStatus::Running));
+    let restart = ModalAction::default();
+    backend_handle.send(MessageToBackend::RestartHytaleServer {
+        id,
+        modal_action: restart.clone(),
+    });
+    wait("stopping", Duration::from_secs(5), status_is("prepared", InstanceStatus::Stopping));
+    wait(
+        "terminated",
+        Duration::from_secs(hytale::STOP_GRACE_SECONDS + 10),
+        status_is("prepared", InstanceStatus::NotRunning),
+    );
+    assert!(printed("The server stopped (signal=15)")());
+    assert_eq!(
+        finish("refused restart", &restart, Duration::from_secs(5)).as_deref(),
+        Some("Restart requires a clean server shutdown")
+    );
+    assert!(seen.lock().unwrap().errors.is_empty(), "terminating a stopping server isn't a failure");
+
+    step("import from an official install");
+    for (name, source, expected) in [
+        ("bad/name", official.clone(), "can't be used as a server name"),
+        ("missing", fixtures.clone(), "doesn't have the Hytale server files"),
+        ("prepared", official.clone(), "already a Hytale server called"),
+    ] {
+        let modal = ModalAction::default();
+        backend_handle.send(MessageToBackend::ImportHytaleServer {
+            name: name.into(),
+            source,
+            modal_action: modal.clone(),
+        });
+        let error = finish("import", &modal, Duration::from_secs(10)).expect("refused");
+        assert!(error.contains(expected), "{name}: {error}");
+        println!("  refused {name:?}: {error}");
+    }
+    let modal = ModalAction::default();
+    backend_handle.send(MessageToBackend::ImportHytaleServer {
+        name: "imported".into(),
+        source: official.clone(),
+        modal_action: modal.clone(),
+    });
+    assert_eq!(finish("import", &modal, Duration::from_secs(60)), None);
+    wait("imported server listed", Duration::from_secs(10), {
+        let seen = seen.clone();
+        Box::new(move || seen.lock().unwrap().servers.iter().any(|server| &*server.name == "imported"))
+    });
+    let imported = launcher_dir.join("games/hytale/servers/imported");
+    for file in ["game/Server/HytaleServer.jar", "game/Assets.zip", "info_v1.json"] {
+        assert!(imported.join(file).is_file(), "{file} copied");
+    }
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(imported.join("info_v1.json")).unwrap()).unwrap();
+    assert_eq!(record["game"], "hytale");
+    assert_eq!(record["imported_from"], official.to_string_lossy().as_ref());
+    assert_eq!(record["memory"]["max"], 4096);
+    println!("  ok: files copied and the record says where they came from");
+
+    if real_jar.is_some() {
+        step("start the imported server under the managed Java 25 (downloads it on first run)");
+        let imported_id = server("imported").unwrap().id;
+        lines.lock().unwrap().clear();
+        let mut live = console(imported_id);
+        let modal = ModalAction::default();
+        backend_handle.send(MessageToBackend::StartHytaleServer {
+            id: imported_id,
+            modal_action: modal.clone(),
+        });
+        assert_eq!(finish("start", &modal, Duration::from_secs(900)), None);
+        let mut printed_lines = Vec::new();
+        let start = Instant::now();
+        while !printed_lines.iter().any(|line: &String| line.contains("assets")) {
+            assert!(start.elapsed() < Duration::from_secs(60), "the jar printed nothing: {printed_lines:?}");
+            if let Some(message) = helper
+                .block_on(async { tokio::time::timeout(Duration::from_secs(5), live.recv()).await.ok().flatten() })
+            {
+                printed_lines.extend(message.text.iter().map(|line| line.to_string()));
+            }
+        }
+        for line in &printed_lines {
+            println!("  console: {line}");
+        }
+        backend_handle.send(MessageToBackend::StopHytaleServer { id: imported_id });
+        wait("stopped", Duration::from_secs(30), status_is("imported", InstanceStatus::NotRunning));
+    }
+
+    step("delete the imported server");
+    let imported_id = server("imported").unwrap().id;
+    backend_handle.send(MessageToBackend::DeleteHytaleServer { id: imported_id });
+    wait("removed from the list", Duration::from_secs(10), {
+        let seen = seen.clone();
+        Box::new(move || !seen.lock().unwrap().servers.iter().any(|server| &*server.name == "imported"))
+    });
+    assert!(!imported.exists(), "its folder is gone");
+    assert!(official.join(hytale::ASSETS_ZIP).is_file(), "the official install is untouched");
+
+    step("settings: refusals once stopped");
+    let current = server("prepared").unwrap();
+    let base = HytaleServerSettings::of(current.name.clone(), &current.configuration);
+    for (settings, expected) in [
+        (
+            HytaleServerSettings {
+                name: "bad/name".into(),
+                ..base.clone()
+            },
+            "can't be used as a server name",
+        ),
+        (
+            HytaleServerSettings {
+                memory: Some(schema::instance::InstanceMemoryConfiguration {
+                    enabled: true,
+                    min: 4096,
+                    max: 1024,
+                }),
+                ..base.clone()
+            },
+            "minimum memory",
+        ),
+    ] {
+        let error = save(id, settings).expect("refused");
+        assert!(error.contains(expected), "{error}");
+        println!("  refused: {error}");
+    }
+    // A folder of that name that isn't a server still blocks the rename
+    let squatter = launcher_dir.join("games/hytale/servers/Squatter");
+    std::fs::create_dir_all(&squatter).unwrap();
+    let error = save(
+        id,
+        HytaleServerSettings {
+            name: "Squatter".into(),
+            ..base.clone()
+        },
+    )
+    .expect("refused");
+    assert!(error.contains("already a Hytale server called"), "{error}");
+    println!("  refused: {error}");
+
+    step("settings: a stopped server is renamed with its folder, and starts from there");
+    std::fs::remove_file(prepared.join(hytale::GAME_DIR).join(hytale::SERVER_DIR).join("ignore-stop")).unwrap();
+    let error = save(
+        id,
+        HytaleServerSettings {
+            name: "Renamed".into(),
+            port: None,
+            bind_address: None,
+            ..base
+        },
+    );
+    assert_eq!(error, None);
+    let renamed = launcher_dir.join("games/hytale/servers/Renamed");
+    assert!(!prepared.exists(), "the old folder is gone");
+    assert!(renamed.join("game/Server/HytaleServer.jar").is_file(), "the files moved with it");
+    let saved = read_record(&renamed);
+    assert!(saved.get("port").is_none() && saved.get("bind_address").is_none());
+    wait("listed under its new name, with the same id", Duration::from_secs(5), {
+        let seen = seen.clone();
+        Box::new(move || {
+            let seen = seen.lock().unwrap();
+            seen.servers.iter().any(|server| &*server.name == "Renamed" && server.id == id)
+                && !seen.servers.iter().any(|server| &*server.name == "prepared")
+        })
+    });
+    let modal = ModalAction::default();
+    backend_handle.send(MessageToBackend::StartHytaleServer {
+        id,
+        modal_action: modal.clone(),
+    });
+    assert_eq!(finish("start", &modal, Duration::from_secs(30)), None);
+    wait("running", Duration::from_secs(10), status_is("Renamed", InstanceStatus::Running));
+    wait("renamed server printed its folder", Duration::from_secs(10), {
+        let lines = lines.clone();
+        Box::new(move || {
+            lines
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, line)| line.ends_with("games/hytale/servers/Renamed/game/Server"))
+        })
+    });
+    assert!(!last_args().contains("--bind"), "back on the default address and port");
+    backend_handle.send(MessageToBackend::StopHytaleServer { id });
+    wait("stopped", Duration::from_secs(15), status_is("Renamed", InstanceStatus::NotRunning));
+    std::fs::remove_dir_all(&squatter).unwrap();
+
+    step("none of it reached the Minecraft side");
+    assert!(seen.lock().unwrap().minecraft_instances.is_empty());
+    assert!(!launcher_dir.join("servers/prepared").exists() && !launcher_dir.join("instances/prepared").exists());
+    println!("  ok: no Minecraft instance was created or loaded");
+
+    println!("\nALL OK");
+    std::process::exit(0);
+}

@@ -1,0 +1,27 @@
+# Multi-game architecture
+
+## Implemented in Phase 1
+
+- `schema::game::GameId` is the serialized discriminator, and `InstanceKind` distinguishes a client from a dedicated server. `InstanceConfiguration::kind` derives the kind from the existing server payload. Its remaining fields still describe Minecraft.
+- `Instance::read_game` and `load_from_folder` gate entry into the Minecraft registry. The Minecraft server folder migration checks both game and kind. The filesystem watcher removes a registered instance when its configuration changes to an unsupported game.
+- `frontend::workspace` maps game capabilities to visible workspace pages. `WorkspaceNavigation` remembers each game's last workspace page, disclosure and catalog provider in `interface.json`. The current `PageType` remains canonical and makes back/forward, breadcrumbs and title/rail/sidebar links agree. The last active game supplies context for global routes.
+- Existing Minecraft pages keep their route variants and their own GPUI entities. The Hytale preview has one typed route carrying a `WorkspacePage`. Workspace availability describes usable navigation entries and is independent of whether a provider can install or run a game.
+- `DiscoverProvider::for_game` declares catalog compatibility. `account_provider` selects the account entry point. The Hytale account preview reads no Minecraft profile details and dispatches no login.
+- Existing Minecraft card/list settings are still the state used by Minecraft. Hytale has no editable view preference until there is an actual list. Existing persisted playtime drives recent client ordering on load, with filesystem order as a fallback for entries without a play timestamp.
+
+## Next backend seam
+
+Use an enum-backed configuration for the first two games and choose the game adapter when a command enters the backend. Keep Hytale client and server configurations distinct, each carrying only its own fields. A small shared registry entry can carry the runtime ID, human name, icon, group, game, role, root path, and live status. Put game-owned filesystem paths behind each concrete configuration. Keep protocol versions, installation channels, Java requirements, supported content and actions in the concrete adapters and expose them to the frontend through typed summaries.
+
+Start with the dedicated server path. Extract a prepared server launch value with executable, argument vector, working directory, environment policy, stop command and exit interpretation. Feed it into the existing stdin/console/keepalive supervision. A Hytale adapter can then supply the downloader, Java validation, process spec, server config and auth status using the documented tools. Keep per-instance locking around install/start/update, stage verified downloads before replacement, and hold onto the previous working version until commit. Generalize only where both implementations use the same contract.
+
+| Shared machinery | Game-specific policy |
+| --- | --- |
+| Instance list/card presentation, grouping, rename, icons, lifecycle notifications | Game entry schema, supported roles, install roots and launch actions |
+| Process pipes, cancellation, exit tracking, resource observations, log buffers | Arguments, stop command, auth and log redaction, update-related exit handling |
+| HTTP, verified downloads, staging, cache budgets and content dedup | Artifact sources, game/version identity, integrity descriptors and catalog rules |
+| Safe paths, queued copy and archive writing, backup scheduling when added | Sync/export exclusions, save consistency, restore format and credentials |
+| Account sheet and platform keychain access where support exists | Account providers, profile mapping, token formats and credential namespaces |
+| Runtime executable probing | Minecraft Mojang runtime resolution and Hytale Java 25 compatibility/source |
+
+Provision Hytale servers under a provider-owned root that old Pandora binaries do not scan. When both implementations share a renderer, make card metadata and actions typed values or adapters so the UI can render them without reading Minecraft fields on a Hytale entry. Expand `WorkspacePage::supported` and catalog compatibility only when a real capability or preview is exposed.

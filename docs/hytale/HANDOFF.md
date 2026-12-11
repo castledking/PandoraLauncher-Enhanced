@@ -1,0 +1,41 @@
+# Handoff to the next coding agent
+
+Worktree `feat/multi-game`, based on `e0d9ece5d` (4.2.8). Start by reviewing the branch diff against that base and running the workspace checks and `cargo run -p backend --example hytale_smoke`.
+
+## What landed
+
+- **Phase 1.** Legacy Minecraft metadata defaults to `GameId::Minecraft` and derives the instance type from its existing server payload. Foreign records are excluded from the Minecraft registry and migration. A three-width sidebar, header selector, workspace tabs and shared route history make Minecraft and Hytale switchable; workspace state, sidebar width and Discover choice persist in `interface.json`.
+- **Phase 2, first slice: local Hytale dedicated servers.** A server is imported from an official install (detected per patchline under the launcher's data folders, Flatpak included) or a chosen folder, copied under `games/hytale/servers/<name>/game/`, and run from `game/Server/` with `java -jar HytaleServer.jar --assets ../Assets.zip` under Pandora's managed Java 25 (`java-runtime-epsilon`) or a Java of the user's own (checked to be 25+). The Hytale Servers page lists real servers with start/stop, a live console with a command bar, open folder and delete. Stop sends `stop`, then terminates after 30 s and kills 15 s later; an unrequested exit is reported. All of it ran against the official server: see [TEST_PLAN.md](TEST_PLAN.md) and the verified facts in [HYTALE_RESEARCH.md](HYTALE_RESEARCH.md).
+
+## First places to read
+
+| Area | Files and symbols |
+| --- | --- |
+| Schema and adapter gate | `crates/schema/src/game.rs`, `schema/src/instance.rs::InstanceConfiguration::{kind,is_for}`, `backend/src/instance.rs::Instance::{read_game,load_from_folder}`, `backend/src/backend.rs::BackendState::{load_instance_from_path,create_instance_configured_inner}`, `backend/src/backend_filesystem.rs` |
+| Hytale server record and layout | `crates/schema/src/hytale.rs` (`HytaleServerConfiguration`, `HytaleServerFiles::find`, `official_install_candidates`, `launch_arguments`, layout constants) |
+| Hytale server backend | `crates/backend/src/hytale.rs` (`HytaleServers` registry, import, start, stop escalation, restart, console, settings and rename, delete; `check_hytale_processes` is called from `BackendState::check_child_processes`), `backend/src/launch/mod.rs::JavaOverrides` (Java resolution without a Minecraft configuration), `backend/examples/hytale_smoke.rs` |
+| Bridge and frontend | `crates/bridge/src/hytale.rs` (`HytaleServerSummary`, `HytaleServerSettings`), the `*Hytale*` variants in `bridge/src/message.rs`, `frontend/src/entity/hytale.rs`, `frontend/src/pages/hytale_servers_page.rs` (page, add, settings and delete dialogs), `ui.rs` (`LauncherPage::HytaleServers`) |
+| Navigation and persistence | `crates/frontend/src/workspace.rs`, `ui.rs::{workspace_route,hytale_preview,discover_selector}`, `ui/sidebar.rs`, `interface_config.rs`, `settings/appearance.rs` |
+| Minecraft server reference | `crates/backend/src/server/mod.rs` (`ServerConsole` and `write_command` are now shared), `server/provision.rs`, `log_reader.rs::start_plain_output` |
+
+## Prioritized work
+
+- [x] Confirm the official server layout and Java 25 on a licensed setup (launcher install; the downloader is still unverified).
+- [x] Hytale server record and owned root, separate import command, never entering the Minecraft loader.
+- [x] Process lifecycle through a separate adapter, exercised with fake processes and the official server.
+- [x] Real server cards and controls on the Hytale Servers page.
+- [ ] **Sign-in.** The console accepts `/auth login device`; run it with a licensed owner and capture what the server prints (URL, code, success line). Then consider an explicit Sign in button, an auth status badge (`/auth status`), `/auth persistence` so the server stays signed in across restarts, and redacting device codes and tokens from anything persisted. Confirm where the server stores credentials and keep them out of sync, backups and exports.
+- [x] **Settings.** A gear button on each server card opens a settings dialog: name (rename moves the folder and needs the server stopped), memory, JVM flags, a Java of the user's own, the startup-cache switch, and the UDP port and bind address. Nothing is saved until Save. The backend refuses invalid values too (`settings_error`), and the dialog stays open to show a refusal. Port and address aren't in the server's `config.json`: they're passed as `--bind` (see [HYTALE_RESEARCH.md](HYTALE_RESEARCH.md)).
+- [ ] **Server properties.** The server's own `config.json` holds `ServerName`, `MOTD`, `Password`, `MaxPlayers`, `MaxViewRadius`, `Defaults.GameMode` and more (format `Version: 4`). The server rewrites it on stop (`Saving config...`), so edit it only while the server is stopped, and keep unknown keys.
+- [x] **Manual restart.** The running server’s card can request a graceful stop and start a fresh process after a successful exit. Failed shutdowns cancel the restart. The existing console subscription follows the server.
+- [ ] **Auto-restart**, then the **Hytale Downloader** with staging, single update ownership and rollback (the server's own updater exits with code 8 per the manual), then backups and restore, mods and network checks.
+- [x] Owner reported a successful in-game playtest with the managed Hytale server online on Linux. The exact port and external network reachability were not independently tested.
+- [ ] Content and official client interoperability in the order in [IMPLEMENTATION_ROADMAP.md](IMPLEMENTATION_ROADMAP.md).
+
+## Boundaries and known gaps
+
+Hytale support in this branch is a preview. Pandora stores no Hytale credentials; the EULA directs client installation and sign-in through the official launcher, and server sign-in happens inside the server process. Imports copy `Assets.zip` with a reflink when the filesystem supports it and a full copy (about 4 GB) otherwise; never a hard link, since the official launcher may rewrite its copy on update. Delete asks for a plain confirmation, where Minecraft instances ask for the name to be typed. Hytale servers have no filesystem watcher: they are read at start-up and changed through the launcher. The console sends commands exactly as typed (the server accepts them with or without a leading `/`).
+
+Verify permissible client hooks before adding native launching or isolated client user directories. Open questions include a supported launcher entry point per OS, macOS downloader availability, the authorized CurseForge Hytale game/class IDs, the Modtale read/filter contract and an Orbis public API. See [HYTALE_RESEARCH.md](HYTALE_RESEARCH.md) and [CONTENT_PROVIDERS.md](CONTENT_PROVIDERS.md).
+
+The shared Minecraft registry and path-taking messages still model Minecraft details; Hytale servers deliberately use their own IDs and messages. Last-played ordering uses Minecraft's persisted stats, and route names for current detail pages still use the existing Minecraft folder-name scheme.

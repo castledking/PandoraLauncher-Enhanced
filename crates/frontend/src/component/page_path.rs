@@ -1,9 +1,14 @@
 use std::sync::Arc;
 
 use gpui::*;
-use gpui_component::{ActiveTheme, Icon, h_flex};
+use gpui_component::{
+    ActiveTheme, Icon, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
+    menu::{DropdownMenu, PopupMenuItem},
+};
 
-use crate::{entity::DataEntities, icon::PandoraIcon, ui::PageType};
+use crate::{entity::DataEntities, icon::PandoraIcon, interface_config::InterfaceConfig, ui::PageType};
 
 #[derive(IntoElement)]
 pub struct PagePath {
@@ -24,6 +29,53 @@ impl PagePath {
 
 impl RenderOnce for PagePath {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let current = self.main_page.title(&self.data, cx);
+        let config = InterfaceConfig::get(cx);
+        let title = if self.breadcrumb.is_empty()
+            && let Some((game, page)) = self.main_page.workspace()
+            && matches!(
+                self.main_page,
+                PageType::Quickplay
+                    | PageType::Instances
+                    | PageType::Servers
+                    | PageType::Skins
+                    | PageType::Modrinth { installing_for: None }
+                    | PageType::Curseforge { installing_for: None }
+                    | PageType::Hytale { .. }
+            ) {
+            let label = format!("{} {}", game.name(), page.title());
+            let navigation = config.workspace.clone();
+            let show_quickplay = config.show_quickplay_page;
+            let show_skins = !config.hide_skins;
+            if navigation.games().count() > 1 {
+                Button::new("workspace-title")
+                    .ghost()
+                    .small()
+                    .label(label)
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |menu, _, _| {
+                        navigation.games().fold(menu, |menu, choice| {
+                            let target = navigation.target(choice, Some(page), show_quickplay, show_skins);
+                            let target_page = target.workspace().map_or(page, |(_, page)| page);
+                            menu.item(
+                                PopupMenuItem::new(format!("{} {}", choice.name(), target_page.title()))
+                                    .checked(choice == game)
+                                    .on_click(move |_, window, cx| {
+                                        if choice != game {
+                                            crate::root::switch_page(target.clone(), &[], window, cx);
+                                        }
+                                    }),
+                            )
+                        })
+                    })
+                    .into_any_element()
+            } else {
+                div().child(label).into_any_element()
+            }
+        } else {
+            div().child(current).into_any_element()
+        };
+
         h_flex()
             .gap_1p5()
             .text_lg()
@@ -50,6 +102,6 @@ impl RenderOnce for PagePath {
                     Icon::new(PandoraIcon::ChevronRight).size_4().top_px().into_any_element(),
                 ]
             }))
-            .child(div().text_color(cx.theme().foreground).child(self.main_page.title(&self.data, cx)))
+            .child(div().text_color(cx.theme().foreground).child(title))
     }
 }

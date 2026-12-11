@@ -1,0 +1,1340 @@
+//! The Hytale workspace's Servers page: dedicated servers run from the official server files,
+//! with their console. Hytale servers have their own records and IDs (see `backend::hytale`), so
+//! nothing here touches a Minecraft instance.
+
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use bridge::{
+    hytale::{HytaleServerId, HytaleServerSettings, HytaleServerSummary},
+    instance::InstanceStatus,
+    message::{GameOutputMsg, MessageToBackend},
+    modal_action::ModalAction,
+};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt,
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    h_flex,
+    input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, StepAction},
+    switch::Switch,
+    v_flex,
+};
+use schema::{
+    hytale,
+    instance::{InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
+};
+
+use crate::{
+    entity::DataEntities,
+    game_output::{GameOutput, GameOutputRoot},
+    icon::PandoraIcon,
+    pages::{page::Page, servers_page::status_pill},
+};
+
+pub struct HytaleServersPage {
+    data: DataEntities,
+    selected: Option<HytaleServerId>,
+    /// The console on screen, and which server it shows.
+    console: Option<(HytaleServerId, Entity<GameOutputRoot>)>,
+    /// Whether `console` follows the session running now, as opposed to showing the last one.
+    attached: bool,
+    command_input: Entity<InputState>,
+    _attach_task: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl HytaleServersPage {
+    pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let command_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t::hytale::server::command_placeholder()));
+        let subscriptions = vec![
+            cx.subscribe_in(&command_input, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.submit(window, cx);
+                }
+            }),
+            cx.observe_in(&data.hytale_servers, window, |this, _, window, cx| {
+                this.sync(window, cx);
+                cx.notify();
+            }),
+        ];
+
+        let mut this = Self {
+            data: data.clone(),
+            selected: None,
+            console: None,
+            attached: false,
+            command_input,
+            _attach_task: Task::ready(()),
+            _subscriptions: subscriptions,
+        };
+        this.sync(window, cx);
+        this
+    }
+
+    fn servers(&self, cx: &App) -> Arc<[HytaleServerSummary]> {
+        self.data.hytale_servers.read(cx).servers.clone()
+    }
+
+    fn selected_server(&self, cx: &App) -> Option<HytaleServerSummary> {
+        let id = self.selected?;
+        self.data.hytale_servers.read(cx).get(id).cloned()
+    }
+
+    fn select(&mut self, id: HytaleServerId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected != Some(id) {
+            self.selected = Some(id);
+            self.sync(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// Keeps a server selected and its console attached while it runs. A server that stops keeps
+    /// its last session on screen until it starts again.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let servers = self.servers(cx);
+        if !self.selected.is_some_and(|id| servers.iter().any(|server| server.id == id)) {
+            self.selected = servers.first().map(|server| server.id);
+        }
+        let Some(server) = self.selected_server(cx) else {
+            self.console = None;
+            self.attached = false;
+            return;
+        };
+
+        if self.console.as_ref().is_some_and(|(id, _)| *id != server.id) {
+            self.console = None;
+            self.attached = false;
+        }
+
+        let running = matches!(server.status, InstanceStatus::Running | InstanceStatus::Stopping);
+        if !running {
+            self.attached = false;
+            return;
+        }
+        if self.attached {
+            return;
+        }
+        self.attached = true;
+        self.attach(server.id, window, cx);
+    }
+
+    fn attach(&mut self, id: HytaleServerId, window: &mut Window, cx: &mut Context<Self>) {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.data
+            .backend_handle
+            .send(MessageToBackend::SubscribeHytaleServerConsole { id, channel: send });
+
+        self._attach_task = cx.spawn_in(window, async move |this, cx| {
+            let Ok((history, mut live)) = recv.await else {
+                return;
+            };
+
+            // GameOutput reads one receiver, so the scrollback goes in ahead of the live lines
+            let (forward, receiver) = tokio::sync::mpsc::unbounded_channel::<GameOutputMsg>();
+            for line in history {
+                _ = forward.send(line);
+            }
+
+            _ = this.update_in(cx, |this, window, cx| {
+                let game_output = cx.new(|cx| GameOutput::new(receiver, cx));
+                let root = cx.new(|cx| GameOutputRoot::new(game_output, None, window, cx));
+                this.console = Some((id, root));
+                cx.notify();
+            });
+
+            while let Some(line) = live.recv().await {
+                if forward.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+    }
+
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(server) = self.selected_server(cx) else {
+            return;
+        };
+        if server.status != InstanceStatus::Running {
+            return;
+        }
+        let command = self.command_input.read(cx).value();
+        let command = command.trim();
+        if command.is_empty() {
+            return;
+        }
+        // Sent as typed: Hytale's console syntax isn't assumed to match Minecraft's
+        self.data.backend_handle.send(MessageToBackend::SendHytaleServerCommand {
+            id: server.id,
+            command: command.into(),
+        });
+        self.command_input.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn render_row(&self, server: &HytaleServerSummary, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let id = server.id;
+        let selected = self.selected == Some(id);
+        let backend_handle = self.data.backend_handle.clone();
+
+        let subtitle: SharedString = if !server.files_present {
+            t::hytale::server::files_missing().into()
+        } else if let Some(from) = &server.configuration.imported_from {
+            t::hytale::server::imported_from(&from.to_string_lossy()).into()
+        } else {
+            t::hytale::server::official_files().into()
+        };
+
+        let power = match server.status {
+            InstanceStatus::NotRunning => Button::new(("hytale-start", id.0))
+                .small()
+                .success()
+                .icon(PandoraIcon::Play)
+                .label(t::server::action::start())
+                .disabled(!server.files_present)
+                .on_click({
+                    let backend_handle = backend_handle.clone();
+                    move |_, window, cx| {
+                        let modal_action = ModalAction::default();
+                        backend_handle.send(MessageToBackend::StartHytaleServer {
+                            id,
+                            modal_action: modal_action.clone(),
+                        });
+                        crate::modals::generic::show_notification(
+                            window,
+                            cx,
+                            t::hytale::server::start_error().into(),
+                            modal_action,
+                        );
+                    }
+                }),
+            InstanceStatus::Launching => Button::new(("hytale-starting", id.0)).small().warning().label("…"),
+            InstanceStatus::Running | InstanceStatus::Stopping => Button::new(("hytale-stop", id.0))
+                .small()
+                .danger()
+                .icon(PandoraIcon::Close)
+                .label(t::server::action::stop())
+                .disabled(server.status == InstanceStatus::Stopping)
+                .on_click({
+                    let backend_handle = backend_handle.clone();
+                    move |_, _, _| backend_handle.send(MessageToBackend::StopHytaleServer { id })
+                }),
+        };
+
+        let folder = server.server_dir.clone();
+        let name: SharedString = server.name.to_string().into();
+        let stopped = server.status == InstanceStatus::NotRunning;
+
+        h_flex()
+            .id(("hytale-server", id.0))
+            .w_full()
+            .gap_3()
+            .p_3()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(if selected { theme.primary } else { theme.border })
+            .when(selected, |this| this.bg(theme.primary.opacity(0.06)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| this.select(id, window, cx)))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size_10()
+                    .rounded(theme.radius)
+                    .bg(theme.secondary)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(PandoraIcon::Server).size_5()),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().font_semibold().truncate().child(name.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .truncate()
+                            .text_color(if server.files_present {
+                                theme.muted_foreground
+                            } else {
+                                theme.warning
+                            })
+                            .child(subtitle),
+                    ),
+            )
+            .child(status_pill(server.status, cx))
+            .child(power)
+            .when(server.status == InstanceStatus::Running, |this| {
+                this.child(
+                    Button::new(("hytale-restart", id.0))
+                        .small()
+                        .ghost()
+                        .icon(PandoraIcon::RefreshCcw)
+                        .tooltip(t::server::action::restart())
+                        .on_click({
+                            let backend_handle = backend_handle.clone();
+                            move |_, window, cx| {
+                                let modal_action = ModalAction::default();
+                                backend_handle.send(MessageToBackend::RestartHytaleServer {
+                                    id,
+                                    modal_action: modal_action.clone(),
+                                });
+                                crate::modals::generic::show_notification(
+                                    window,
+                                    cx,
+                                    t::server::action::restart().into(),
+                                    modal_action,
+                                );
+                            }
+                        }),
+                )
+            })
+            .child(
+                Button::new(("hytale-settings", id.0))
+                    .small()
+                    .ghost()
+                    .icon(PandoraIcon::Settings)
+                    .tooltip(t::hytale::server::settings())
+                    .on_click({
+                        let data = self.data.clone();
+                        move |_, window, cx| open_settings_dialog(&data, id, window, cx)
+                    }),
+            )
+            .child(
+                Button::new(("hytale-folder", id.0))
+                    .small()
+                    .ghost()
+                    .icon(PandoraIcon::FolderOpen)
+                    .tooltip(t::server::action::open_folder())
+                    .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx)),
+            )
+            .child(
+                Button::new(("hytale-delete", id.0))
+                    .small()
+                    .ghost()
+                    .icon(PandoraIcon::Trash2)
+                    .tooltip(t::server::action::delete())
+                    .disabled(!stopped)
+                    .on_click(move |_, window, cx| {
+                        open_delete_dialog(id, name.clone(), backend_handle.clone(), window, cx)
+                    }),
+            )
+    }
+
+    fn render_console(&self, server: &HytaleServerSummary, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let running = server.status == InstanceStatus::Running;
+
+        let body = match &self.console {
+            Some((id, root)) if *id == server.id => div().flex_1().min_h_0().child(root.clone()).into_any_element(),
+            _ => div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .p_6()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(t::hytale::server::console_offline())
+                .into_any_element(),
+        };
+
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_2()
+            .child(
+                v_flex()
+                    .child(div().font_semibold().child(format!("{} · {}", t::hytale::server::console(), server.name)))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t::hytale::server::sign_in_hint()),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .overflow_hidden()
+                    .child(body),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().child(Input::new(&self.command_input).disabled(!running)))
+                    .child(
+                        Button::new("hytale-send")
+                            .icon(PandoraIcon::ArrowRight)
+                            .label(t::hytale::server::send())
+                            .disabled(!running)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                    ),
+            )
+    }
+}
+
+impl Page for HytaleServersPage {
+    fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let data = self.data.clone();
+        Button::new("hytale-add-server")
+            .success()
+            .icon(PandoraIcon::Plus)
+            .label(t::hytale::server::add())
+            .on_click(move |_, window, cx| open_add_dialog(&data, window, cx))
+    }
+
+    fn scrollable(&self, _cx: &App) -> bool {
+        false
+    }
+}
+
+impl Render for HytaleServersPage {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let servers = self.servers(cx);
+        let Some(selected) = self.selected_server(cx) else {
+            return render_empty_state(&self.data, cx).into_any_element();
+        };
+
+        let rows: Vec<_> = servers.iter().map(|server| self.render_row(server, cx).into_any_element()).collect();
+
+        v_flex()
+            .size_full()
+            .p_4()
+            .gap_4()
+            .child(
+                // As tall as the rows, up to 40% of the page, so the console gets the rest
+                v_flex()
+                    .id("hytale-server-rows")
+                    .flex_shrink_0()
+                    .max_h(relative(0.4))
+                    .overflow_y_scroll()
+                    .gap_2()
+                    .children(rows),
+            )
+            .child(self.render_console(&selected, cx))
+            .into_any_element()
+    }
+}
+
+fn render_empty_state(data: &DataEntities, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let data = data.clone();
+    div().size_full().flex().items_center().justify_center().p_8().child(
+        v_flex()
+            .max_w(px(460.0))
+            .gap_4()
+            .items_center()
+            .child(
+                div()
+                    .size_16()
+                    .rounded_xl()
+                    .bg(theme.primary.opacity(0.12))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(PandoraIcon::Server).size_8().text_color(theme.primary)),
+            )
+            .child(div().text_xl().font_semibold().child(t::hytale::server::empty_title()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_center()
+                    .text_color(theme.muted_foreground)
+                    .child(t::hytale::server::empty_desc()),
+            )
+            .child(
+                Button::new("hytale-add-first")
+                    .success()
+                    .icon(PandoraIcon::Plus)
+                    .label(t::hytale::server::add())
+                    .on_click(move |_, window, cx| open_add_dialog(&data, window, cx)),
+            ),
+    )
+}
+
+fn open_delete_dialog(
+    id: HytaleServerId,
+    name: SharedString,
+    backend_handle: bridge::handle::BackendHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let backend_handle = backend_handle.clone();
+        dialog
+            .title(SharedString::from(t::hytale::server::delete_title(&name)))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t::hytale::server::delete_desc()),
+            )
+            .footer(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel")
+                            .flex_1()
+                            .label(t::common::cancel())
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("delete")
+                            .flex_1()
+                            .danger()
+                            .icon(PandoraIcon::Trash2)
+                            .label(t::server::action::delete())
+                            .on_click(move |_, window, cx| {
+                                backend_handle.send(MessageToBackend::DeleteHytaleServer { id });
+                                window.close_dialog(cx);
+                            }),
+                    ),
+            )
+    });
+}
+
+/// Where the files of a new server come from: a detected official install, or a chosen folder.
+struct AddServerState {
+    backend_handle: bridge::handle::BackendHandle,
+    name_input: Entity<InputState>,
+    taken_names: Vec<String>,
+    installs: Vec<PathBuf>,
+    chosen_folder: Option<PathBuf>,
+    source: Option<PathBuf>,
+    _find_task: Task<()>,
+    _pick_task: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl AddServerState {
+    fn name_error(&self, cx: &App) -> Option<&'static str> {
+        let name = self.name_input.read(cx).value();
+        let name = name.trim();
+        if name.is_empty() {
+            return Some("");
+        }
+        if !crate::is_valid_instance_name(name) {
+            return Some(t::hytale::server::name_invalid());
+        }
+        if self.taken_names.iter().any(|taken| taken.eq_ignore_ascii_case(name)) {
+            return Some(t::hytale::server::name_taken());
+        }
+        None
+    }
+
+    fn pick_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some(t::hytale::server::pick_folder().into()),
+        });
+        self._pick_task = cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = receiver.await else {
+                return;
+            };
+            if paths.is_empty() {
+                return;
+            }
+            let path = paths.swap_remove(0);
+            _ = this.update(cx, |this, cx| {
+                this.chosen_folder = Some(path.clone());
+                this.source = Some(path);
+                cx.notify();
+            });
+        });
+    }
+
+    fn render_source(&self, path: &PathBuf, label: SharedString, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let selected = self.source.as_ref() == Some(path);
+        let path_text: SharedString = path.to_string_lossy().into_owned().into();
+        let chosen = path.clone();
+        v_flex()
+            .id(("hytale-source", index))
+            .w_full()
+            .px_3()
+            .py_2()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if selected { theme.primary } else { theme.border })
+            .when(selected, |this| this.bg(theme.primary.opacity(0.08)))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.source = Some(chosen.clone());
+                cx.notify();
+            }))
+            .child(div().text_sm().font_medium().child(label))
+            .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(path_text))
+            .into_any_element()
+    }
+
+    fn render(
+        &mut self,
+        dialog: gpui_component::dialog::Dialog,
+        cx: &mut Context<Self>,
+    ) -> gpui_component::dialog::Dialog {
+        let theme = cx.theme().clone();
+        let name_error = self.name_error(cx);
+
+        let mut sources: Vec<AnyElement> = Vec::new();
+        for (index, install) in self.installs.iter().enumerate() {
+            let patchline = if install.components().any(|part| part.as_os_str() == "pre-release") {
+                "pre-release"
+            } else {
+                "release"
+            };
+            let label = SharedString::from(t::hytale::server::official_install(patchline));
+            sources.push(self.render_source(install, label, index, cx));
+        }
+        if let Some(folder) = self.chosen_folder.clone()
+            && !self.installs.contains(&folder)
+        {
+            let label = SharedString::from(t::hytale::server::choose_folder().trim_end_matches('…').to_string());
+            sources.push(self.render_source(&folder, label, self.installs.len(), cx));
+        }
+
+        let content = v_flex()
+            .gap_4()
+            .child(div().text_sm().text_color(theme.muted_foreground).child(t::hytale::server::add_desc()))
+            .child(crate::labelled(
+                t::hytale::server::name(),
+                v_flex()
+                    .gap_1()
+                    .child(Input::new(&self.name_input))
+                    .when_some(name_error.filter(|error| !error.is_empty()), |this, error| {
+                        this.child(div().text_xs().text_color(theme.danger).child(error))
+                    }),
+            ))
+            .child(crate::labelled(
+                t::hytale::server::source(),
+                v_flex()
+                    .gap_2()
+                    .when(self.installs.is_empty() && self.chosen_folder.is_none(), |this| {
+                        this.child(
+                            div().text_xs().text_color(theme.muted_foreground).child(t::hytale::server::no_install()),
+                        )
+                    })
+                    .children(sources)
+                    .child(
+                        Button::new("hytale-choose-folder")
+                            .small()
+                            .outline()
+                            .icon(PandoraIcon::FolderOpen)
+                            .label(t::hytale::server::choose_folder())
+                            .on_click(cx.listener(|this, _, window, cx| this.pick_folder(window, cx))),
+                    ),
+            ));
+
+        let can_add = name_error.is_none() && self.source.is_some();
+        let backend_handle = self.backend_handle.clone();
+        let name_input = self.name_input.clone();
+        let source = self.source.clone();
+
+        dialog
+            .title(t::hytale::server::add_title())
+            .w(px(520.0))
+            .overlay_closable(false)
+            .child(content)
+            .footer(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel")
+                            .flex_1()
+                            .label(t::common::cancel())
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("add")
+                            .flex_1()
+                            .success()
+                            .icon(PandoraIcon::Server)
+                            .label(t::hytale::server::add())
+                            .disabled(!can_add)
+                            .on_click(move |_, window, cx| {
+                                let Some(source) = source.clone() else {
+                                    return;
+                                };
+                                let name = name_input.read(cx).value().trim().to_string();
+                                let modal_action = ModalAction::default();
+                                backend_handle.send(MessageToBackend::ImportHytaleServer {
+                                    name: name.into(),
+                                    source,
+                                    modal_action: modal_action.clone(),
+                                });
+                                window.close_dialog(cx);
+                                crate::modals::generic::show_notification(
+                                    window,
+                                    cx,
+                                    t::hytale::server::add_error().into(),
+                                    modal_action,
+                                );
+                            }),
+                    ),
+            )
+    }
+}
+
+pub fn open_add_dialog(data: &DataEntities, window: &mut Window, cx: &mut App) {
+    let taken_names: Vec<String> = data
+        .hytale_servers
+        .read(cx)
+        .servers
+        .iter()
+        .map(|server| server.name.to_string())
+        .collect();
+    let default_name = unique_name(t::hytale::server::default_name(), &taken_names);
+    let backend_handle = data.backend_handle.clone();
+
+    let state = cx.new(|cx| {
+        let name_input = cx.new(|cx| InputState::new(window, cx).default_value(default_name));
+        let subscriptions = vec![cx.subscribe(&name_input, |_, _, _: &InputEvent, cx| cx.notify())];
+
+        let (send, recv) = tokio::sync::oneshot::channel();
+        backend_handle.send(MessageToBackend::FindHytaleInstalls { channel: send });
+        let find_task = cx.spawn(async move |this, cx| {
+            let Ok(installs) = recv.await else {
+                return;
+            };
+            _ = this.update(cx, |this: &mut AddServerState, cx| {
+                if this.source.is_none() {
+                    this.source = installs.first().cloned();
+                }
+                this.installs = installs;
+                cx.notify();
+            });
+        });
+
+        AddServerState {
+            backend_handle,
+            name_input,
+            taken_names,
+            installs: Vec::new(),
+            chosen_folder: None,
+            source: None,
+            _find_task: find_task,
+            _pick_task: Task::ready(()),
+            _subscriptions: subscriptions,
+        }
+    });
+
+    window.open_dialog(cx, move |dialog, _, cx| cx.update_entity(&state, |state, cx| state.render(dialog, cx)));
+}
+
+/// Memory fields start here when a server has no limits set, as Minecraft servers' do.
+const DEFAULT_MIN_MEMORY: u32 = 1024;
+const DEFAULT_MAX_MEMORY: u32 = hytale::RECOMMENDED_MEMORY;
+
+/// A server's settings being edited. Nothing is saved until Save, so a half-typed port or address
+/// never reaches the record.
+struct SettingsState {
+    id: HytaleServerId,
+    data: DataEntities,
+    /// The other servers' names, which this one can't be renamed to.
+    taken_names: Vec<String>,
+    /// Whether the server files ship [`hytale::AOT_CACHE`], without which the switch does nothing.
+    has_aot_cache: bool,
+    name_input: Entity<InputState>,
+    memory_enabled: bool,
+    memory_min: Entity<InputState>,
+    memory_max: Entity<InputState>,
+    jvm_flags_enabled: bool,
+    jvm_flags: Entity<InputState>,
+    java_enabled: bool,
+    java_path: Option<Arc<Path>>,
+    use_aot_cache: bool,
+    port_input: Entity<InputState>,
+    address_input: Entity<InputState>,
+    saving: bool,
+    save_error: Option<SharedString>,
+    _pick_java_task: Task<()>,
+    _save_task: Task<()>,
+    _subscriptions: Vec<Subscription>,
+}
+
+/// What's wrong with the settings as typed, field by field. An empty message means a field is
+/// incomplete without anything worth pointing out yet.
+#[derive(Default)]
+struct SettingsErrors {
+    name: Option<&'static str>,
+    memory: Option<&'static str>,
+    port: Option<&'static str>,
+    address: Option<&'static str>,
+}
+
+impl SettingsErrors {
+    fn any(&self) -> bool {
+        self.name.is_some() || self.memory.is_some() || self.port.is_some() || self.address.is_some()
+    }
+}
+
+/// A port as typed: empty for the default, or 1 to 65535.
+fn parse_port(text: &str) -> Result<Option<u16>, ()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    match text.parse::<u16>() {
+        Ok(0) | Err(_) => Err(()),
+        // The default is left out of the record, so the server's own default applies
+        Ok(hytale::DEFAULT_PORT) => Ok(None),
+        Ok(port) => Ok(Some(port)),
+    }
+}
+
+/// An address as typed: empty for every address, or an IPv4 or IPv6 address, brackets allowed.
+fn parse_address(text: &str) -> Result<Option<IpAddr>, ()> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let text = text.strip_prefix('[').and_then(|text| text.strip_suffix(']')).unwrap_or(text);
+    text.parse().map(Some).map_err(|_| ())
+}
+
+impl SettingsState {
+    fn server(&self, cx: &App) -> Option<HytaleServerSummary> {
+        self.data.hytale_servers.read(cx).get(self.id).cloned()
+    }
+
+    fn memory_values(&self, cx: &App) -> Option<(u32, u32)> {
+        let min = self.memory_min.read(cx).value().trim().parse::<u32>().ok()?;
+        let max = self.memory_max.read(cx).value().trim().parse::<u32>().ok()?;
+        Some((min, max))
+    }
+
+    fn errors(&self, running: bool, current_name: &str, cx: &App) -> SettingsErrors {
+        let mut errors = SettingsErrors::default();
+
+        let name = self.name_input.read(cx).value();
+        let name = name.trim();
+        if name != current_name {
+            errors.name = if name.is_empty() {
+                Some("")
+            } else if running {
+                Some(t::hytale::server::rename_stopped())
+            } else if !crate::is_valid_instance_name(name) || name.starts_with('.') {
+                Some(t::hytale::server::name_invalid())
+            } else if self.taken_names.iter().any(|taken| taken.eq_ignore_ascii_case(name)) {
+                Some(t::hytale::server::name_taken())
+            } else {
+                None
+            };
+        }
+
+        if self.memory_enabled {
+            errors.memory = match self.memory_values(cx) {
+                None | Some((0, _)) | Some((_, 0)) => Some(t::hytale::server::memory_invalid()),
+                Some((min, max)) if min > max => Some(t::hytale::server::memory_order()),
+                Some(_) => None,
+            };
+        }
+
+        if parse_port(&self.port_input.read(cx).value()).is_err() {
+            errors.port = Some(t::hytale::server::port_invalid());
+        }
+        if parse_address(&self.address_input.read(cx).value()).is_err() {
+            errors.address = Some(t::hytale::server::address_invalid());
+        }
+        errors
+    }
+
+    /// The settings as typed. Only called once [`Self::errors`] has none.
+    fn settings(&self, server: &HytaleServerSummary, cx: &App) -> HytaleServerSettings {
+        let configuration = &server.configuration;
+        let memory = match self.memory_values(cx) {
+            Some((min, max)) => Some(InstanceMemoryConfiguration {
+                enabled: self.memory_enabled,
+                min,
+                max,
+            }),
+            // Switched off with something unreadable typed: keep the numbers it had
+            None => configuration.memory.map(|memory| InstanceMemoryConfiguration {
+                enabled: false,
+                ..memory
+            }),
+        };
+        let flags = self.jvm_flags.read(cx).value();
+        let flags = flags.trim();
+        let jvm_flags = (self.jvm_flags_enabled || !flags.is_empty()).then(|| InstanceJvmFlagsConfiguration {
+            enabled: self.jvm_flags_enabled,
+            flags: flags.into(),
+        });
+        let jvm_binary = (self.java_enabled || self.java_path.is_some()).then(|| InstanceJvmBinaryConfiguration {
+            enabled: self.java_enabled,
+            path: self.java_path.clone(),
+        });
+
+        HytaleServerSettings {
+            name: self.name_input.read(cx).value().trim().into(),
+            memory,
+            jvm_flags,
+            jvm_binary,
+            use_aot_cache: self.use_aot_cache,
+            port: parse_port(&self.port_input.read(cx).value()).ok().flatten(),
+            bind_address: parse_address(&self.address_input.read(cx).value()).ok().flatten(),
+        }
+    }
+
+    fn on_memory_step(
+        &mut self,
+        state: &Entity<InputState>,
+        event: &NumberInputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let NumberInputEvent::Step(action) = event;
+        let Ok(value) = state.read(cx).value().trim().parse::<u32>() else {
+            return;
+        };
+        // Steps in 512 MiB, as the Minecraft server settings do
+        let value = match action {
+            StepAction::Increment => (value / 512 + 1) * 512,
+            StepAction::Decrement => (value.saturating_sub(1) / 512).saturating_mul(512).max(512),
+        };
+        state.update(cx, |input, cx| input.set_value(value.to_string(), window, cx));
+    }
+
+    fn pick_java(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let receiver = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: false,
+            prompt: Some(t::server::settings::java_pick().into()),
+        });
+        self._pick_java_task = cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(mut paths))) = receiver.await else {
+                return;
+            };
+            if paths.is_empty() {
+                return;
+            }
+            let path: Arc<Path> = paths.swap_remove(0).into();
+            _ = this.update(cx, |this, cx| {
+                this.java_path = Some(path);
+                this.java_enabled = true;
+                cx.notify();
+            });
+        });
+    }
+
+    /// Sends the settings and keeps the dialog open until they're saved, so a refusal (a name
+    /// taken meanwhile, a folder that can't be renamed) shows here rather than in a toast.
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(server) = self.server(cx) else {
+            return;
+        };
+        let running = server.status != InstanceStatus::NotRunning;
+        if self.saving || self.errors(running, &server.name, cx).any() {
+            return;
+        }
+        let modal_action = ModalAction::default();
+        self.data.backend_handle.send(MessageToBackend::SaveHytaleServerSettings {
+            id: self.id,
+            settings: self.settings(&server, cx),
+            modal_action: modal_action.clone(),
+        });
+        self.saving = true;
+        self.save_error = None;
+        cx.notify();
+
+        let notify = modal_action.get_notify();
+        self._save_task = cx.spawn_in(window, async move |this, cx| {
+            while modal_action.get_finished_at().is_none() {
+                notify.notified().await;
+            }
+            _ = this.update_in(cx, |this, window, cx| {
+                this.saving = false;
+                match modal_action.get_error_message() {
+                    Some(error) => {
+                        this.save_error = Some(error.to_string().into());
+                        cx.notify();
+                    },
+                    None => window.close_dialog(cx),
+                }
+            });
+        });
+    }
+
+    fn render(
+        &mut self,
+        dialog: gpui_component::dialog::Dialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_component::dialog::Dialog {
+        let theme = cx.theme().clone();
+        let Some(server) = self.server(cx) else {
+            return dialog.title(t::hytale::server::settings());
+        };
+        let running = server.status != InstanceStatus::NotRunning;
+        let errors = self.errors(running, &server.name, cx);
+        let changed = !errors.any()
+            && self.settings(&server, cx) != HytaleServerSettings::of(server.name.clone(), &server.configuration);
+
+        let error_text = |error: Option<&'static str>| {
+            error
+                .filter(|error| !error.is_empty())
+                .map(|error| div().text_xs().text_color(theme.danger).child(error))
+        };
+        let note = |warning: bool, text: SharedString| {
+            h_flex()
+                .gap_1p5()
+                .items_start()
+                .text_xs()
+                .text_color(if warning { theme.warning } else { theme.muted_foreground })
+                .child(
+                    Icon::new(if warning {
+                        PandoraIcon::TriangleAlert
+                    } else {
+                        PandoraIcon::Info
+                    })
+                    .size_3p5()
+                    .flex_shrink_0()
+                    .mt_px(),
+                )
+                .child(div().flex_1().min_w_0().child(text))
+        };
+        let section = |title: &'static str, description: &'static str| {
+            v_flex().gap_2().pt_3().border_t_1().border_color(theme.border).child(
+                v_flex()
+                    .child(div().font_semibold().child(title))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(description)),
+            )
+        };
+
+        let name = crate::labelled(
+            t::hytale::server::name(),
+            v_flex()
+                .gap_1()
+                .child(Input::new(&self.name_input).small().disabled(running))
+                .when(running, |this| {
+                    this.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t::hytale::server::rename_stopped()),
+                    )
+                })
+                .children(error_text(errors.name.filter(|_| !running))),
+        );
+
+        let memory_enabled = self.memory_enabled;
+        let memory_low = memory_enabled
+            && errors.memory.is_none()
+            && self.memory_values(cx).is_some_and(|(_, max)| max < hytale::RECOMMENDED_MEMORY);
+        let memory = section(t::server::settings::memory_title(), t::hytale::server::memory_desc())
+            .child(
+                Checkbox::new("hytale-memory-enabled")
+                    .label(t::server::settings::memory_custom())
+                    .checked(memory_enabled)
+                    .on_click(cx.listener(|this, value: &bool, _, cx| {
+                        this.memory_enabled = *value;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        crate::labelled(
+                            t::common::min(),
+                            NumberInput::new(&self.memory_min)
+                                .small()
+                                .suffix(t::common::size::mib())
+                                .disabled(!memory_enabled),
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        crate::labelled(
+                            t::common::max(),
+                            NumberInput::new(&self.memory_max)
+                                .small()
+                                .suffix(t::common::size::mib())
+                                .disabled(!memory_enabled),
+                        )
+                        .flex_1(),
+                    ),
+            )
+            .children(error_text(errors.memory))
+            .when(memory_low, |this| this.child(note(true, t::hytale::server::memory_low().into())));
+
+        let jvm_flags_enabled = self.jvm_flags_enabled;
+        let java_enabled = self.java_enabled;
+        let java_label: SharedString = match &self.java_path {
+            Some(path) => path.to_string_lossy().into_owned().into(),
+            None => t::server::settings::java_none().into(),
+        };
+        let java = section(t::server::settings::java_title(), t::hytale::server::java_desc())
+            .child(
+                Checkbox::new("hytale-jvm-flags-enabled")
+                    .label(t::server::settings::jvm_flags())
+                    .checked(jvm_flags_enabled)
+                    .on_click(cx.listener(|this, value: &bool, _, cx| {
+                        this.jvm_flags_enabled = *value;
+                        cx.notify();
+                    })),
+            )
+            .child(Input::new(&self.jvm_flags).small().disabled(!jvm_flags_enabled))
+            .child(
+                Checkbox::new("hytale-java-enabled")
+                    .label(t::server::settings::java_custom())
+                    .checked(java_enabled)
+                    .on_click(cx.listener(|this, value: &bool, _, cx| {
+                        this.java_enabled = *value;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .py_1()
+                            .rounded(theme.radius)
+                            .bg(theme.secondary)
+                            .text_xs()
+                            .font_family("Roboto Mono")
+                            .truncate()
+                            .when(!java_enabled, |this| this.opacity(0.5))
+                            .child(java_label),
+                    )
+                    .child(
+                        Button::new("hytale-pick-java")
+                            .small()
+                            .outline()
+                            .icon(PandoraIcon::FolderOpen)
+                            .label(t::server::settings::java_browse())
+                            .on_click(cx.listener(|this, _, window, cx| this.pick_java(window, cx))),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .gap_4()
+                    .child(v_flex().flex_1().min_w_0().child(div().text_sm().child(t::hytale::server::aot())).child(
+                        div().text_xs().text_color(theme.muted_foreground).child(if self.has_aot_cache {
+                            t::hytale::server::aot_desc()
+                        } else {
+                            t::hytale::server::aot_absent()
+                        }),
+                    ))
+                    .child(Switch::new("hytale-aot").checked(self.use_aot_cache).on_click(cx.listener(
+                        |this, value: &bool, _, cx| {
+                            this.use_aot_cache = *value;
+                            cx.notify();
+                        },
+                    ))),
+            );
+
+        let network = section(t::hytale::server::network_title(), t::hytale::server::network_desc())
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        crate::labelled(t::hytale::server::port(), Input::new(&self.port_input).small())
+                            .w(px(140.0))
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        crate::labelled(t::hytale::server::address(), Input::new(&self.address_input).small())
+                            .flex_1()
+                            .min_w_0(),
+                    ),
+            )
+            // Under both fields, where a message has the dialog's width to fit in
+            .children(error_text(errors.port))
+            .children(error_text(errors.address));
+
+        let content = v_flex()
+            .gap_4()
+            .when(running, |this| this.child(note(false, t::hytale::server::settings_running().into())))
+            .child(name)
+            .child(memory)
+            .child(java)
+            .child(network)
+            .when_some(self.save_error.clone(), |this, error| {
+                this.child(
+                    div()
+                        .p_2()
+                        .rounded(theme.radius)
+                        .bg(theme.danger.opacity(0.1))
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(error),
+                )
+            });
+
+        dialog
+            .title(SharedString::from(t::hytale::server::settings_title(&server.name)))
+            .w(px(560.0))
+            .max_h(window.viewport_size().height * 0.8)
+            .overlay_closable(false)
+            .child(content)
+            .footer(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel")
+                            .flex_1()
+                            .label(t::common::cancel())
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("save")
+                            .flex_1()
+                            .primary()
+                            .label(t::common::save())
+                            .loading(self.saving)
+                            .disabled(!changed || self.saving)
+                            .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
+                    ),
+            )
+    }
+}
+
+pub fn open_settings_dialog(data: &DataEntities, id: HytaleServerId, window: &mut Window, cx: &mut App) {
+    let servers = data.hytale_servers.read(cx);
+    let Some(server) = servers.get(id).cloned() else {
+        return;
+    };
+    let taken_names: Vec<String> = servers
+        .servers
+        .iter()
+        .filter(|other| other.id != id)
+        .map(|other| other.name.to_string())
+        .collect();
+    let has_aot_cache = server.server_dir.join(hytale::AOT_CACHE).is_file();
+    let configuration = server.configuration.clone();
+    let data = data.clone();
+
+    let state = cx.new(|cx| {
+        // Unset memory shows as off, with the numbers the manual suggests ready for when it's on
+        let memory = configuration.memory.unwrap_or(InstanceMemoryConfiguration {
+            enabled: false,
+            min: DEFAULT_MIN_MEMORY,
+            max: DEFAULT_MAX_MEMORY,
+        });
+        let jvm_flags = configuration.jvm_flags.clone().unwrap_or_default();
+        let jvm_binary = configuration.jvm_binary.clone().unwrap_or_default();
+
+        let name_input = cx.new(|cx| InputState::new(window, cx).default_value(server.name.to_string()));
+        let memory_min = cx.new(|cx| InputState::new(window, cx).default_value(memory.min.to_string()));
+        let memory_max = cx.new(|cx| InputState::new(window, cx).default_value(memory.max.to_string()));
+        let jvm_flags_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t::server::settings::jvm_flags_placeholder())
+                .default_value(jvm_flags.flags.to_string())
+        });
+        let port_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(hytale::DEFAULT_PORT.to_string())
+                .default_value(configuration.port.map(|port| port.to_string()).unwrap_or_default())
+        });
+        let address_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t::hytale::server::address_placeholder())
+                .default_value(configuration.bind_address.map(|address| address.to_string()).unwrap_or_default())
+        });
+
+        let mut subscriptions = vec![
+            cx.subscribe_in(&memory_min, window, SettingsState::on_memory_step),
+            cx.subscribe_in(&memory_max, window, SettingsState::on_memory_step),
+            cx.observe(&data.hytale_servers, |_, _, cx| cx.notify()),
+        ];
+        for input in [
+            &name_input,
+            &memory_min,
+            &memory_max,
+            &jvm_flags_input,
+            &port_input,
+            &address_input,
+        ] {
+            subscriptions.push(cx.subscribe(input, |_, _, _: &InputEvent, cx| cx.notify()));
+        }
+
+        SettingsState {
+            id,
+            data: data.clone(),
+            taken_names,
+            has_aot_cache,
+            name_input,
+            memory_enabled: memory.enabled,
+            memory_min,
+            memory_max,
+            jvm_flags_enabled: jvm_flags.enabled,
+            jvm_flags: jvm_flags_input,
+            java_enabled: jvm_binary.enabled,
+            java_path: jvm_binary.path.clone(),
+            use_aot_cache: configuration.use_aot_cache,
+            port_input,
+            address_input,
+            saving: false,
+            save_error: None,
+            _pick_java_task: Task::ready(()),
+            _save_task: Task::ready(()),
+            _subscriptions: subscriptions,
+        }
+    });
+
+    window.open_dialog(cx, move |dialog, window, cx| {
+        cx.update_entity(&state, |state, cx| state.render(dialog, window, cx))
+    });
+}
+
+fn unique_name(base: &str, taken: &[String]) -> String {
+    let free = |name: &str| !taken.iter().any(|taken| taken.eq_ignore_ascii_case(name));
+    if free(base) {
+        return base.to_string();
+    }
+    (2..).map(|n| format!("{base} ({n})")).find(|name| free(name)).unwrap()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_address, parse_port, unique_name};
+
+    #[test]
+    fn ports_and_addresses_are_read_as_typed() {
+        assert_eq!(parse_port(""), Ok(None));
+        assert_eq!(parse_port(" 5599 "), Ok(Some(5599)));
+        // The default isn't written out, so the server's own default applies
+        assert_eq!(parse_port("5520"), Ok(None));
+        for bad in ["0", "65536", "-1", "port"] {
+            assert_eq!(parse_port(bad), Err(()), "{bad:?}");
+        }
+
+        assert_eq!(parse_address(""), Ok(None));
+        assert_eq!(parse_address("192.168.1.20"), Ok(Some("192.168.1.20".parse().unwrap())));
+        assert_eq!(parse_address("::1"), Ok(Some("::1".parse().unwrap())));
+        assert_eq!(parse_address("[::1]"), Ok(Some("::1".parse().unwrap())));
+        for bad in ["localhost", "192.168.1", "1.2.3.4:5520"] {
+            assert_eq!(parse_address(bad), Err(()), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn new_servers_get_a_free_name() {
+        assert_eq!(unique_name("Hytale Server", &[]), "Hytale Server");
+        let taken = vec!["hytale server".to_string(), "Hytale Server (2)".to_string()];
+        assert_eq!(unique_name("Hytale Server", &taken), "Hytale Server (3)");
+    }
+}

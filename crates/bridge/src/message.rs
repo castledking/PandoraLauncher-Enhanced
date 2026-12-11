@@ -27,6 +27,7 @@ use uuid::Uuid;
 use crate::{
     account::Account,
     game_output::GameOutputLogLevel,
+    hytale::{HytaleServerId, HytaleServerSettings, HytaleServerSummary},
     import::{ImportFromOtherLauncherJob, OtherLauncher},
     install::ContentInstall,
     instance::{
@@ -486,6 +487,51 @@ pub enum MessageToBackend {
         version: Ustr,
         modal_action: ModalAction,
     },
+    /// The game folders of official Hytale installs on this computer that hold server files,
+    /// to offer as a source when adding a Hytale server.
+    FindHytaleInstalls {
+        channel: tokio::sync::oneshot::Sender<Vec<PathBuf>>,
+    },
+    /// Copies the official Hytale server files at `source` into a new server called `name`.
+    /// `source` is a folder holding `Server/HytaleServer.jar` and `Assets.zip`, or the `Server`
+    /// folder itself.
+    ImportHytaleServer {
+        name: Arc<str>,
+        source: PathBuf,
+        modal_action: ModalAction,
+    },
+    StartHytaleServer {
+        id: HytaleServerId,
+        modal_action: ModalAction,
+    },
+    /// Asks the server to save and shut down, and ends it if it hasn't after a while.
+    StopHytaleServer {
+        id: HytaleServerId,
+    },
+    RestartHytaleServer {
+        id: HytaleServerId,
+        modal_action: ModalAction,
+    },
+    SendHytaleServerCommand {
+        id: HytaleServerId,
+        command: Arc<str>,
+    },
+    SubscribeHytaleServerConsole {
+        id: HytaleServerId,
+        channel:
+            tokio::sync::oneshot::Sender<(Vec<GameOutputMsg>, tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>)>,
+    },
+    /// Saves a Hytale server's settings, renaming its folder when the name changed. Renaming needs
+    /// the server stopped; the other settings take effect the next time it starts.
+    SaveHytaleServerSettings {
+        id: HytaleServerId,
+        settings: HytaleServerSettings,
+        modal_action: ModalAction,
+    },
+    /// Removes a stopped server, with its saves and files.
+    DeleteHytaleServer {
+        id: HytaleServerId,
+    },
     PlanServerSync {
         server_id: InstanceID,
         client_id: InstanceID,
@@ -621,6 +667,10 @@ pub enum MessageToFrontend {
     InstanceServersUpdated {
         id: InstanceID,
         servers: Arc<[InstanceServerSummary]>,
+    },
+    /// Every Hytale server, sent whole whenever one is added, removed, started or stopped.
+    HytaleServersUpdated {
+        servers: Arc<[HytaleServerSummary]>,
     },
     InstanceContentUpdated {
         id: InstanceID,

@@ -17,6 +17,7 @@ mod directories;
 mod duplicate;
 mod export;
 mod fs;
+mod hytale;
 mod id_slab;
 mod install_content;
 mod instance;

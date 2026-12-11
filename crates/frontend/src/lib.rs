@@ -47,6 +47,7 @@ pub mod settings;
 pub mod skin_renderer;
 pub mod skin_thumbnail_cache;
 pub mod ui;
+pub mod workspace;
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "../../assets"]
@@ -156,8 +157,10 @@ pub fn start(
         });
         let metadata = cx.new(|_| FrontendMetadata::new(backend_handle.clone()));
         let accounts = cx.new(|_| AccountEntries::default());
+        let hytale_servers = cx.new(|_| entity::hytale::HytaleServerEntries::default());
         let data = DataEntities {
             instances,
+            hytale_servers,
             metadata,
             backend_handle,
             accounts,

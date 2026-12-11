@@ -11,13 +11,21 @@ use schema::{
 
 use crate::instance::InstanceStatus;
 
-/// Kept out of Debug output, server records and console history.
-#[derive(Clone)]
-pub struct HytaleDeviceCode(pub Arc<str>);
+/// A sign-in the server is waiting for: the short-lived code, and the page to enter it on. The
+/// code is kept out of Debug output, server records and console history.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HytaleDeviceCode {
+    pub code: Arc<str>,
+    /// One of Hytale's own account pages, never an arbitrary link from server output.
+    pub page: Arc<str>,
+}
 
 impl std::fmt::Debug for HytaleDeviceCode {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("[private device code]")
+        f.debug_struct("HytaleDeviceCode")
+            .field("code", &"[private]")
+            .field("page", &self.page)
+            .finish()
     }
 }
 

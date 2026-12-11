@@ -6248,9 +6248,15 @@ en = "Save encrypted on this server"
 [hytale.server.memory_only]
 en = "Keep in memory only"
 [hytale.server.device_prompt]
-en = "Enter this private code at accounts.hytale.com/device"
+en = "Enter this private code on Hytale's sign-in page to sign the server in."
 [hytale.server.device_page]
 en = "Open Hytale"
+[hytale.server.device_page_tooltip]
+en = "Copy the code and open Hytale's sign-in page"
+[hytale.server.device_copy]
+en = "Click to copy"
+[hytale.server.device_copied]
+en = "Copied!"
 [hytale.server.command_placeholder]
 en = "Type a server command"
 [hytale.server.send]

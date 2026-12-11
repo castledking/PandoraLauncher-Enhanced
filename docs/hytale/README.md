@@ -5,7 +5,7 @@ Phase 1 introduces game-aware navigation and a Hytale preview. Minecraft remains
 ## Try a local server
 
 1. Under **Hytale → Servers → Add Server**, choose the official installation or a folder containing the server files and assets. Start the imported copy.
-2. Once the console is ready, select **Server account → Check sign-in status**. If needed, choose **Sign in with a device code**. Only authorize a request you started on a server you trust. Use **Open Hytale** to visit the official device page and enter the code privately.
+2. Once the console is ready, select **Server account → Check sign-in status**. If needed, choose **Sign in with a device code**. Only authorize a request you started on a server you trust. Click the code to copy it, or use **Open Hytale**, which copies it and opens the sign-in page the server named, then paste the code there.
 3. Follow the server's instructions in the console. If it offers multiple profiles, type `/auth select <number>` with the correct profile number. Check status again before joining.
 4. To keep credentials on a trusted machine, choose **Save encrypted on this server**. Use **Check credential storage** to verify the server's response. Type `/auth logout` to end the session. Pandora leaves credential handling to the server.
 5. Join from the official Hytale client. The Online indicator describes the process. It does not confirm authentication or network reachability.

@@ -6,10 +6,11 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use bridge::{
-    hytale::{HytaleServerId, HytaleServerSettings, HytaleServerSummary},
+    hytale::{HytaleDeviceCode, HytaleServerId, HytaleServerSettings, HytaleServerSummary},
     instance::InstanceStatus,
     message::{GameOutputMsg, MessageToBackend},
     modal_action::ModalAction,
@@ -23,6 +24,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, StepAction},
     menu::{DropdownMenu, PopupMenuItem},
     switch::Switch,
+    tooltip::Tooltip,
     v_flex,
 };
 use schema::{
@@ -45,8 +47,22 @@ pub struct HytaleServersPage {
     /// Whether `console` follows the session running now, as opposed to showing the last one.
     attached: bool,
     command_input: Entity<InputState>,
+    /// The device code last put on the clipboard, and how, shown for [`COPIED_FOR`].
+    copied: Option<(HytaleServerId, Arc<str>, CopiedFrom)>,
     _attach_task: Task<()>,
+    _copied_task: Task<()>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// How long "Copied!" stays up after a device code is copied.
+const COPIED_FOR: Duration = Duration::from_secs(2);
+
+/// What put a device code on the clipboard: clicking the code itself, or the button that also
+/// opens Hytale's page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CopiedFrom {
+    Code,
+    OpenPage,
 }
 
 impl HytaleServersPage {
@@ -71,11 +87,106 @@ impl HytaleServersPage {
             console: None,
             attached: false,
             command_input,
+            copied: None,
             _attach_task: Task::ready(()),
+            _copied_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
         this.sync(window, cx);
         this
+    }
+
+    /// Puts a device code on the clipboard, so it can be pasted on Hytale's page.
+    fn copy_code(&mut self, id: HytaleServerId, code: &Arc<str>, from: CopiedFrom, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+        self.copied = Some((id, code.clone(), from));
+        self._copied_task = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            _ = this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    /// How `code` was last copied, if it was just now.
+    fn copied_from(&self, id: HytaleServerId, code: &str) -> Option<CopiedFrom> {
+        self.copied
+            .as_ref()
+            .filter(|(copied_id, copied_code, _)| *copied_id == id && **copied_code == *code)
+            .map(|(_, _, from)| *from)
+    }
+
+    /// The code to enter on Hytale's page, which copies itself when clicked, and a button that
+    /// copies it and opens the page.
+    fn render_device_code(&self, id: HytaleServerId, device: &HytaleDeviceCode, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme();
+        let copied = self.copied_from(id, &device.code);
+        let code = device.code.clone();
+
+        let code_chip = h_flex()
+            .id("hytale-device-code")
+            .gap_1p5()
+            .px_2()
+            .py_0p5()
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .hover(|this| this.bg(theme.secondary))
+            .font_semibold()
+            .font_family("Roboto Mono")
+            .child(SharedString::from(device.code.clone()))
+            .child(
+                Icon::new(if copied.is_some() {
+                    PandoraIcon::Check
+                } else {
+                    PandoraIcon::Copy
+                })
+                .size_3p5()
+                .text_color(if copied.is_some() {
+                    theme.success
+                } else {
+                    theme.muted_foreground
+                }),
+            )
+            .tooltip(|window, cx| Tooltip::new(t::hytale::server::device_copy()).build(window, cx))
+            .on_click({
+                let code = code.clone();
+                cx.listener(move |this, _, _, cx| this.copy_code(id, &code, CopiedFrom::Code, cx))
+            });
+
+        let open_page = if copied == Some(CopiedFrom::OpenPage) {
+            Button::new("hytale-device-page")
+                .small()
+                .icon(PandoraIcon::Check)
+                .label(t::hytale::server::device_copied())
+        } else {
+            Button::new("hytale-device-page")
+                .small()
+                .icon(PandoraIcon::ExternalLink)
+                .label(t::hytale::server::device_page())
+        };
+        let page = device.page.clone();
+        let open_page = open_page
+            // As wide as either label, so the code doesn't shift when "Copied!" replaces it
+            .min_w(px(124.0))
+            .tooltip(t::hytale::server::device_page_tooltip())
+            // The page is one of Hytale's own (see `backend::hytale::auth`), and the code goes
+            // on the clipboard rather than into its address
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.copy_code(id, &code, CopiedFrom::OpenPage, cx);
+                cx.open_url(&page);
+            }));
+
+        h_flex()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(theme.radius)
+            .bg(theme.primary.opacity(0.08))
+            .child(div().flex_1().min_w_0().text_xs().child(t::hytale::server::device_prompt()))
+            .child(code_chip)
+            .child(open_page)
     }
 
     fn servers(&self, cx: &App) -> Arc<[HytaleServerSummary]> {
@@ -391,24 +502,8 @@ impl HytaleServersPage {
                     .when(running, |row| row.child(self.server_account(server.id, cx))),
             )
             .when(running, |body| {
-                if let Some(code) = &server.device_code {
-                    body.child(
-                        h_flex()
-                            .gap_2()
-                            .px_2()
-                            .py_1()
-                            .rounded(theme.radius)
-                            .bg(theme.primary.opacity(0.08))
-                            .child(div().flex_1().text_xs().child(t::hytale::server::device_prompt()))
-                            .child(div().font_semibold().child(SharedString::from(code.0.clone())))
-                            .child(
-                                Button::new("hytale-device-page")
-                                    .small()
-                                    .label(t::hytale::server::device_page())
-                                    // Never follow links embedded in server output or pass codes to a URL.
-                                    .on_click(|_, _, cx| cx.open_url("https://accounts.hytale.com/device")),
-                            ),
-                    )
+                if let Some(device) = &server.device_code {
+                    body.child(self.render_device_code(server.id, device, cx))
                 } else {
                     body.child(
                         div()

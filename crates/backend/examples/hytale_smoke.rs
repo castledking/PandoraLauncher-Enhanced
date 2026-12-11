@@ -46,10 +46,15 @@ while IFS= read -r line; do
   case "$line" in
     stop) [ -f ignore-stop ] || { echo "fake-hytale saved, stopping"; exit 0; } ;;
     "/auth login device")
-      echo "Enter code: TEST-0001"
-      echo "Or visit: https://accounts.hytale.com/device?user_code=TEST-0001"
-      echo "access_token=private-smoke-value" >&2
-      echo "fake-hytale waiting for authorization" ;;
+      # As the official server prints it (checked 2026-12-11), with a made-up code
+      echo "[AbstractCommand] =================================================="
+      echo "[AbstractCommand] DEVICE AUTHORIZATION"
+      echo "[AbstractCommand] Visit: https://oauth.accounts.hytale.com/oauth2/device/verify"
+      echo "[AbstractCommand] Enter code: TEST-0001"
+      echo "[AbstractCommand] Or visit: https://oauth.accounts.hytale.com/oauth2/device/verify?user_code=TEST-0001"
+      echo "[AbstractCommand] =================================================="
+      echo "[AbstractCommand] Waiting for authorization (expires in 600 seconds)..."
+      echo "access_token=private-smoke-value" >&2 ;;
     "/auth status") echo "Authentication successful! Mode: OAUTH_DEVICE" ;;
     crash) exit 3 ;;
   esac
@@ -256,17 +261,25 @@ fn main() {
             command: text.into(),
         })
     };
-    let has_code =
-        |expected: bool| -> Box<dyn FnMut() -> bool> {
-            let seen = seen.clone();
-            Box::new(move || {
-                seen.lock().unwrap().servers.iter().any(|s| {
-                    s.id == id && s.device_code.as_ref().map(|c| c.0.as_ref()) == expected.then_some("TEST-0001")
-                })
+    let has_code = |expected: bool| -> Box<dyn FnMut() -> bool> {
+        let seen = seen.clone();
+        Box::new(move || {
+            seen.lock().unwrap().servers.iter().any(|s| {
+                s.id == id && s.device_code.as_ref().map(|c| c.code.as_ref()) == expected.then_some("TEST-0001")
             })
-        };
+        })
+    };
     command("/auth login device");
     wait("private code shown", Duration::from_secs(5), has_code(true));
+    let page = server("prepared").unwrap().device_code.unwrap().page;
+    assert_eq!(
+        &*page, "https://oauth.accounts.hytale.com/oauth2/device/verify",
+        "the page the server named"
+    );
+    assert!(
+        printed("Visit: https://oauth.accounts.hytale.com/oauth2/device/verify")(),
+        "the page without a code stays in the console"
+    );
     wait("prompt lines filtered", Duration::from_secs(5), {
         let lines = lines.clone();
         Box::new(move || {

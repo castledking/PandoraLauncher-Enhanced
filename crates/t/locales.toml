@@ -1683,7 +1683,7 @@ en = "Unable to install update"
 [system.update.download]
 en = "Download"
 [system.update.flatpak_note]
-en = "This is the Flatpak version, which updates by installing the new release's .flatpak file. Download it, then open it or run flatpak install on it."
+en = "If you installed from the Pandora Enhanced Flatpak remote, use your software center or flatpak update. For a standalone bundle, download and install the new .flatpak file."
 [system.update.flatpak_downloading]
 en = "Downloading Pandora ${version: &str}. Open the .flatpak once it's downloaded to update."
 tr = "Güncelleme yüklenemedi"

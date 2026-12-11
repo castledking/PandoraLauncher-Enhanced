@@ -27,7 +27,7 @@ On Linux there's an AppImage, a `.deb`, and a Flatpak (`PandoraLauncher-Linux-x8
 flatpak install --user PandoraLauncher-Linux-x86_64.flatpak
 ```
 
-The Flatpak tells you when a new version is out; install that release's `.flatpak` the same way to update. It keeps its own data in `~/.var/app/io.github.castledking.PandoraLauncher-Enhanced`, separate from the AppImage's. Mods can be dragged in from your Downloads folder; for anywhere else, use the file picker.
+The release bundle can be updated by installing the next release's `.flatpak`. For updates through your software center or `flatpak update`, use the [Flatpak update remote](package/flatpak/README.md) once it has been published. The Flatpak keeps its own data in `~/.var/app/io.github.castledking.PandoraLauncher-Enhanced`, separate from the AppImage's. Mods can be dragged in from your Downloads folder. For files elsewhere, use the file picker.
 
 ## Screenshots
 

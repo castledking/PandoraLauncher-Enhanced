@@ -1,0 +1,95 @@
+name: Publish Flatpak remote
+
+on:
+  workflow_run:
+    workflows: [CD]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: flatpak-pages
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  package:
+    # workflow_run uses the trusted default branch, including after tag-driven releases.
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      ready: ${{ steps.config.outputs.ready }}
+    steps:
+      - name: Check publishing configuration
+        id: config
+        env:
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+        run: |
+          if [[ -z "$FLATPAK_GPG_PRIVATE_KEY" ]]; then
+            echo "::notice::Set FLATPAK_GPG_PRIVATE_KEY to publish the Flatpak remote. Release bundles are still available."
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              exit 1
+            fi
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.config.outputs.ready == 'true'
+        with:
+          sparse-checkout: scripts/build_flatpak_remote.sh
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/configure-pages@v5
+        if: steps.config.outputs.ready == 'true'
+        id: pages
+
+      - name: Import and sign the latest stable release
+        if: steps.config.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLATPAK_GPG_PRIVATE_KEY: ${{ secrets.FLATPAK_GPG_PRIVATE_KEY }}
+          FLATPAK_SITE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y flatpak ostree
+          bundle=PandoraLauncher-Linux-x86_64.flatpak
+          gh release download --repo "$GITHUB_REPOSITORY" --pattern "$bundle"
+
+          export GNUPGHOME
+          GNUPGHOME=$(mktemp -d)
+          trap 'gpgconf --kill gpg-agent; rm -rf -- "$GNUPGHOME"' EXIT
+          printf '%s\n' "$FLATPAK_GPG_PRIVATE_KEY" | gpg --batch --import
+          unset FLATPAK_GPG_PRIVATE_KEY
+          signing_key=$(gpg --batch --with-colons --list-secret-keys | awk -F: '
+            /^sec:/ { primary = 1 }
+            /^fpr:/ && primary { print $10; primary = 0 }
+          ')
+          if [[ ! "$signing_key" =~ ^[[:xdigit:]]{40}$ ]]; then
+            echo "::error::FLATPAK_GPG_PRIVATE_KEY must contain exactly one signing key"
+            exit 1
+          fi
+          bash scripts/build_flatpak_remote.sh "$bundle" _site "$FLATPAK_SITE_URL" "$signing_key"
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.config.outputs.ready == 'true'
+        with:
+          path: _site
+
+  deploy:
+    needs: package
+    if: needs.package.outputs.ready == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v4
+        id: deployment

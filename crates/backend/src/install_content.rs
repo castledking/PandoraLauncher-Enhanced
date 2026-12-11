@@ -12,6 +12,7 @@ use bridge::{
     modal_action::{ModalAction, ProgressTrackerFinishType},
     safe_path::SafePath,
 };
+use enumset::EnumSet;
 use parking_lot::Mutex;
 use reqwest::StatusCode;
 use rustc_hash::FxHashSet;
@@ -25,7 +26,6 @@ use schema::{
     loader::{Loader, bridged_curseforge_dependency, bridged_modrinth_dependency},
     modrinth::{ModrinthDependencyType, ModrinthLoader, ModrinthProjectVersionsRequest},
 };
-use enumset::EnumSet;
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 use strum::IntoEnumIterator;
@@ -163,8 +163,7 @@ impl BackendState {
             } else {
                 vec![ContentFolder::Mods]
             };
-            let content_futures =
-                folders.iter().map(|folder| Instance::load_content(self.clone(), instance, *folder));
+            let content_futures = folders.iter().map(|folder| Instance::load_content(self.clone(), instance, *folder));
             let content_summaries = futures::future::join_all(content_futures).await;
             for (folder, summaries) in folders.iter().zip(content_summaries) {
                 let Some(summaries) = summaries else {
@@ -257,6 +256,7 @@ impl BackendState {
 
         let mut dot_minecraft_dir = None;
         let mut instance_running = false;
+        let mut original_mods_dir = None;
         let mut is_server = false;
 
         let loader = content.loader;
@@ -282,6 +282,7 @@ impl BackendState {
             let mut instance_state = self.instance_state.write();
             if let Some(instance) = instance_state.instances.get_mut(instance_id) {
                 instance_running = !instance.processes.is_empty();
+                original_mods_dir = instance.frozen_mods_folder.then(|| instance.root_path.join("original_mods"));
                 is_server = instance.configuration.get().server.is_some();
 
                 if instance.configuration.get().loader == Loader::Vanilla {
@@ -305,14 +306,6 @@ impl BackendState {
             // While the instance is running the live mods folder is a throwaway copy that gets
             // restored from `original_mods/` on stop, so installs into it must be mirrored to the
             // backup to persist.
-            let original_mods_dir = if instance_running {
-                dot_minecraft_dir
-                    .parent()
-                    .map(|parent| parent.join("original_mods"))
-                    .filter(|dir| dir.is_dir())
-            } else {
-                None
-            };
 
             for install in files {
                 let Some(install_path) = install.install_path else {
@@ -468,10 +461,11 @@ impl BackendState {
                             loaders: Some(only_loaders.clone()),
                         }))
                     };
-                    let is_empty = |result: &Result<Arc<schema::modrinth::ModrinthProjectVersionsResult>, MetaLoadError>| {
-                        matches!(result, Err(MetaLoadError::NonOK(404)))
-                            || result.as_ref().ok().map(|r| r.0.is_empty()).unwrap_or(false)
-                    };
+                    let is_empty =
+                        |result: &Result<Arc<schema::modrinth::ModrinthProjectVersionsResult>, MetaLoadError>| {
+                            matches!(result, Err(MetaLoadError::NonOK(404)))
+                                || result.as_ref().ok().map(|r| r.0.is_empty()).unwrap_or(false)
+                        };
 
                     let mut result = fetch(Some(Arc::new([content.minecraft_version.into()]))).await;
                     tracker.add_count(1);
@@ -693,11 +687,14 @@ impl BackendState {
                                     // A dependency that can't load through the instance's bridge is
                                     // swapped for the one standing in for it there, such as
                                     // Forgified Fabric API for Fabric API under Sinytra Connector
-                                    let (project_id, version_id) =
-                                        match bridged_modrinth_dependency(project_id, content.loader, bridged_loaders) {
-                                            Some(replacement) => (Arc::<str>::from(replacement), None),
-                                            None => (project_id.clone(), dep.version_id.clone()),
-                                        };
+                                    let (project_id, version_id) = match bridged_modrinth_dependency(
+                                        project_id,
+                                        content.loader,
+                                        bridged_loaders,
+                                    ) {
+                                        Some(replacement) => (Arc::<str>::from(replacement), None),
+                                        None => (project_id.clone(), dep.version_id.clone()),
+                                    };
                                     Some(ContentInstallFile {
                                         replace_old: None,
                                         path: ContentInstallPath::Automatic,
@@ -930,8 +927,9 @@ impl BackendState {
                             if dep.relation_type == CURSEFORGE_RELATION_TYPE_REQUIRED_DEPENDENCY {
                                 // As for Modrinth: Forgified Fabric API stands in for Fabric API
                                 // under Sinytra Connector
-                                let dependency = bridged_curseforge_dependency(dep.mod_id, content.loader, bridged_loaders)
-                                    .unwrap_or(dep.mod_id);
+                                let dependency =
+                                    bridged_curseforge_dependency(dep.mod_id, content.loader, bridged_loaders)
+                                        .unwrap_or(dep.mod_id);
                                 Some(ContentInstallFile {
                                     replace_old: None,
                                     path: ContentInstallPath::Automatic,
@@ -1566,10 +1564,7 @@ fn url_to_filename(url: &str) -> Result<SafePath, ContentInstallError> {
 /// Plugin jars look like plain Java modules to the metadata reader, which would otherwise send
 /// them to `mods/`. On a Paper server every jar fetched for it is a plugin.
 fn plugins_folder_for(loader: Loader, summary: &ContentSummary) -> Option<&'static Path> {
-    let is_pack = matches!(
-        summary.extra,
-        ContentType::ResourcePack | ContentType::ShaderPack | ContentType::Datapack
-    );
+    let is_pack = matches!(summary.extra, ContentType::ResourcePack | ContentType::ShaderPack | ContentType::Datapack);
     (loader == Loader::Paper && !is_pack).then(|| Path::new("plugins"))
 }
 

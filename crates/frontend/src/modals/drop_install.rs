@@ -91,6 +91,12 @@ pub fn find_matching_installed_file(
     let entry = data.instances.read(cx).entries.get(&instance_id)?.clone();
     let instance = entry.read(cx);
 
+    let is_plugin_server = instance
+        .configuration
+        .server
+        .as_ref()
+        .is_some_and(|server| server.platform.uses_plugins());
+    let is_jar = dropped_path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("jar"));
     let mut folders: Vec<ContentFolder> = Vec::with_capacity(5);
     if let Some(preferred) = preferred_folder {
         folders.push(preferred);
@@ -108,6 +114,10 @@ pub fn find_matching_installed_file(
     }
 
     for folder in folders {
+        // A misplaced JAR in mods/ must not force the next drop back into that folder.
+        if is_plugin_server && is_jar && folder != ContentFolder::Plugins {
+            continue;
+        }
         let Some(items) = instance.content[folder].read(cx).as_ref() else {
             continue;
         };
@@ -131,6 +141,12 @@ pub fn handle_drop(request: DropRequest, data: &DataEntities, window: &mut Windo
     if request.files.is_empty() {
         return;
     }
+    let data = data.clone();
+    // Let the native drag event finish before opening a dialog or changing focus.
+    window.defer(cx, move |window, cx| finish_drop(request, &data, window, cx));
+}
+
+fn finish_drop(request: DropRequest, data: &DataEntities, window: &mut Window, cx: &mut App) {
     if let Some(target) = request.target {
         // Dropping a single file onto an instance/server whose content already has a file with the
         // same filename replaces it in place, skips the modal, and keeps its selected project.
@@ -185,6 +201,7 @@ pub fn handle_drop(request: DropRequest, data: &DataEntities, window: &mut Windo
     window.open_dialog(cx, move |modal, window, cx| {
         dialog.update(cx, |dialog, cx| dialog.render(modal, window, cx))
     });
+    window.refresh();
 }
 
 fn install(
@@ -331,6 +348,7 @@ impl DropInstallDialog {
                 });
                 this.suggest_name(window, cx);
                 this.select_suggested_version(window, cx);
+                window.refresh();
                 cx.notify();
             });
         }));
@@ -734,16 +752,14 @@ fn suggested_loader(info: &DroppedFileInfo) -> Loader {
 }
 
 fn suggested_platform(info: &DroppedFileInfo, loader: Loader) -> ServerPlatform {
-    match info.summary.extra {
-        bridge::instance::ContentType::BukkitPlugin | bridge::instance::ContentType::PaperPlugin => {
-            ServerPlatform::Paper
-        },
-        _ => match loader {
-            Loader::Fabric => ServerPlatform::Fabric,
-            Loader::Forge => ServerPlatform::Forge,
-            Loader::NeoForge => ServerPlatform::NeoForge,
-            _ => ServerPlatform::Vanilla,
-        },
+    if info.has_plugin_descriptor {
+        return ServerPlatform::Paper;
+    }
+    match loader {
+        Loader::Fabric => ServerPlatform::Fabric,
+        Loader::Forge => ServerPlatform::Forge,
+        Loader::NeoForge => ServerPlatform::NeoForge,
+        _ => ServerPlatform::Vanilla,
     }
 }
 

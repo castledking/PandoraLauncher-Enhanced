@@ -2,7 +2,11 @@
 //! it's a build of, installing them into an instance or server (a new one, if asked), and linking
 //! content added by hand to its project.
 
-use std::{ffi::OsString, path::Path, sync::Arc};
+use std::{
+    ffi::{OsStr, OsString},
+    path::Path,
+    sync::Arc,
+};
 
 use bridge::{
     dropped::{DropTarget, DroppedFile, DroppedFileInfo, ResolvedProject},
@@ -10,9 +14,11 @@ use bridge::{
     instance::{ContentFolder, ContentType, InstanceID},
     modal_action::ModalAction,
 };
+use rc_zip_sync::ReadZip;
 use schema::{
     content::{ContentInstallReason, ContentSource},
     curseforge::{CURSEFORGE_API_KEY, CurseforgeFingerprintRequest, MINECRAFT_GAME_ID},
+    loader::Loader,
     modrinth::{
         ModrinthLoader, ModrinthProjectRequest, ModrinthSearchIndex, ModrinthSearchRequest,
         ModrinthVersionsFromHashesRequest,
@@ -44,16 +50,20 @@ impl BackendState {
 
         let manager = self.mod_metadata_manager.clone();
         let extension = path.extension().map(OsString::from);
-        let (summary, bytes) =
-            tokio::task::spawn_blocking(move || (manager.get_bytes(&bytes, extension.as_deref()), bytes))
-                .await
-                .map_err(|err| format!("Unable to read {filename}: {err}"))?;
+        let (summary, has_plugin_descriptor, bytes) = tokio::task::spawn_blocking(move || {
+            let summary = manager.get_bytes(&bytes, extension.as_deref());
+            let plugin = has_plugin_descriptor(extension.as_deref(), &bytes);
+            (summary, plugin, bytes)
+        })
+        .await
+        .map_err(|err| format!("Unable to read {filename}: {err}"))?;
 
         let mut info = DroppedFileInfo {
             path,
             filename,
             hash,
             content_folder: content_folder_of(&summary.extra),
+            has_plugin_descriptor,
             summary,
             project: None,
             version_name: None,
@@ -420,21 +430,27 @@ impl BackendState {
             let mut install_files = Vec::with_capacity(files.len());
             let mut installed_targets: Vec<(ContentFolder, Arc<str>)> = Vec::new();
             for file in files.iter() {
-                let (path, folder, filename) = this.dropped_file_path(file).await;
+                let (path, folder, filename) = match this.dropped_file_path(file, loader).await {
+                    Ok(destination) => destination,
+                    Err(error) => {
+                        modal_action.set_finished_with_error(error);
+                        return;
+                    },
+                };
                 let mut content_source = file.source.clone();
                 let mut replace_old = file.replace_old.clone();
 
                 // When replacing an existing file of the same name in an instance/server, keep the
                 // previously linked Modrinth/CurseForge project even if the frontend didn't pass it
                 // (e.g. multi-file drop or an unloaded folder).
-                if let (Some(folder), Some(filename)) = (folder, &filename) {
+                if let Some(folder) = folder {
                     if !matches!(
                         content_source,
                         ContentSource::ModrinthProject { .. } | ContentSource::CurseforgeProject { .. }
                     ) || replace_old.is_none()
                     {
                         if let Some((existing_path, existing_source)) =
-                            this.existing_same_name_content(target_id, folder, filename).await
+                            this.existing_same_name_content(target_id, folder, &filename).await
                         {
                             if replace_old.is_none() {
                                 replace_old = Some(existing_path);
@@ -492,40 +508,32 @@ impl BackendState {
         });
     }
 
-    /// Where a dropped file goes: decided by what it is, or, for a file that can't be told, the
-    /// folder of the tab it was dropped on. Also returns the resolved folder and filename so the
-    /// frontend can reveal the file after installation.
+    /// Resolve the destination once, so installation, replacement and the reveal use the same
+    /// folder. A Paper-compatible JAR can also advertise a mod loader in its metadata.
     async fn dropped_file_path(
         &self,
         file: &DroppedFile,
-    ) -> (ContentInstallPath, Option<ContentFolder>, Option<Arc<str>>) {
-        let filename: Option<Arc<str>> = file.path.file_name().map(|name| Arc::from(name.to_string_lossy()));
+        loader: Loader,
+    ) -> Result<(ContentInstallPath, Option<ContentFolder>, Arc<str>), Arc<str>> {
+        let name = file.path.file_name().ok_or_else(|| Arc::from("Dropped file has no filename"))?;
+        let filename: Arc<str> = name.to_string_lossy().into();
         let manager = self.mod_metadata_manager.clone();
         let path = file.path.clone();
-        let detected_folder = tokio::task::spawn_blocking(move || {
-            let bytes = std::fs::read(&path).ok()?;
+        let folder = tokio::task::spawn_blocking(move || {
+            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
             let summary = manager.get_bytes(&bytes, path.extension());
-            content_folder_of(&summary.extra)
+            dropped_file_folder(path.extension(), &bytes, &summary.extra, loader).map_err(str::to_owned)
         })
         .await
-        .ok()
-        .flatten();
+        .map_err(|error| Arc::from(format!("{filename}: {error}")))?
+        .map_err(|error| Arc::from(format!("{filename}: {error}")))?
+        .or(file.fallback_folder);
 
-        if let Some(folder) = detected_folder {
-            return (ContentInstallPath::Automatic, Some(folder), filename);
-        }
-
-        if let Some(fallback) = file.fallback_folder
-            && let Some(name) = file.path.file_name()
-        {
-            return (
-                ContentInstallPath::Raw(Path::new(fallback.folder_name()).join(name).into()),
-                Some(fallback),
-                filename,
-            );
-        }
-
-        (ContentInstallPath::Automatic, None, filename)
+        let path = match folder {
+            Some(folder) => ContentInstallPath::Raw(Path::new(folder.folder_name()).join(name).into()),
+            None => ContentInstallPath::Automatic,
+        };
+        Ok((path, folder, filename))
     }
 
     /// Finds an already-installed file with the same filename (enabled or `.disabled`) in
@@ -588,6 +596,33 @@ impl BackendState {
     }
 }
 
+fn has_plugin_descriptor(extension: Option<&OsStr>, bytes: &[u8]) -> bool {
+    extension.is_some_and(|extension| extension.eq_ignore_ascii_case("jar"))
+        && bytes.read_zip().is_ok_and(|archive| {
+            archive.entries().any(|entry| {
+                matches!(entry.name.as_str(), "plugin.yml" | "paper-plugin.yml")
+                    && entry.kind() == rc_zip_sync::rc_zip::EntryKind::File
+            })
+        })
+}
+
+fn dropped_file_folder(
+    extension: Option<&OsStr>,
+    bytes: &[u8],
+    content_type: &ContentType,
+    loader: Loader,
+) -> Result<Option<ContentFolder>, &'static str> {
+    if loader == Loader::Paper && extension.is_some_and(|extension| extension.eq_ignore_ascii_case("jar")) {
+        if has_plugin_descriptor(extension, bytes) {
+            return Ok(Some(ContentFolder::Plugins));
+        }
+        if content_type.mod_loader().is_some() {
+            return Err("This JAR is a mod without a Bukkit or Paper plugin descriptor and cannot run on this server");
+        }
+    }
+    Ok(content_folder_of(content_type))
+}
+
 fn content_folder_of(content_type: &ContentType) -> Option<ContentFolder> {
     Some(match content_type.content_folder()? {
         "mods" => ContentFolder::Mods,
@@ -647,6 +682,37 @@ fn parse_project_input(input: &str) -> ProjectInput {
 #[cfg(test)]
 mod tests {
     use super::{ProjectInput, parse_project_input};
+
+    #[test]
+    fn universal_jar_uses_the_destination_loader() {
+        use bridge::instance::{ContentFolder, ContentType};
+        use schema::loader::Loader;
+        use std::io::{Cursor, Write};
+
+        let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, body) in [
+            ("fabric.mod.json", r#"{"schemaVersion":1,"id":"universal","version":"1.0"}"#),
+            ("plugin.yml", "name: Universal\nversion: 1.0\nmain: example.Universal\n"),
+        ] {
+            archive.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            archive.write_all(body.as_bytes()).unwrap();
+        }
+        let jar = archive.finish().unwrap().into_inner();
+        let extension = Some(std::ffi::OsStr::new("jar"));
+        let path = std::env::temp_dir().join("pandora-universal-drop-test");
+        let manager =
+            std::sync::Arc::new(crate::mod_metadata::ModMetadataManager::load(path.clone().into(), path.into()));
+        let summary = manager.get_bytes(&jar, extension);
+        assert!(matches!(summary.extra, ContentType::Fabric));
+        assert_eq!(
+            super::dropped_file_folder(extension, &jar, &summary.extra, Loader::Paper),
+            Ok(Some(ContentFolder::Plugins))
+        );
+        assert_eq!(
+            super::dropped_file_folder(extension, &jar, &summary.extra, Loader::Fabric),
+            Ok(Some(ContentFolder::Mods))
+        );
+    }
 
     #[test]
     fn reads_modrinth_links_and_ids() {

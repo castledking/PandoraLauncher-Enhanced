@@ -648,6 +648,7 @@ impl Render for InstanceContentSubpage {
                     this.file_drag_over = false;
                     this.file_drag_replace = None;
                     crate::component::file_drop::set_over_content(false, window, cx);
+                    cx.notify();
                     let request = crate::modals::drop_install::DropRequest {
                         files: paths.paths().to_vec(),
                         target: Some(this.instance),
@@ -661,7 +662,7 @@ impl Render for InstanceContentSubpage {
                 .border_color(theme.border)
                 .child(List::new(&self.content_list).search_placeholder(t::common::search()))
                 .child(filter_bar_controls)
-                .when(self.file_drag_over, |this| {
+                .when(self.file_drag_over && cx.has_active_drag(), |this| {
                     let title = self
                         .data
                         .instances

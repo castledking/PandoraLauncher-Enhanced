@@ -1022,7 +1022,8 @@ impl Render for LauncherUI {
             self.file_drag_active = false;
             crate::component::file_drop::set_over_content(false, window, cx);
         }
-        let show_drop_hint = self.file_drag_active && !crate::component::file_drop::is_over_content(cx);
+        let show_drop_hint =
+            cx.has_active_drag() && self.file_drag_active && !crate::component::file_drop::is_over_content(cx);
 
         div()
             .id("launcher-root")
@@ -1037,6 +1038,7 @@ impl Render for LauncherUI {
             // Files dropped anywhere but an instance's content: which instance or server is asked
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 this.file_drag_active = false;
+                cx.notify();
                 let request = crate::modals::drop_install::DropRequest {
                     files: paths.paths().to_vec(),
                     target: None,

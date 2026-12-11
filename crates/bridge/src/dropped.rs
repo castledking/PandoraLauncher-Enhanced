@@ -29,6 +29,8 @@ pub struct DroppedFileInfo {
     pub version_name: Option<Arc<str>>,
     /// Which folder it installs into, if that can be told.
     pub content_folder: Option<ContentFolder>,
+    /// A top-level Bukkit or Paper descriptor, even if this universal JAR is also a mod.
+    pub has_plugin_descriptor: bool,
     /// The Minecraft versions and loaders the build is for, newest version last, which a new
     /// instance for it starts on.
     pub game_versions: Arc<[Ustr]>,

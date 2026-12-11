@@ -45,6 +45,12 @@ while IFS= read -r line; do
   echo "fake-hytale got=$line"
   case "$line" in
     stop) [ -f ignore-stop ] || { echo "fake-hytale saved, stopping"; exit 0; } ;;
+    "/auth login device")
+      echo "Enter code: TEST-0001"
+      echo "Or visit: https://accounts.hytale.com/device?user_code=TEST-0001"
+      echo "access_token=private-smoke-value" >&2
+      echo "fake-hytale waiting for authorization" ;;
+    "/auth status") echo "Authentication successful! Mode: OAUTH_DEVICE" ;;
     crash) exit 3 ;;
   esac
 done
@@ -242,6 +248,55 @@ fn main() {
         printed("fake-hytale got=say hello"),
     );
     assert!(lines.lock().unwrap().iter().any(|(_, line)| line == "> say hello"));
+
+    step("keep the device code separate from console output and replay");
+    let command = |text: &'static str| {
+        backend_handle.send(MessageToBackend::SendHytaleServerCommand {
+            id,
+            command: text.into(),
+        })
+    };
+    let has_code =
+        |expected: bool| -> Box<dyn FnMut() -> bool> {
+            let seen = seen.clone();
+            Box::new(move || {
+                seen.lock().unwrap().servers.iter().any(|s| {
+                    s.id == id && s.device_code.as_ref().map(|c| c.0.as_ref()) == expected.then_some("TEST-0001")
+                })
+            })
+        };
+    command("/auth login device");
+    wait("private code shown", Duration::from_secs(5), has_code(true));
+    wait("prompt lines filtered", Duration::from_secs(5), {
+        let lines = lines.clone();
+        Box::new(move || {
+            lines
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, line)| line.contains("Private authentication details hidden"))
+                .count()
+                >= 3
+        })
+    });
+    let private = |line: &str| line.contains("TEST-0001") || line.contains("private-smoke-value");
+    assert!(!lines.lock().unwrap().iter().any(|(_, line)| private(line)));
+    let (send, recv) = tokio::sync::oneshot::channel();
+    backend_handle.send(MessageToBackend::SubscribeHytaleServerConsole { id, channel: send });
+    let history = helper.block_on(recv).unwrap().0;
+    assert!(!history.iter().any(|msg| msg.text.iter().any(|line| private(line))));
+    command("/auth cancel");
+    wait("cancel hides code", Duration::from_secs(5), has_code(false));
+    command("/auth login device");
+    wait("new code shown", Duration::from_secs(5), has_code(true));
+    command("/auth status");
+    wait("success hides code", Duration::from_secs(5), has_code(false));
+    command("/auth persistence Encrypted");
+    wait(
+        "server receives encrypted storage request",
+        Duration::from_secs(5),
+        printed("fake-hytale got=/auth persistence Encrypted"),
+    );
 
     step("deleting a running server is refused");
     backend_handle.send(MessageToBackend::DeleteHytaleServer { id });

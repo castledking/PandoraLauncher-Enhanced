@@ -6232,7 +6232,25 @@ en = "Console"
 [hytale.server.console_offline]
 en = "Start the server to see its console. The last session stays here after it stops."
 [hytale.server.sign_in_hint]
-en = "A new Hytale server has to be signed in with your Hytale account before players can join. Follow what it prints here."
+en = "Use Server account to sign in or check status. Follow the console prompts and keep your code private."
+[hytale.server.account]
+en = "Server account"
+[hytale.server.sign_in]
+en = "Sign in with a device code"
+[hytale.server.check_status]
+en = "Check sign-in status"
+[hytale.server.cancel_login]
+en = "Cancel sign-in"
+[hytale.server.check_storage]
+en = "Check credential storage"
+[hytale.server.encrypted]
+en = "Save encrypted on this server"
+[hytale.server.memory_only]
+en = "Keep in memory only"
+[hytale.server.device_prompt]
+en = "Enter this private code at accounts.hytale.com/device"
+[hytale.server.device_page]
+en = "Open Hytale"
 [hytale.server.command_placeholder]
 en = "Type a server command"
 [hytale.server.send]

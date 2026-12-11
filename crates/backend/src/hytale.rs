@@ -6,6 +6,8 @@
 //! Minecraft servers is the plumbing: the console scrollback, the managed Java runtimes and the way
 //! processes are supervised from [`BackendState::check_child_processes`].
 
+mod auth;
+
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -66,6 +68,7 @@ struct RunningHytaleServer {
     /// Taken out only to kill it.
     process: Option<PandoraProcess>,
     stdin: Option<std::io::PipeWriter>,
+    login: Arc<Mutex<auth::DeviceLogin>>,
     stop: Option<StopPhase>,
     restart: Option<ModalAction>,
 }
@@ -136,6 +139,7 @@ impl HytaleServerEntry {
             root_path: self.root.clone(),
             server_dir: self.server_dir().into(),
             status: self.status(),
+            device_code: self.running.as_ref().and_then(|r| r.login.lock().code.clone()),
             configuration: self.configuration.clone(),
             files_present: self.files().is_some(),
         }
@@ -441,8 +445,10 @@ impl BackendState {
             .take()
             .map(|stdout| log_reader::start_plain_output(stdout, child.stderr.take()));
 
+        let login = Arc::new(Mutex::new(auth::DeviceLogin::default()));
         if let Some(entry) = self.hytale.entries.lock().get_mut(&id) {
             entry.running = Some(RunningHytaleServer {
+                login: login.clone(),
                 process: Some(child.process),
                 stdin: child.stdin.take(),
                 stop: None,
@@ -454,7 +460,19 @@ impl BackendState {
         if let Some(mut output) = output {
             let this = self.clone();
             tokio::task::spawn(async move {
-                while let Some(message) = output.recv().await {
+                while let Some(mut message) = output.recv().await {
+                    let mut changed = false;
+                    let mut sensitive = false;
+                    for line in message.text.iter() {
+                        changed |= login.lock().observe(line, Instant::now());
+                        sensitive |= auth::sensitive(line);
+                    }
+                    if changed {
+                        this.send_hytale_servers();
+                    }
+                    if sensitive {
+                        message.text = Arc::new(["[Pandora] Private authentication details hidden".into()]);
+                    }
                     this.hytale.console(id, |console| console.push(message));
                 }
             });
@@ -548,15 +566,25 @@ impl BackendState {
         if command.is_empty() {
             return;
         }
-        let sent = {
+        let changed = {
             let mut entries = self.hytale.entries.lock();
-            match entries.get_mut(&id).and_then(|entry| entry.running.as_mut()) {
-                Some(running) => write_command(&mut running.stdin, command),
-                None => false,
+            let Some(running) = entries.get_mut(&id).and_then(|entry| entry.running.as_mut()) else {
+                return;
+            };
+            if running.stop.is_some() {
+                return;
             }
+            // Hold the prompt lock across the write so a fast reply cannot precede the request.
+            let mut login = running.login.lock();
+            if !write_command(&mut running.stdin, command) {
+                return;
+            }
+            login.command(command, Instant::now())
         };
-        if sent {
-            // Shown as typed: the server only echoes commands it recognises
+        if changed {
+            self.send_hytale_servers();
+        }
+        if !auth::sensitive(command) {
             self.hytale.console(id, |console| {
                 console.push(launcher_line(GameOutputLogLevel::Info, format!("> {command}")))
             });
@@ -667,6 +695,7 @@ impl BackendState {
         let now = Instant::now();
         let mut exited = Vec::new();
         let mut any_running = false;
+        let mut expired = false;
 
         {
             let mut entries = self.hytale.entries.lock();
@@ -675,6 +704,7 @@ impl BackendState {
                 let Some(running) = entry.running.as_mut() else {
                     continue;
                 };
+                expired |= running.login.lock().expire(now);
                 let Some(process) = running.process.as_mut() else {
                     // Killed: nothing to wait for any more
                     exited.push((*id, entry.name.clone(), None, true, running.restart.take()));
@@ -726,7 +756,7 @@ impl BackendState {
             }
         }
 
-        if !exited.is_empty() {
+        if expired || !exited.is_empty() {
             for (id, name, status, stopping, restart) in exited {
                 let message = match status {
                     Some(status) => format!("[Pandora] The server stopped ({status})"),

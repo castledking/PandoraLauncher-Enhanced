@@ -16,7 +16,7 @@ No licensed Minecraft client launch, Microsoft sign-in, complete content install
 - `cargo run -p backend --example hytale_smoke` drives the real backend with a stand-in `java` script: loading a record from disk (and skipping one for another game), start, the working directory and exact arguments (`-Xms512M -Xmx1024M -XX:AOTCache=HytaleServer.aot -jar HytaleServer.jar --assets ../Assets.zip`), stderr shown as errors, command echo and delivery, refusing to delete a running server, graceful stop, a crash reported once, a server that ignores `stop` being terminated after 30 s without an error, import refusals (bad name, missing files, name taken), import copying the files and recording their source and default memory, delete, and nothing reaching the Minecraft registry. With `HYTALE_SMOKE_JAR` set to a stand-in jar it also starts an imported server under the downloaded managed Java 25 and stops it with `stop`.
 - In the launcher under Xvfb, with a throwaway profile on the same btrfs volume as the official install: the Add Server dialog found the official Flatpak install (and a seeded one), imported it (Assets.zip reflinked, so instant and free), and the **official Hytale server** started under Pandora's Java 25, booted, took `/auth` from the console, and stopped with exit code 0 on Stop. The server reloaded from its record after a restart, the page reopened on Hytale Servers, and delete removed only Pandora's copy. The official install was left as it was.
 
-Not exercised: device sign-in (needs the owner's Hytale account), a client joining, the Hytale Downloader, Windows and macOS.
+That isolated run skipped device sign-in, joining, the Hytale Downloader, Windows and macOS. See the later playtest and guided sign-in results below.
 
 ## Regression scenarios for the next milestone
 
@@ -40,3 +40,10 @@ The Linux workspace check and all 236 tests passed. The headless Hytale smoke te
 ## Owner playtest (2026-12-11, Linux)
 
 The owner reported that the server worked and shared a screenshot of active gameplay alongside Pandora's Online server card and live console. This covers a real play session. It does not establish external UDP reachability, persistence after restart or Windows and macOS behavior.
+
+## Guided server sign-in (2026-12-11, Linux)
+
+- `cargo check --workspace --locked`, `cargo test --workspace --locked` (243 passed), and `cargo build --locked` passed. The frontend still emits existing warnings. Four new unit tests cover local request gating, code lifetime and debug masking, ANSI-colored output, and filtering known sensitive formats.
+- The stand-in server in `cargo run --locked -p backend --example hytale_smoke` sends a synthetic device prompt and a token-shaped stderr line. The test checks live and replayed output, temporary summary state, cancel and success, and dispatch of the encrypted storage command. It does not emulate encryption.
+- In the native Linux launcher under Xvfb with a disposable profile and the stand-in executable, started a server, used **Server account → Sign in with a device code**, saw the private code above the console, clicked **Copy**, then **Check sign-in status**. Simulated success cleared the prompt. Read the isolated X clipboard and verified three redacted lines, ordinary console output, and no test code or synthetic token. Neither value appeared in the launcher log. Stopped the test server and closed the app. The later ANSI filtering change was covered by automated tests.
+- Still needed with the owner on a test server: verify real prompt formatting and expiry, multiple profiles if available, status and encrypted persistence after restart. No live device authorization or change to the owner's credentials was performed for this step. Never paste device codes, sign-in URLs containing them or credential files into issues or test reports.

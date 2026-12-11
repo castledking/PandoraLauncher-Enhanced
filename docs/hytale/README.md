@@ -1,6 +1,16 @@
 # Minecraft and Hytale in PandoraLauncher-Enhanced
 
-Phase 1 introduces game-aware navigation and a Hytale preview. Minecraft remains the initial workspace for existing configurations. The preview includes Quickplay, Instances, Servers and Discover, an official launcher help link, and a separate account entry point. Local Hytale dedicated servers are the first functional milestone: importing official server files, starting, the console and stopping work; sign-in, settings, updates and backups are next.
+Phase 1 introduces game-aware navigation and a Hytale preview. Minecraft remains the initial workspace for existing configurations. The preview includes Quickplay, Instances, Servers and Discover, an official launcher help link, and a separate account entry point. Local Hytale dedicated servers support import, launch settings, live commands, sign-in controls, stop and restart.
+
+## Try a local server
+
+1. Under **Hytale → Servers → Add Server**, choose the official installation or a folder containing the server files and assets. Start the imported copy.
+2. Once the console is ready, select **Server account → Check sign-in status**. If needed, choose **Sign in with a device code**. Only authorize a request you started on a server you trust. Use **Open Hytale** to visit the official device page and enter the code privately.
+3. Follow the server's instructions in the console. If it offers multiple profiles, type `/auth select <number>` with the correct profile number. Check status again before joining.
+4. To keep credentials on a trusted machine, choose **Save encrypted on this server**. Use **Check credential storage** to verify the server's response. Type `/auth logout` to end the session. Pandora leaves credential handling to the server.
+5. Join from the official Hytale client. The Online indicator describes the process. It does not confirm authentication or network reachability.
+
+The guided controls have been tested with simulated prompts. The owner's successful playtest used the earlier manual console flow. See [verification](TEST_PLAN.md).
 
 | Document | Contents |
 | --- | --- |

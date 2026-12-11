@@ -11,6 +11,16 @@ use schema::{
 
 use crate::instance::InstanceStatus;
 
+/// Kept out of Debug output, server records and console history.
+#[derive(Clone)]
+pub struct HytaleDeviceCode(pub Arc<str>);
+
+impl std::fmt::Debug for HytaleDeviceCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[private device code]")
+    }
+}
+
 /// Identifies a Hytale server for as long as the launcher runs. Not saved anywhere.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HytaleServerId(pub u32);
@@ -25,6 +35,7 @@ pub struct HytaleServerSummary {
     /// The server's working directory, where it keeps its configuration, saves and logs.
     pub server_dir: Arc<Path>,
     pub status: InstanceStatus,
+    pub device_code: Option<HytaleDeviceCode>,
     pub configuration: HytaleServerConfiguration,
     /// Whether the official server files are in place. False when they were removed or moved,
     /// which the server can't start without.

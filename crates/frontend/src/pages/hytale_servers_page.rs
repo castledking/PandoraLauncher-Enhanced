@@ -21,6 +21,7 @@ use gpui_component::{
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState, NumberInput, NumberInputEvent, StepAction},
+    menu::{DropdownMenu, PopupMenuItem},
     switch::Switch,
     v_flex,
 };
@@ -328,6 +329,35 @@ impl HytaleServersPage {
             )
     }
 
+    fn server_account(&self, id: HytaleServerId, cx: &Context<Self>) -> impl IntoElement {
+        let page = cx.entity();
+        Button::new(("hytale-account", id.0))
+            .small()
+            .outline()
+            .label(t::hytale::server::account())
+            .icon(PandoraIcon::ChevronDown)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, _| {
+                let action = |label: &'static str, command: &'static str| {
+                    PopupMenuItem::new(label).on_click(window.listener_for(&page, move |this, _, _, cx| {
+                        let Some(server) = this.selected_server(cx) else { return };
+                        if server.id == id && server.status == InstanceStatus::Running {
+                            this.data.backend_handle.send(MessageToBackend::SendHytaleServerCommand {
+                                id,
+                                command: command.into(),
+                            });
+                        }
+                    }))
+                };
+                menu.item(action(t::hytale::server::sign_in(), "/auth login device"))
+                    .item(action(t::hytale::server::check_status(), "/auth status"))
+                    .item(action(t::hytale::server::cancel_login(), "/auth cancel"))
+                    .separator()
+                    .item(action(t::hytale::server::check_storage(), "/auth persistence"))
+                    .item(action(t::hytale::server::encrypted(), "/auth persistence Encrypted"))
+                    .item(action(t::hytale::server::memory_only(), "/auth persistence Memory"))
+            })
+    }
+
     fn render_console(&self, server: &HytaleServerSummary, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let running = server.status == InstanceStatus::Running;
@@ -351,15 +381,43 @@ impl HytaleServersPage {
             .min_h_0()
             .gap_2()
             .child(
-                v_flex()
-                    .child(div().font_semibold().child(format!("{} · {}", t::hytale::server::console(), server.name)))
-                    .child(
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().truncate().font_semibold().child(format!(
+                        "{} · {}",
+                        t::hytale::server::console(),
+                        server.name
+                    )))
+                    .when(running, |row| row.child(self.server_account(server.id, cx))),
+            )
+            .when(running, |body| {
+                if let Some(code) = &server.device_code {
+                    body.child(
+                        h_flex()
+                            .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded(theme.radius)
+                            .bg(theme.primary.opacity(0.08))
+                            .child(div().flex_1().text_xs().child(t::hytale::server::device_prompt()))
+                            .child(div().font_semibold().child(SharedString::from(code.0.clone())))
+                            .child(
+                                Button::new("hytale-device-page")
+                                    .small()
+                                    .label(t::hytale::server::device_page())
+                                    // Never follow links embedded in server output or pass codes to a URL.
+                                    .on_click(|_, _, cx| cx.open_url("https://accounts.hytale.com/device")),
+                            ),
+                    )
+                } else {
+                    body.child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(t::hytale::server::sign_in_hint()),
-                    ),
-            )
+                    )
+                }
+            })
             .child(
                 v_flex()
                     .flex_1()

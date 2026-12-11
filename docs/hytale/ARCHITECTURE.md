@@ -25,3 +25,9 @@ Start with the dedicated server path. Extract a prepared server launch value wit
 | Runtime executable probing | Minecraft Mojang runtime resolution and Hytale Java 25 compatibility/source |
 
 Provision Hytale servers under a provider-owned root that old Pandora binaries do not scan. When both implementations share a renderer, make card metadata and actions typed values or adapters so the UI can render them without reading Minecraft fields on a Hytale entry. Expand `WorkspacePage::supported` and catalog compatibility only when a real capability or preview is exposed.
+
+## Server authentication boundary
+
+Each running Hytale process has a fresh `DeviceLogin`. A successful local write of the device login command opens a prompt window for up to 15 minutes. The server controls actual authorization and expiry. The output reader recognizes documented prompts and sends a transient code through the server summary, with masked debug formatting. Cancellation, logout, recognized completion, timeout or process exit removes it. A process restart cannot reuse the old prompt. The launcher never follows a server-provided URL.
+
+Known device prompts, token fields, bearer values and JWT patterns are filtered before Pandora's console, history and Copy Log. This is a format-based filter. It cannot guarantee coverage of arbitrary mod output or change the official server's own log files. Avoid exporting server folders wholesale. The server handles Memory and Encrypted storage itself. Check status in the console rather than inferring account state from process liveness.

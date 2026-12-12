@@ -4,8 +4,12 @@
 //! it knows; it fills in defaults for any it doesn't find, so a server that has never run has no
 //! file at all. Everything else in the file is kept exactly as it was: each top-level value is
 //! carried through as raw text, and only the keys being changed are written anew.
+//!
+//! The same file turns mods on and off: `Mods` maps each mod's `Group:Name` to its settings, and
+//! `DefaultModsEnabled` covers the mods it doesn't name. There's one file per server, so a switch
+//! applies to every world.
 
-use std::{io::ErrorKind, path::Path};
+use std::{collections::HashMap, io::ErrorKind, path::Path};
 
 use bridge::hytale::{HytaleConfigRevision, HytalePropertiesPatch, HytaleServerProperties, HytaleServerPropertiesFile};
 use indexmap::IndexMap;
@@ -24,6 +28,9 @@ const VERSION: &str = "Version";
 const SERVER_NAME: &str = "ServerName";
 const MOTD: &str = "MOTD";
 const MAX_PLAYERS: &str = "MaxPlayers";
+const MODS: &str = "Mods";
+const DEFAULT_MODS_ENABLED: &str = "DefaultModsEnabled";
+const ENABLED: &str = "Enabled";
 
 /// The server's own defaults, for keys its file leaves out.
 const DEFAULT_SERVER_NAME: &str = "Hytale Server";
@@ -31,6 +38,9 @@ const DEFAULT_MAX_PLAYERS: i32 = 100;
 
 /// The file's top level, in its own order, with every value as the text it was written as.
 type Document = IndexMap<String, Box<RawValue>>;
+
+/// `Mods`: each mod's settings, kept as written apart from the switch being changed.
+type ModSettings = IndexMap<String, IndexMap<String, Box<RawValue>>>;
 
 struct Config {
     /// `None` when there's no file yet.
@@ -166,12 +176,7 @@ pub fn save(
         });
     }
 
-    let mut document = config.document.unwrap_or_else(|| {
-        // The server fills in the rest when it starts
-        let mut document = Document::new();
-        document.insert(VERSION.into(), raw(&CONFIG_VERSION));
-        document
-    });
+    let mut document = config.document.unwrap_or_else(new_document);
     // Existing keys keep their place; new ones go at the end
     if let Some(name) = &patch.server_name {
         document.insert(SERVER_NAME.into(), raw(name));
@@ -183,17 +188,106 @@ pub fn save(
         document.insert(MAX_PLAYERS.into(), raw(&max_players));
     }
 
-    // Two-space indents and no newline at the end, as the server writes it
-    let contents = serde_json::to_vec_pretty(&document).map_err(|err| err.to_string())?;
-    crate::fs::write_safe(path, &contents).map_err(|err| format!("Unable to save {CONFIG_FILE}: {err}"))?;
+    let revision = write(path, &document)?;
     Ok(HytaleServerPropertiesFile {
         properties: properties(Some(&document))?,
-        revision: revision_of(&contents),
+        revision,
     })
+}
+
+/// A file with just the format version, for a server that hasn't written one yet. The server fills
+/// in the rest when it starts.
+fn new_document() -> Document {
+    let mut document = Document::new();
+    document.insert(VERSION.into(), raw(&CONFIG_VERSION));
+    document
+}
+
+fn write(path: &Path, document: &Document) -> Result<HytaleConfigRevision, String> {
+    // Two-space indents and no newline at the end, as the server writes it
+    let contents = serde_json::to_vec_pretty(document).map_err(|err| err.to_string())?;
+    crate::fs::write_safe(path, &contents).map_err(|err| format!("Unable to save {CONFIG_FILE}: {err}"))?;
+    Ok(revision_of(&contents))
 }
 
 fn raw(value: &(impl serde::Serialize + ?Sized)) -> Box<RawValue> {
     serde_json::value::to_raw_value(value).expect("strings and numbers always serialize")
+}
+
+/// `value` laid out as the server writes it one level in, under a top-level key.
+fn nested_raw(value: &impl serde::Serialize) -> Box<RawValue> {
+    // JSON text has no line breaks inside strings, so every one starts a line to indent
+    let text = serde_json::to_string_pretty(value)
+        .expect("maps of raw values always serialize")
+        .replace('\n', "\n  ");
+    RawValue::from_string(text).expect("serde_json writes valid JSON")
+}
+
+/// Which mods the server loads, as its `config.json` says.
+#[derive(Debug, Default)]
+pub struct ModSwitches {
+    /// Mods turned on or off by `Group:Name`.
+    named: HashMap<String, bool>,
+    /// `DefaultModsEnabled`, which a dedicated server takes as true when it's unset.
+    default_off: bool,
+}
+
+impl ModSwitches {
+    /// Whether the server loads the mod `id`. `disabled_by_default` is the mod's own manifest
+    /// asking to stay off until it's turned on.
+    pub fn enabled(&self, id: &str, disabled_by_default: bool) -> bool {
+        match self.named.get(id) {
+            Some(enabled) => *enabled,
+            None => !disabled_by_default && !self.default_off,
+        }
+    }
+}
+
+fn mod_settings(document: &Document) -> Result<ModSettings, String> {
+    let mods = field::<ModSettings>(document, MODS, "a list of mods")?.unwrap_or_default();
+    for settings in mods.values() {
+        // The server won't start with a switch it can't read
+        if let Some(raw) = settings.get(ENABLED) {
+            serde_json::from_str::<Option<bool>>(raw.get()).map_err(|_| {
+                format!("A mod's {ENABLED} in {CONFIG_FILE} should be true or false, so Pandora won't change it.")
+            })?;
+        }
+    }
+    Ok(mods)
+}
+
+/// The mod switches in the `config.json` at `path`.
+pub fn mod_switches(path: &Path) -> Result<ModSwitches, String> {
+    let Some(document) = load(path)?.document else {
+        return Ok(ModSwitches::default());
+    };
+    let named = mod_settings(&document)?
+        .into_iter()
+        .filter_map(|(id, settings)| {
+            let enabled = serde_json::from_str::<Option<bool>>(settings.get(ENABLED)?.get()).ok()??;
+            Some((id, enabled))
+        })
+        .collect();
+    let default_enabled = field::<bool>(&document, DEFAULT_MODS_ENABLED, "true or false")?;
+    Ok(ModSwitches {
+        named,
+        default_off: default_enabled == Some(false),
+    })
+}
+
+/// Turns the mod `id` on or off in the `config.json` at `path`, keeping the rest of the file and the
+/// mod's other settings as they are.
+///
+/// The caller makes sure the server isn't running, which would write over the file when it stops.
+pub fn set_mod_enabled(path: &Path, id: &str, enabled: bool) -> Result<(), String> {
+    let mut document = load(path)?.document.unwrap_or_else(new_document);
+    let mut mods = mod_settings(&document)?;
+    // Not changed, but a file the server can't start with is left for the user to fix
+    field::<bool>(&document, DEFAULT_MODS_ENABLED, "true or false")?;
+    mods.entry(id.to_owned()).or_default().insert(ENABLED.into(), raw(&enabled));
+    document.insert(MODS.into(), nested_raw(&mods));
+    write(path, &document)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -202,7 +296,7 @@ mod tests {
 
     use bridge::hytale::{HytaleConfigRevision, HytalePropertiesPatch};
 
-    use super::{CONFIG_FILE, patch_error, read, revision_of, save};
+    use super::{CONFIG_FILE, mod_switches, patch_error, read, revision_of, save, set_mod_enabled};
 
     /// What server 0.8.1 writes for a new server, cut down, plus a key it doesn't know.
     const SERVER_WRITTEN: &str = r#"{
@@ -376,5 +470,94 @@ mod tests {
         let before = read(&folder.config()).unwrap();
         assert!(save(&folder.config(), before.revision, &patch(None, None, Some(0))).is_err());
         assert_eq!(folder.contents(), SERVER_WRITTEN);
+    }
+
+    #[test]
+    fn mod_switches_follow_the_servers_rules() {
+        let folder = Folder::new("switches");
+        // No file: every mod is on unless its manifest says otherwise
+        let switches = mod_switches(&folder.config()).unwrap();
+        assert!(switches.enabled("Castle:Walls", false));
+        assert!(!switches.enabled("Castle:Walls", true));
+
+        folder.write(
+            r#"{
+  "Version": 4,
+  "Mods": {
+    "Castle:Walls": {
+      "Enabled": false
+    },
+    "Castle:Gate": {
+      "Enabled": true
+    },
+    "Castle:Moat": {
+      "RequiredVersion": "^1.0.0"
+    }
+  }
+}"#,
+        );
+        let switches = mod_switches(&folder.config()).unwrap();
+        assert!(!switches.enabled("Castle:Walls", false));
+        assert!(switches.enabled("Castle:Gate", true), "turned on despite its default");
+        assert!(switches.enabled("Castle:Moat", false), "settings without a switch");
+
+        folder.write(r#"{"Version": 4, "DefaultModsEnabled": false, "Mods": {"Castle:Gate": {"Enabled": true}}}"#);
+        let switches = mod_switches(&folder.config()).unwrap();
+        assert!(!switches.enabled("Castle:Walls", false));
+        assert!(switches.enabled("Castle:Gate", false));
+
+        for (contents, expected) in [
+            (r#"{"Version": 4, "Mods": []}"#, "Mods"),
+            (r#"{"Version": 4, "Mods": {"Castle:Gate": {"Enabled": "yes"}}}"#, "Enabled"),
+            (r#"{"Version": 4, "DefaultModsEnabled": 1}"#, "DefaultModsEnabled"),
+            (r#"{"Version": 3, "Plugins": {}}"#, "older format"),
+        ] {
+            folder.write(contents);
+            let err = mod_switches(&folder.config()).unwrap_err();
+            assert!(err.contains(expected), "{contents}: {err}");
+            assert!(set_mod_enabled(&folder.config(), "Castle:Gate", false).is_err());
+            assert_eq!(folder.contents(), contents);
+        }
+    }
+
+    #[test]
+    fn a_mod_switch_changes_only_that_mod() {
+        let folder = Folder::new("switch");
+        let written = SERVER_WRITTEN.replace(
+            r#""Modules": {},"#,
+            r#""Modules": {},
+  "Mods": {
+    "Castle:Moat": {
+      "Enabled": false,
+      "RequiredVersion": "^1.0.0"
+    }
+  },"#,
+        );
+        folder.write(&written);
+
+        set_mod_enabled(&folder.config(), "Castle:Moat", true).unwrap();
+        assert_eq!(folder.contents(), written.replace(r#""Enabled": false"#, r#""Enabled": true"#));
+
+        // A new entry goes at the end of the list, laid out as the server writes it
+        set_mod_enabled(&folder.config(), "Castle:Gate", false).unwrap();
+        let expected = written.replace(r#""Enabled": false"#, r#""Enabled": true"#).replace(
+            r#""RequiredVersion": "^1.0.0"
+    }"#,
+            r#""RequiredVersion": "^1.0.0"
+    },
+    "Castle:Gate": {
+      "Enabled": false
+    }"#,
+        );
+        assert_eq!(folder.contents(), expected);
+        assert!(!mod_switches(&folder.config()).unwrap().enabled("Castle:Gate", false));
+
+        // A server that never ran gets a small file, with the list last
+        let folder = Folder::new("switch-new");
+        set_mod_enabled(&folder.config(), "Castle:Gate", false).unwrap();
+        assert_eq!(
+            folder.contents(),
+            "{\n  \"Version\": 4,\n  \"Mods\": {\n    \"Castle:Gate\": {\n      \"Enabled\": false\n    }\n  }\n}"
+        );
     }
 }

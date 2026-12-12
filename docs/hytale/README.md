@@ -28,6 +28,10 @@ Stop the server and cancel any pending restart. Open the archive icon beside Sta
 
 Backups cover supported world data, top-level mod JARs and ZIPs, the server name, MOTD and player limit. They exclude login files, passwords, server binaries, mod settings, permissions and launcher preferences. Change the runtime separately if an older world requires it. **Deleting the server deletes its local backups.** Keep a separate copy of valuable saves outside the server folder.
 
+## Manage mods
+
+Select the puzzle icon on a server card. The list shows each plugin and asset pack in the server's `mods` folder with its version, authors and any problem the server will report. Problems include a missing dependency, a duplicate or a mod made for another server version. Stop the server to make changes. Use the switch to turn a mod on or off for every world on that server. Choose **Add mods** to copy `.jar` plugins or `.zip` asset packs in. Pandora checks them all first and adds none if one is unsuitable. Use the trash icon to delete a mod's file. Settings or data the mod saved stay in the folder. Asset packs stored as folders are left to you: use **Open mods folder**. Backups include mod files but not which ones are switched off.
+
 ## Restart on crash
 
 In **Hytale → Servers**, open the server’s gear button, turn on **Restart on crash** and save. The preference is off by default. It applies immediately, including to a running server.

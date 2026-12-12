@@ -6379,3 +6379,52 @@ en = "Enter a name for players to see."
 en = "Enter a whole number, 1 or more."
 [hytale.server.details_unavailable]
 en = "Unable to reach the server's config.json."
+
+[hytale.mods.title]
+en = "Mods"
+[hytale.mods.title_for]
+en = "Mods for ${name: &str}"
+[hytale.mods.desc]
+en = "Plugins (.jar) and asset packs (.zip or folders) in this server's mods folder. A mod turned on or off here is on or off in every world."
+[hytale.mods.checked_against]
+en = "Checked against server ${version: &str}."
+[hytale.mods.stop_to_change]
+en = "Stop the server to add, remove, or turn mods on and off."
+[hytale.mods.empty]
+en = "No mods yet. Add a .jar plugin or .zip asset pack to get started."
+[hytale.mods.loading]
+en = "Reading the mods folder…"
+[hytale.mods.unavailable]
+en = "Could not read this server's mods."
+[hytale.mods.add]
+en = "Add mods"
+[hytale.mods.add_prompt]
+en = "Add Hytale plugins and asset packs"
+[hytale.mods.open_folder]
+en = "Open mods folder"
+[hytale.mods.plugin]
+en = "Plugin"
+[hytale.mods.plugin_with_assets]
+en = "Plugin + assets"
+[hytale.mods.asset_pack]
+en = "Asset pack"
+[hytale.mods.by]
+en = "by ${authors: &str}"
+[hytale.mods.remove]
+en = "Remove"
+[hytale.mods.remove_confirm]
+en = "Delete ${file: &str}? Data the mod saved stays in the mods folder."
+[hytale.mods.remove_folder]
+en = "Open the mods folder to remove an asset pack folder"
+[hytale.mods.unreadable]
+en = "The server will skip this. ${reason: &str}."
+[hytale.mods.duplicate]
+en = "Another file has the same mod ID (${id: &str}). The server shuts down while both are on. Remove one."
+[hytale.mods.server_version]
+en = "Made for server ${wanted: &str}, not ${version: &str}. The server warns about it but still loads it."
+[hytale.mods.no_server_version]
+en = "Doesn't say which server version it supports. The server warns about it but still loads it."
+[hytale.mods.missing_dependency]
+en = "Needs ${id: &str}, which isn't installed or is turned off. The server will skip this."
+[hytale.mods.dependency_version]
+en = "Needs ${id: &str} ${wanted: &str}, but ${installed: &str} is installed. The server will skip this."

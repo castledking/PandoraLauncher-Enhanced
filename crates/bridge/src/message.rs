@@ -28,8 +28,8 @@ use crate::{
     account::Account,
     game_output::GameOutputLogLevel,
     hytale::{
-        HytaleConfigRevision, HytalePropertiesPatch, HytaleServerId, HytaleServerPropertiesFile, HytaleServerSettings,
-        HytaleServerSummary,
+        HytaleConfigRevision, HytaleModChange, HytaleModList, HytalePropertiesPatch, HytaleServerId,
+        HytaleServerPropertiesFile, HytaleServerSettings, HytaleServerSummary,
     },
     import::{ImportFromOtherLauncherJob, OtherLauncher},
     install::ContentInstall,
@@ -562,6 +562,17 @@ pub enum MessageToBackend {
         revision: HytaleConfigRevision,
         patch: HytalePropertiesPatch,
         channel: tokio::sync::oneshot::Sender<Result<HytaleServerPropertiesFile, Arc<str>>>,
+    },
+    /// Lists the plugins and asset packs in a Hytale server's `mods` folder, fresh from disk.
+    GetHytaleMods {
+        id: HytaleServerId,
+        channel: tokio::sync::oneshot::Sender<Result<HytaleModList, Arc<str>>>,
+    },
+    /// Changes a stopped Hytale server's mods. Answers with the list as it is afterwards.
+    ChangeHytaleMods {
+        id: HytaleServerId,
+        change: HytaleModChange,
+        channel: tokio::sync::oneshot::Sender<Result<HytaleModList, Arc<str>>>,
     },
     /// Removes a stopped server, with its saves and files.
     DeleteHytaleServer {

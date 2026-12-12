@@ -479,6 +479,18 @@ impl HytaleServersPage {
                 )
             })
             .child(
+                Button::new(("hytale-mods", id.0))
+                    .small()
+                    .ghost()
+                    .icon(PandoraIcon::Puzzle)
+                    .tooltip(t::hytale::mods::title())
+                    .disabled(!server.files_present)
+                    .on_click({
+                        let data = self.data.clone();
+                        move |_, window, cx| crate::pages::hytale_mods::open_mods_dialog(&data, id, window, cx)
+                    }),
+            )
+            .child(
                 Button::new(("hytale-settings", id.0))
                     .disabled(server.updating)
                     .small()

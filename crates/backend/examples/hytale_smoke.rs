@@ -1,6 +1,6 @@
 //! Drives the Hytale server flow end to end without the GUI or the real server: importing official
 //! server files, starting, the console, stopping (asked, then terminated), a crash, saving settings
-//! (renaming included), editing the server's own config.json and deleting.
+//! (renaming included), editing the server's own config.json, managing mods and deleting.
 //!
 //! cargo run -p backend --example hytale_smoke
 //!
@@ -17,8 +17,8 @@ use std::{
 
 use bridge::{
     hytale::{
-        HytaleConfigRevision, HytalePropertiesPatch, HytaleServerId, HytaleServerPropertiesFile, HytaleServerSettings,
-        HytaleServerSummary,
+        HytaleConfigRevision, HytaleModChange, HytaleModKind, HytaleModList, HytalePropertiesPatch, HytaleServerId,
+        HytaleServerPropertiesFile, HytaleServerSettings, HytaleServerSummary,
     },
     instance::InstanceStatus,
     message::{GameOutputMsg, MessageToBackend, MessageToFrontend},
@@ -475,6 +475,46 @@ fn main() {
     assert!(!config.exists());
     println!("  refused: {error}");
 
+    let get_mods = |id: HytaleServerId| -> Result<HytaleModList, Arc<str>> {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        backend_handle.send(MessageToBackend::GetHytaleMods { id, channel: send });
+        helper.block_on(recv).unwrap()
+    };
+    let change_mods = |id: HytaleServerId, change: HytaleModChange| -> Result<HytaleModList, Arc<str>> {
+        let (send, recv) = tokio::sync::oneshot::channel();
+        backend_handle.send(MessageToBackend::ChangeHytaleMods {
+            id,
+            change,
+            channel: send,
+        });
+        helper.block_on(recv).unwrap()
+    };
+    // An asset pack as a mod site would offer it
+    let banners = fixtures.join("Banners.zip");
+    {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&banners).unwrap());
+        writer.start_file("manifest.json", zip::write::SimpleFileOptions::default()).unwrap();
+        writer
+            .write_all(br#"{"Group": "Smoke", "Name": "Banners", "Version": "1.0.0", "ServerVersion": "*"}"#)
+            .unwrap();
+        writer.finish().unwrap();
+    }
+
+    step("mods: listed while it runs, but not changed");
+    let list = get_mods(id).unwrap();
+    assert!(list.mods.is_empty() && list.switches_error.is_none(), "{list:?}");
+    let error = change_mods(
+        id,
+        HytaleModChange::Add {
+            paths: Arc::from([banners.clone()]),
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("Stop the server"), "{error}");
+    assert!(!prepared.join(hytale::GAME_DIR).join(hytale::SERVER_DIR).join("mods").exists());
+    println!("  refused: {error}");
+
     step("stop it");
     backend_handle.send(MessageToBackend::StopHytaleServer { id });
     wait("stopped", Duration::from_secs(15), status_is("prepared", InstanceStatus::NotRunning));
@@ -834,11 +874,75 @@ fn main() {
     .unwrap();
     assert_eq!(std::fs::read_to_string(&config).unwrap(), rewritten.replace("40", "20"));
 
+    step("mods: added, turned off and removed once it's stopped, keeping the rest of config.json");
+    let list = change_mods(
+        id,
+        HytaleModChange::Add {
+            paths: Arc::from([banners.clone()]),
+        },
+    )
+    .unwrap();
+    assert_eq!(list.mods.len(), 1);
+    let pack = &list.mods[0];
+    assert_eq!(
+        (pack.id.as_deref(), pack.kind, pack.enabled),
+        (Some("Smoke:Banners"), HytaleModKind::AssetPack, true)
+    );
+    assert!(pack.problems.is_empty(), "{pack:?}");
+    let mods_dir = renamed.join(hytale::GAME_DIR).join(hytale::SERVER_DIR).join("mods");
+    assert!(mods_dir.join("Banners.zip").is_file());
+    let error = change_mods(
+        id,
+        HytaleModChange::Add {
+            paths: Arc::from([banners.clone()]),
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("already"), "{error}");
+    println!("  a second copy refused: {error}");
+
+    let list = change_mods(
+        id,
+        HytaleModChange::SetEnabled {
+            file_name: "Banners.zip".into(),
+            enabled: false,
+        },
+    )
+    .unwrap();
+    assert!(!list.mods[0].enabled);
+    let switched = rewritten.replace("40", "20").replace(
+        "\n  }\n}",
+        "\n  },\n  \"Mods\": {\n    \"Smoke:Banners\": {\n      \"Enabled\": false\n    }\n  }\n}",
+    );
+    assert_eq!(std::fs::read_to_string(&config).unwrap(), switched);
+    assert!(!server("Renamed").unwrap().updating, "the server is unlocked afterwards");
+
+    let list = change_mods(
+        id,
+        HytaleModChange::Remove {
+            file_name: "Banners.zip".into(),
+        },
+    )
+    .unwrap();
+    assert!(list.mods.is_empty());
+    assert!(!mods_dir.join("Banners.zip").exists() && banners.exists());
+    let error = change_mods(
+        id,
+        HytaleModChange::Remove {
+            file_name: "../config.json".into(),
+        },
+    )
+    .unwrap_err();
+    assert!(config.exists(), "{error}");
+    println!("  outside the mods folder refused: {error}");
+
     step("properties: a file the server can't read either is refused");
     std::fs::write(&config, "{\"Version\": 4, \"ServerName\": ").unwrap();
     let error = get_properties(id).unwrap_err();
     assert!(error.contains("can't be read"), "{error}");
     println!("  refused: {error}");
+    let switches_error = get_mods(id).unwrap().switches_error.unwrap();
+    assert!(switches_error.contains("can't be read"), "{switches_error}");
 
     step("none of it reached the Minecraft side");
     assert!(seen.lock().unwrap().minecraft_instances.is_empty());

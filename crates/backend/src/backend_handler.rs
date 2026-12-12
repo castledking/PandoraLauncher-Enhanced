@@ -1856,6 +1856,14 @@ impl BackendState {
             } => {
                 _ = channel.send(self.save_hytale_server_properties(id, revision, &patch));
             },
+            MessageToBackend::GetHytaleMods { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || _ = channel.send(this.get_hytale_mods(id)));
+            },
+            MessageToBackend::ChangeHytaleMods { id, change, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || _ = channel.send(this.change_hytale_mods(id, change)));
+            },
             MessageToBackend::DeleteHytaleServer { id } => {
                 self.delete_hytale_server(id);
             },

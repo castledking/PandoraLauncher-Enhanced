@@ -2,7 +2,11 @@
 //! apart from Minecraft instances, so nothing that handles an [`crate::instance::InstanceID`]
 //! ever reaches one.
 
-use std::{net::IpAddr, path::Path, sync::Arc};
+use std::{
+    net::IpAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use schema::{
     hytale::HytaleServerConfiguration,
@@ -115,6 +119,85 @@ impl HytalePropertiesPatch {
     pub fn is_empty(&self) -> bool {
         self.server_name.is_none() && self.motd.is_none() && self.max_players.is_none()
     }
+}
+
+/// What a package in a server's `mods` folder adds to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HytaleModKind {
+    /// Server code, from a `.jar`.
+    Plugin,
+    /// Server code that brings its own assets too.
+    PluginWithAssets,
+    /// Assets only, from a `.zip` or a folder.
+    AssetPack,
+}
+
+/// Something the server will complain about when it starts, found the way it checks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HytaleModProblem {
+    /// Its `manifest.json` is missing or can't be read, so the server skips it.
+    Unreadable(Arc<str>),
+    /// Another package has the same ID. The server won't start with both.
+    Duplicate,
+    /// Made for other server versions. The server warns about it but loads it.
+    ServerVersion { wanted: Arc<str> },
+    /// Doesn't say which server version it's for. The server warns about it but loads it.
+    NoServerVersion,
+    /// Needs a mod that isn't installed or is turned off. The server skips it.
+    MissingDependency { id: Arc<str> },
+    /// Needs another version of a mod that's installed. The server skips it.
+    DependencyVersion {
+        id: Arc<str>,
+        wanted: Arc<str>,
+        installed: Arc<str>,
+    },
+}
+
+/// A plugin or asset pack in a server's `mods` folder, as its `manifest.json` describes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HytaleMod {
+    /// Its name in the `mods` folder, which is how the frontend refers to it.
+    pub file_name: Arc<str>,
+    /// An unpacked asset pack, which Pandora leaves to the user to remove.
+    pub folder: bool,
+    pub kind: HytaleModKind,
+    /// `Group:Name`, which the server turns mods on and off by. `None` when the manifest can't be
+    /// read.
+    pub id: Option<Arc<str>>,
+    /// The manifest's name, or the file name when it has none.
+    pub name: Arc<str>,
+    pub version: Option<Arc<str>>,
+    pub description: Option<Arc<str>>,
+    pub authors: Arc<[Arc<str>]>,
+    /// Whether the server loads it, from its `config.json` and the mod's own default.
+    pub enabled: bool,
+    pub problems: Arc<[HytaleModProblem]>,
+}
+
+/// The plugins and asset packs a server has.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HytaleModList {
+    pub mods: Arc<[HytaleMod]>,
+    /// The version mods are checked against, from the server's own files.
+    pub server_version: Option<Arc<str>>,
+    /// Why mods can't be turned on or off right now, when they can't.
+    pub switches_error: Option<Arc<str>>,
+}
+
+/// A change to a stopped server's mods. Mods are named by their file in the `mods` folder.
+#[derive(Debug, Clone)]
+pub enum HytaleModChange {
+    /// Turns a mod on or off in the server's `config.json`, for every world.
+    SetEnabled {
+        file_name: Arc<str>,
+        enabled: bool,
+    },
+    /// Copies `.jar` and `.zip` packages into the `mods` folder, all of them or none.
+    Add {
+        paths: Arc<[PathBuf]>,
+    },
+    /// Deletes a `.jar` or `.zip` package. Its data folder stays.
+    Remove { file_name: Arc<str> },
 }
 
 /// Identifies a Hytale server for as long as the launcher runs. Not saved anywhere.

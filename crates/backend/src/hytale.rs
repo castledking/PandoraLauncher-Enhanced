@@ -10,6 +10,7 @@ mod auth;
 mod backup;
 mod downloader;
 mod java;
+mod mods;
 mod package;
 mod properties;
 mod recovery;

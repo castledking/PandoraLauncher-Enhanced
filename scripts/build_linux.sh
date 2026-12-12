@@ -28,17 +28,19 @@ if [ ! -f "$packager_cache/AppRun-x86_64" ]; then
 fi
 chmod 755 "$packager_cache/AppRun-x86_64"
 
+# The Debian package keeps its original name so installing a new .deb upgrades the old one
 env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY cargo packager --config '{'\
 '  "name": "pandora-launcher",'\
 '  "outDir": "./dist",'\
 '  "formats": ["deb", "appimage"],'\
-'  "productName": "Pandora Launcher",'\
+'  "productName": "Pandora Enhanced",'\
 '  "version": "'"$version"'",'\
 '  "identifier": "com.moulberry.pandoralauncher",'\
 '  "resources": [],'\
 '  "authors": ["Moulberry"],'\
 '  "binaries": [{ "path": "PandoraLauncher-Linux-x86_64", "main": true }],'\
-'  "icons": ["package/windows_icons/icon_16x16.png", "package/windows_icons/icon_32x32.png", "package/windows_icons/icon_48x48.png", "package/windows_icons/icon_256x256.png"]'\
+'  "icons": ["package/linux_icons/icon_16x16.png", "package/linux_icons/icon_32x32.png", "package/linux_icons/icon_48x48.png", "package/linux_icons/icon_128x128.png"],'\
+'  "deb": { "packageName": "pandora-launcher" }'\
 '}'
 
 mv -f dist/PandoraLauncher-Linux-x86_64 dist/PandoraLauncher-Linux-x86_64-Portable

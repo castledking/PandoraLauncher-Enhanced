@@ -153,6 +153,8 @@ impl Default for GameNavigation {
 #[serde(default)]
 pub struct WorkspaceNavigation {
     last_game: GameId,
+    /// The game Quickplay was last showing. Quickplay has one sidebar button for every game.
+    quickplay_game: GameId,
     minecraft: GameNavigation,
     hytale: GameNavigation,
     pub show_hytale: bool,
@@ -162,10 +164,8 @@ impl Default for WorkspaceNavigation {
     fn default() -> Self {
         Self {
             last_game: GameId::Minecraft,
-            minecraft: GameNavigation {
-                page: WorkspacePage::Quickplay,
-                ..Default::default()
-            },
+            quickplay_game: GameId::Minecraft,
+            minecraft: GameNavigation::default(),
             hytale: GameNavigation {
                 expanded: false,
                 discover_provider: DiscoverProvider::CurseForge,
@@ -190,7 +190,7 @@ impl WorkspaceNavigation {
         WorkspacePage::ALL.into_iter().filter(move |page| {
             visible
                 && page.supported(game)
-                && (*page != WorkspacePage::Quickplay || game != GameId::Minecraft || show_quickplay)
+                && (*page != WorkspacePage::Quickplay || show_quickplay)
                 && (*page != WorkspacePage::Skins || show_skins)
         })
     }
@@ -249,9 +249,11 @@ impl WorkspaceNavigation {
             return PageType::Instances;
         }
         let supports = |page| self.pages(game, show_quickplay, show_skins).any(|p| p == page);
+        // Quickplay has its own sidebar button, so a game's own button goes to its other pages.
+        // Older versions saved Quickplay as the page to go back to.
         let page = page
             .filter(|&page| supports(page))
-            .or_else(|| Some(self.game(game).page).filter(|&page| supports(page)))
+            .or_else(|| Some(self.game(game).page).filter(|&page| page != WorkspacePage::Quickplay && supports(page)))
             .unwrap_or_default();
         match (game, page) {
             (GameId::Hytale, page) => PageType::Hytale { page },
@@ -263,6 +265,16 @@ impl WorkspaceNavigation {
         }
     }
 
+    /// Where the sidebar's Quickplay button goes: Quickplay for the game it last showed.
+    pub fn quickplay_target(&self, show_skins: bool) -> PageType {
+        let game = if self.visible(self.quickplay_game) {
+            self.quickplay_game
+        } else {
+            GameId::Minecraft
+        };
+        self.target(game, Some(WorkspacePage::Quickplay), true, show_skins)
+    }
+
     pub fn record_route(&mut self, route: &PageType) {
         let Some((game, page)) = route.workspace() else {
             return;
@@ -271,7 +283,11 @@ impl WorkspaceNavigation {
             return;
         }
         self.last_game = game;
-        self.game_mut(game).page = page;
+        if page == WorkspacePage::Quickplay {
+            self.quickplay_game = game;
+        } else {
+            self.game_mut(game).page = page;
+        }
         match route {
             PageType::Modrinth { installing_for: None } => self.set_provider(game, DiscoverProvider::Modrinth),
             PageType::Curseforge { installing_for: None } => self.set_provider(game, DiscoverProvider::CurseForge),
@@ -384,6 +400,43 @@ mod tests {
             }),
             GameId::Minecraft
         );
+    }
+
+    #[test]
+    fn quickplay_is_one_page_for_every_game() {
+        let mut nav = WorkspaceNavigation::default();
+        assert_eq!(nav.quickplay_target(true), PageType::Quickplay);
+        nav.record_route(&PageType::Servers);
+        nav.record_route(&PageType::Hytale {
+            page: WorkspacePage::Quickplay,
+        });
+        let hytale_quickplay = PageType::Hytale {
+            page: WorkspacePage::Quickplay,
+        };
+        assert_eq!(nav.quickplay_target(true), hytale_quickplay);
+        assert_eq!(nav.active_game(&hytale_quickplay), GameId::Hytale);
+        // A game's own button doesn't go back to Quickplay
+        assert_eq!(nav.target(GameId::Minecraft, None, true, true), PageType::Servers);
+        assert_eq!(
+            nav.target(GameId::Hytale, None, true, true),
+            PageType::Hytale {
+                page: WorkspacePage::Instances
+            }
+        );
+        // Turning the Quickplay page off turns it off for every game
+        assert!(!nav.pages(GameId::Hytale, false, true).any(|page| page == WorkspacePage::Quickplay));
+        nav.show_hytale = false;
+        assert_eq!(nav.quickplay_target(true), PageType::Quickplay);
+    }
+
+    #[test]
+    fn quickplay_saved_by_older_versions_isnt_a_games_own_page() {
+        let config: InterfaceConfig = serde_json::from_str(
+            r#"{"preferred_add_content_source":"modrinth","workspace":{"minecraft":{"page":"quickplay"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.workspace.target(GameId::Minecraft, None, true, true), PageType::Instances);
+        assert_eq!(config.workspace.quickplay_target(true), PageType::Quickplay);
     }
 
     #[test]

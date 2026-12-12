@@ -46,6 +46,7 @@ use crate::{
 };
 
 mod sidebar;
+pub(crate) use sidebar::game_icon_at;
 
 pub struct LauncherUI {
     data: DataEntities,
@@ -453,7 +454,9 @@ impl LauncherUI {
         cx: &mut Context<Self>,
     ) -> Result<LauncherPage, PageType> {
         match page {
-            PageType::Quickplay => Ok(LauncherPage::Quickplay(cx.new(|cx| QuickplayPage::new(data, window, cx)))),
+            PageType::Quickplay => Ok(LauncherPage::Quickplay(
+                cx.new(|cx| QuickplayPage::new(GameId::Minecraft, data, window, cx)),
+            )),
             PageType::Instances => Ok(LauncherPage::Instances(cx.new(|cx| InstancesPage::new(data, window, cx)))),
             PageType::Skins => Ok(LauncherPage::Skins(cx.new(|cx| SkinsPage::new(data, window, cx)))),
             PageType::Modrinth { installing_for } => {
@@ -545,6 +548,9 @@ impl LauncherUI {
             } => Ok(LauncherPage::HytaleServers(
                 cx.new(|cx| crate::pages::hytale_servers_page::HytaleServersPage::new(data, window, cx)),
             )),
+            PageType::Hytale {
+                page: WorkspacePage::Quickplay,
+            } => Ok(LauncherPage::Quickplay(cx.new(|cx| QuickplayPage::new(GameId::Hytale, data, window, cx)))),
             PageType::Hytale { page } => Ok(LauncherPage::Hytale(page)),
             PageType::HytaleServerPage { ref name } => {
                 let servers = data.hytale_servers.read(cx);
@@ -621,6 +627,17 @@ impl LauncherUI {
 
         if let Some(previous_page) = self.previous_pages.remove(&page) {
             self.page = previous_page;
+            self.previous_pages.retain(|k, _| page_path.contains(k));
+            cx.notify();
+            return;
+        }
+
+        // Quickplay is one page for every game: switching game keeps it, and its background and
+        // skin carry on moving rather than starting over
+        if let Some(game) = quickplay_game(&page)
+            && let LauncherPage::Quickplay(quickplay) = &self.page
+        {
+            quickplay.update(cx, |quickplay, cx| quickplay.set_game(game, cx));
             self.previous_pages.retain(|k, _| page_path.contains(k));
             cx.notify();
             return;
@@ -945,6 +962,11 @@ impl Render for LauncherUI {
 fn workspace_route(route: &PageType, config: &InterfaceConfig) -> PageType {
     match route {
         PageType::Quickplay if !config.show_quickplay_page => PageType::Instances,
+        PageType::Hytale {
+            page: WorkspacePage::Quickplay,
+        } if config.workspace.show_hytale && !config.show_quickplay_page => PageType::Hytale {
+            page: WorkspacePage::Instances,
+        },
         PageType::Hytale { page } if !config.workspace.show_hytale => {
             config
                 .workspace
@@ -965,22 +987,35 @@ fn workspace_route(route: &PageType, config: &InterfaceConfig) -> PageType {
     }
 }
 
+/// The game a Quickplay route shows, if `route` is one.
+fn quickplay_game(route: &PageType) -> Option<GameId> {
+    match route {
+        PageType::Quickplay => Some(GameId::Minecraft),
+        PageType::Hytale {
+            page: WorkspacePage::Quickplay,
+        } => Some(GameId::Hytale),
+        _ => None,
+    }
+}
+
 fn hytale_preview(page: WorkspacePage, cx: &App) -> impl IntoElement {
     let message = match page {
-        WorkspacePage::Quickplay => t::workspace::hytale_quickplay(),
         WorkspacePage::Servers => t::workspace::hytale_servers(),
         WorkspacePage::Discover => t::workspace::hytale_discover(),
         _ => t::workspace::hytale_instances(),
     };
-    v_flex().w_full().p_6().gap_3().items_start()
-        .child(h_flex().gap_2().child(sidebar::game_icon(GameId::Hytale)).child(
-            div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t::workspace::hytale_preview())
-        ))
+    v_flex()
+        .w_full()
+        .p_6()
+        .gap_3()
+        .items_start()
+        .child(
+            h_flex()
+                .gap_2()
+                .child(sidebar::game_icon(GameId::Hytale))
+                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t::workspace::hytale_preview())),
+        )
         .child(div().text_color(cx.theme().muted_foreground).child(message))
-        .when(page == WorkspacePage::Quickplay, |this| this.child(
-            Button::new("get-hytale-launcher").outline().label(t::workspace::hytale_official_website())
-                .on_click(|_, _, cx| cx.open_url("https://support.hytale.com/hc/en-us/articles/45305997507739-How-to-Download-and-Play-Hytale"))
-        ))
 }
 
 fn discover_selector(route: &PageType, cx: &App) -> Option<AnyElement> {

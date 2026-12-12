@@ -6,7 +6,10 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{ActiveTheme as _, Colorize, Icon, StyledExt, h_flex, switch::Switch, tooltip::Tooltip, v_flex};
-use schema::minecraft_profile::{SkinState, SkinVariant};
+use schema::{
+    game::GameId,
+    minecraft_profile::{SkinState, SkinVariant},
+};
 use uuid::Uuid;
 
 use crate::{
@@ -19,9 +22,10 @@ use crate::{
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     pages::{page::Page, skins_page::DEFAULT_SKIN},
-    root,
+    png_render_cache, root,
     skin_renderer::IdlePose,
     ui::PageType,
+    workspace::WorkspacePage,
 };
 
 /// The skin's resting angles. Dragging turns it, but only around its vertical axis.
@@ -34,9 +38,16 @@ const STILL_BACKGROUND_TIME: f64 = 12.0;
 /// How long to wait on an account's skin and cape before standing the default skin in for it.
 const SKIN_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// The home screen: the player's skin standing over the launcher's background, with the most
-/// recently played instance one click away.
+/// Where the official launcher comes from, for when it can't be opened directly.
+const HYTALE_DOWNLOAD_HELP: &str =
+    "https://support.hytale.com/hc/en-us/articles/45305997507739-How-to-Download-and-Play-Hytale";
+/// The official launcher's Flathub app.
+const HYTALE_FLATPAK: &str = "com.hypixel.HytaleLauncher";
+
+/// The home screen: the player's skin standing over the launcher's background, with the game
+/// one click away. One page for every game, switched between below the launch button.
 pub struct QuickplayPage {
+    game: GameId,
     data: DataEntities,
     model: Entity<PlayerModelState>,
     /// Which account the shown skin belongs to; `None` before the first render has looked.
@@ -57,7 +68,7 @@ pub struct QuickplayPage {
 }
 
 impl QuickplayPage {
-    pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(game: GameId, data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let model = PlayerModelState::new(cx, DEFAULT_SKIN.clone(), SkinVariant::Classic);
         model.update(cx, |model, _| {
             model.yaw = DEFAULT_YAW;
@@ -70,6 +81,7 @@ impl QuickplayPage {
         let _activation_subscription = cx.observe_window_activation(window, |_, _, cx| cx.notify());
 
         Self {
+            game,
             data: data.clone(),
             model,
             skin_account: None,
@@ -82,6 +94,14 @@ impl QuickplayPage {
             ticker: FrameTicker::default(),
             last_drag_x: None,
             _activation_subscription,
+        }
+    }
+
+    /// Shows another game, keeping the background and the Minecraft skin as they are.
+    pub fn set_game(&mut self, game: GameId, cx: &mut Context<Self>) {
+        if self.game != game {
+            self.game = game;
+            cx.notify();
         }
     }
 
@@ -209,6 +229,95 @@ impl QuickplayPage {
     fn latest_instance(&self, cx: &App) -> Option<InstanceEntry> {
         let entries = self.data.instances.read(cx).entries.values().map(|entry| entry.read(cx));
         latest_of(entries.filter(|entry| entry.is_regular_instance())).cloned()
+    }
+
+    /// The official launcher's play button. Hytale's sign-in and client stay with the official
+    /// launcher, so this opens it.
+    fn render_hytale_button(&self, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let tint = theme.blue;
+        let background = tint.mix_oklab(theme.background, 0.4).opacity(0.92);
+        let hover = tint.mix_oklab(theme.background, 0.55).opacity(0.95);
+        let border = tint.opacity(0.8);
+
+        let play = v_flex()
+            .id("quickplay-hytale")
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_0p5()
+            .hover(move |style| style.bg(hover))
+            .cursor_pointer()
+            .child(div().text_2xl().font_bold().child(t::quickplay::launch().to_uppercase()))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(gpui::white().opacity(0.75))
+                    .child(t::quickplay::official_launcher()),
+            )
+            .on_click(|_, _, cx| open_hytale_launcher(cx));
+
+        h_flex()
+            .w(px(400.0))
+            .h(px(78.0))
+            .overflow_hidden()
+            .rounded(theme.radius_lg)
+            .border_2()
+            .border_color(border)
+            .bg(background)
+            .text_color(gpui::white())
+            .shadow_lg()
+            .child(play)
+            .into_any_element()
+    }
+
+    /// Which game the page shows, under the launch button. Only there when Hytale is turned on.
+    fn render_game_switcher(&self, cx: &App) -> Option<AnyElement> {
+        let config = InterfaceConfig::get(cx);
+        let navigation = &config.workspace;
+        let games = navigation.games().collect::<Vec<_>>();
+        if games.len() < 2 {
+            return None;
+        }
+        let show_skins = !config.hide_skins;
+        let radius = cx.theme().radius_lg;
+        let options = games.into_iter().map(|game| {
+            let selected = game == self.game;
+            let target = navigation.target(game, Some(WorkspacePage::Quickplay), true, show_skins);
+            h_flex()
+                .id(game.name())
+                .gap_2()
+                .px_4()
+                .py_1p5()
+                .rounded(radius)
+                .text_sm()
+                .when_else(
+                    selected,
+                    |this| this.bg(gpui::white().opacity(0.18)).text_color(gpui::white()),
+                    |this| {
+                        this.text_color(gpui::white().opacity(0.7))
+                            .cursor_pointer()
+                            .hover(|style| style.bg(gpui::white().opacity(0.08)).text_color(gpui::white()))
+                    },
+                )
+                .child(crate::ui::game_icon_at(game, px(18.0)))
+                .child(game.name())
+                .when(!selected, |this| {
+                    this.on_click(move |_, window, cx| root::switch_page(target.clone(), &[], window, cx))
+                })
+        });
+        Some(
+            h_flex()
+                .id("quickplay-games")
+                .gap_1()
+                .p_1()
+                .rounded(radius)
+                .bg(gpui::black().opacity(0.35))
+                .border_1()
+                .border_color(gpui::white().opacity(0.12))
+                .children(options)
+                .into_any_element(),
+        )
     }
 
     fn render_launch_button(&self, instance: Option<InstanceEntry>, cx: &App) -> AnyElement {
@@ -382,7 +491,7 @@ impl Render for QuickplayPage {
         let model_height = (window.viewport_size().height.as_f32() * 0.58).clamp(240.0, 640.0);
         // Where the feet end up, given the model is lowered to make room for the nameplate
         let launch_overlap = model_height * 0.04 + 105.0;
-        let model = v_flex()
+        let minecraft_model = v_flex()
             .id("quickplay-skin")
             .h(px(model_height))
             .items_center()
@@ -407,8 +516,26 @@ impl Render for QuickplayPage {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|page, _: &MouseUpEvent, _, _| page.last_drag_x = None))
             .on_drop(cx.listener(|page, _: &SkinDrag, _, _| page.last_drag_x = None));
 
-        let instance = self.latest_instance(cx);
-        let launch_button = self.render_launch_button(instance, cx);
+        // Hytale's own player model is still to come, so its emblem stands in for now
+        let (model, launch_button, launch_overlap) = match self.game {
+            GameId::Hytale => (
+                v_flex()
+                    .h(px(model_height))
+                    .items_center()
+                    .justify_center()
+                    .child(png_render_cache::embedded_image("images/hytale-icon.png").size(px(model_height * 0.42)))
+                    .into_any_element(),
+                self.render_hytale_button(cx),
+                // The button stays where Minecraft's is, so switching game doesn't move it
+                launch_overlap,
+            ),
+            _ => (
+                minecraft_model.into_any_element(),
+                self.render_launch_button(self.latest_instance(cx), cx),
+                launch_overlap,
+            ),
+        };
+        let game_switcher = self.render_game_switcher(cx);
 
         let skin_toggle = h_flex()
             .absolute()
@@ -443,10 +570,53 @@ impl Render for QuickplayPage {
                     .justify_center()
                     .child(model)
                     // The button stands in front of the skin's legs, leaving the feet showing
-                    .child(div().mt(px(-launch_overlap)).child(launch_button)),
+                    .child(div().mt(px(-launch_overlap)).child(launch_button))
+                    .when_some(game_switcher, |this, switcher| this.child(div().mt_4().child(switcher))),
             )
             .child(skin_toggle)
     }
+}
+
+/// Opens the official Hytale launcher where Pandora knows how: the Flathub app, from outside a
+/// sandbox. Anywhere else, the official page on getting it.
+fn open_hytale_launcher(cx: &mut App) {
+    if let Some(mut command) = hytale_launcher_command() {
+        match command.spawn() {
+            Ok(mut child) => {
+                // Reaped once it exits, so it doesn't linger as a zombie
+                std::thread::spawn(move || _ = child.wait());
+                return;
+            },
+            Err(error) => log::warn!("Couldn't open the official Hytale launcher: {error}"),
+        }
+    }
+    cx.open_url(HYTALE_DOWNLOAD_HELP);
+}
+
+fn hytale_launcher_command() -> Option<std::process::Command> {
+    // Inside Pandora's own Flatpak there's no way out to the host's flatpak
+    if !cfg!(target_os = "linux") || bridge::launcher::flatpak_id().is_some() {
+        return None;
+    }
+    // User installs go under $XDG_DATA_HOME, system ones under /var/lib
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| std::path::PathBuf::from(home).join(".local/share")));
+    let installs = [
+        data_home.map(|data| data.join("flatpak/app").join(HYTALE_FLATPAK)),
+        Some(std::path::Path::new("/var/lib/flatpak/app").join(HYTALE_FLATPAK)),
+    ];
+    if !installs.into_iter().flatten().any(|path| path.is_dir()) {
+        return None;
+    }
+    let mut command = std::process::Command::new("flatpak");
+    command
+        .args(["run", HYTALE_FLATPAK])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    Some(command)
 }
 
 /// The most recently played of `entries`, which come most recently launched or added first.

@@ -1823,6 +1823,8 @@ en = "No instances yet"
 en = "All instances"
 [quickplay.skin_animation]
 en = "Skin Animation"
+[quickplay.official_launcher]
+en = "Official Hytale launcher"
 
 [instance.title]
 en = "Instances"

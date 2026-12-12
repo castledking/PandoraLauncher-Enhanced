@@ -1,6 +1,6 @@
 # Minecraft and Hytale in PandoraLauncher-Enhanced
 
-Phase 1 introduces game-aware navigation and a Hytale preview. Minecraft remains the initial workspace for existing configurations. The preview includes Quickplay, Instances, Servers and Discover, an official launcher help link, and a separate account entry point. Local Hytale dedicated servers support import, launch settings, live commands, sign-in controls, stop and restart.
+Phase 1 introduces game-aware navigation and a Hytale preview. Minecraft remains the initial workspace for existing configurations. The preview includes Quickplay, Instances, Servers and Discover, and a separate account entry point. Quickplay is one page for both games: pick Minecraft or Hytale under the launch button. Hytale's launch button opens the official launcher (the Flathub app on Linux), or its download help where Pandora can't open it. Local Hytale dedicated servers support import, launch settings, live commands, sign-in controls, stop and restart.
 
 ## Try a local server
 

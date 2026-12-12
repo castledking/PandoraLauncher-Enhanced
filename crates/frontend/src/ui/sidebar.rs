@@ -12,15 +12,18 @@ use schema::game::GameId;
 
 use super::{LauncherUI, PageType};
 use crate::{
-    component::menu::MenuGroupItem, icon::PandoraIcon, interface_config::InterfaceConfig, png_render_cache,
-    workspace::SidebarLayout,
+    component::menu::MenuGroupItem,
+    icon::PandoraIcon,
+    interface_config::InterfaceConfig,
+    png_render_cache,
+    workspace::{SidebarLayout, WorkspacePage},
 };
 
 pub(super) fn game_icon(game: GameId) -> AnyElement {
     game_icon_at(game, px(20.0))
 }
 
-fn game_icon_at(game: GameId, size: Pixels) -> AnyElement {
+pub(crate) fn game_icon_at(game: GameId, size: Pixels) -> AnyElement {
     match game {
         GameId::Minecraft => png_render_cache::embedded_image("images/grass-block-icon.png")
             .size(size)
@@ -73,10 +76,29 @@ impl LauncherUI {
             .gap_3()
             .when(!expanded, |this| this.items_center());
 
+        // One Quickplay for every game, above them; it switches between them itself
+        let on_quickplay = route.workspace().is_some_and(|(_, page)| page == WorkspacePage::Quickplay);
+        let quickplay = show_quickplay.then(|| {
+            let target = navigation.quickplay_target(show_skins);
+            let click = cx.listener(move |this, _, window, cx| this.switch_page(target.clone(), &[], window, cx));
+            let title = WorkspacePage::Quickplay.title();
+            let icon = WorkspacePage::Quickplay.icon();
+            if expanded {
+                div()
+                    .w_full()
+                    .child(MenuGroupItem::new(title).icon(icon).active(on_quickplay).on_click(click))
+                    .into_any_element()
+            } else {
+                icon_item(title, Icon::new(icon).size_5(), on_quickplay, cx)
+                    .on_click(click)
+                    .into_any_element()
+            }
+        });
+
         let games = navigation
             .games()
             .map(|game| {
-                let active = game == active_game;
+                let active = game == active_game && !on_quickplay;
                 let open = navigation.expanded(game);
                 let target = navigation.target(game, None, show_quickplay, show_skins);
                 let activate = cx.listener(move |this, _, window, cx| {
@@ -122,6 +144,7 @@ impl LauncherUI {
                 let links = (expanded && open).then(|| {
                     navigation
                         .pages(game, show_quickplay, show_skins)
+                        .filter(|&page| page != WorkspacePage::Quickplay)
                         .map(|page| {
                             let target = navigation.target(game, Some(page), show_quickplay, show_skins);
                             let selected = route.workspace() == Some((game, page));
@@ -258,6 +281,7 @@ impl LauncherUI {
         };
 
         sidebar
+            .children(quickplay)
             .children(games)
             .child(
                 v_flex()

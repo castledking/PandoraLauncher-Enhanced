@@ -135,6 +135,8 @@ pub struct InterfaceConfig {
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub servers_view_mode: ViewMode,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub hytale_servers_view_mode: ViewMode,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_group_order: Vec<Arc<str>>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_groups_closed: FxHashSet<SharedString>,
@@ -607,6 +609,7 @@ impl Default for InterfaceConfig {
             show_snapshots_in_create_instance: Default::default(),
             instances_view_mode: Default::default(),
             servers_view_mode: Default::default(),
+            hytale_servers_view_mode: Default::default(),
             instance_group_order: Vec::new(),
             instance_groups_closed: Default::default(),
             server_group_order: Vec::new(),

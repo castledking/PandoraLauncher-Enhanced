@@ -6264,17 +6264,15 @@ en = "Unable to add the Hytale server"
 [hytale.server.start_error]
 en = "Unable to start the Hytale server"
 [hytale.server.empty_title]
-en = "No Hytale servers yet"
+en = "Host your own Hytale server"
 [hytale.server.empty_desc]
-en = "Add a Hytale server to host it on this computer. Players connect over UDP port 5520 by default."
+en = "Run a dedicated Hytale server for you and your friends from the official server files, managed right here."
 [hytale.server.imported_from]
 en = "From ${path: &str}"
 [hytale.server.official_files]
 en = "Official server files"
 [hytale.server.files_missing]
 en = "The server files are missing"
-[hytale.server.console]
-en = "Console"
 [hytale.server.console_offline]
 en = "Start the server to see its console. The last session stays here after it stops."
 [hytale.server.sign_in_hint]
@@ -6311,10 +6309,6 @@ en = "Send"
 en = "Delete ${name: &str}?"
 [hytale.server.delete_desc]
 en = "This removes the server, its local backups, worlds and settings from this computer. It can't be undone."
-[hytale.server.settings]
-en = "Server settings"
-[hytale.server.settings_title]
-en = "${name: &str} settings"
 [hytale.server.settings_running]
 en = "Restart on crash takes effect when saved. Other changes apply on the next start."
 [hytale.server.auto_restart_desc]
@@ -6379,11 +6373,37 @@ en = "Enter a name for players to see."
 en = "Enter a whole number, 1 or more."
 [hytale.server.details_unavailable]
 en = "Unable to reach the server's config.json."
+[hytale.server.version]
+en = "Hytale ${version: &str}"
+[hytale.server.listens_on]
+en = "UDP ${address: &str}"
+[hytale.server.listens_on_port]
+en = "UDP port ${port: &str}"
+[hytale.server.address_column]
+en = "Address"
+[hytale.server.backups_short]
+en = "Backups"
+[hytale.server.stop_first]
+en = "Stop the server first"
+[hytale.server.settings_saved]
+en = "Saved. Changes apply on the next start."
+[hytale.server.feature_console]
+en = "Live console"
+[hytale.server.feature_console_desc]
+en = "Watch the server log, run commands and sign the server in with a device code."
+[hytale.server.feature_mods]
+en = "Mods and asset packs"
+[hytale.server.feature_mods_desc]
+en = "Drop in plugins and asset packs, and turn each one on or off."
+[hytale.server.feature_backups]
+en = "Backups and updates"
+[hytale.server.feature_backups_desc]
+en = "Back up worlds and settings, and update to the latest release or pre-release."
+[hytale.server.create_first]
+en = "Add your first server"
 
 [hytale.mods.title]
 en = "Mods"
-[hytale.mods.title_for]
-en = "Mods for ${name: &str}"
 [hytale.mods.desc]
 en = "Plugins (.jar) and asset packs (.zip or folders) in this server's mods folder. A mod turned on or off here is on or off in every world."
 [hytale.mods.checked_against]
@@ -6391,13 +6411,11 @@ en = "Checked against server ${version: &str}."
 [hytale.mods.stop_to_change]
 en = "Stop the server to add, remove, or turn mods on and off."
 [hytale.mods.empty]
-en = "No mods yet. Add a .jar plugin or .zip asset pack to get started."
+en = "No mods yet. Drop .jar plugins or .zip asset packs here, or add them from a file."
 [hytale.mods.loading]
 en = "Reading the mods folder…"
 [hytale.mods.unavailable]
 en = "Could not read this server's mods."
-[hytale.mods.add]
-en = "Add mods"
 [hytale.mods.add_prompt]
 en = "Add Hytale plugins and asset packs"
 [hytale.mods.open_folder]
@@ -6428,3 +6446,11 @@ en = "Doesn't say which server version it supports. The server warns about it bu
 en = "Needs ${id: &str}, which isn't installed or is turned off. The server will skip this."
 [hytale.mods.dependency_version]
 en = "Needs ${id: &str} ${wanted: &str}, but ${installed: &str} is installed. The server will skip this."
+[hytale.mods.sort_name]
+en = "Name"
+[hytale.mods.sort_kind]
+en = "Type"
+[hytale.mods.summary]
+en = "${total: usize} total · ${enabled: usize} on"
+[hytale.mods.no_match]
+en = "No mods match your search."

@@ -63,6 +63,7 @@ pub struct LauncherUI {
     _instance_removed_subscription: Subscription,
     _instance_moved_to_top_subscription: Subscription,
     _window_activation_subscription: Subscription,
+    _hytale_servers_subscription: Subscription,
     /// Whether files from outside the launcher are being dragged over it.
     file_drag_active: bool,
 }
@@ -102,6 +103,10 @@ pub enum PageType {
     ServerPage {
         name: SharedString,
     },
+    /// A Hytale server's own page, by the server's name.
+    HytaleServerPage {
+        name: SharedString,
+    },
     /// The notes of every release.
     Changelog,
     Settings,
@@ -139,6 +144,7 @@ impl PageType {
             PageType::ServerPage { name } => {
                 InstanceEntries::find_title_by_name(&data.instances, name, cx).unwrap_or_else(|| name.clone())
             },
+            PageType::HytaleServerPage { name } => name.clone(),
             PageType::Changelog => t::system::update::changelog::title().into(),
             PageType::Settings => t::settings::title().into(),
         }
@@ -160,6 +166,7 @@ pub enum LauncherPage {
     Servers(Entity<ServersPage>),
     Hytale(WorkspacePage),
     HytaleServers(Entity<crate::pages::hytale_servers_page::HytaleServersPage>),
+    HytaleServerPage(Entity<crate::pages::hytale_server::server_page::HytaleServerPage>),
     ServerPage(Entity<ServerPage>),
     Changelog(Entity<ChangelogPage>),
     Settings(Entity<crate::settings::SettingsRoot>),
@@ -194,6 +201,7 @@ impl LauncherPage {
             LauncherPage::Servers(entity) => process(entity, window, cx),
             LauncherPage::Hytale(page) => (true, div().into_any_element(), hytale_preview(page, cx).into_any_element()),
             LauncherPage::HytaleServers(entity) => process(entity, window, cx),
+            LauncherPage::HytaleServerPage(entity) => process(entity, window, cx),
             LauncherPage::ServerPage(entity) => process(entity, window, cx),
             LauncherPage::Changelog(entity) => process(entity, window, cx),
             LauncherPage::Settings(_) => unreachable!(),
@@ -336,6 +344,34 @@ impl LauncherUI {
             }
         });
 
+        // A Hytale server's page follows it by id: a rename changes the route under it, and a
+        // server that's gone takes the page back to the list
+        let _hytale_servers_subscription = cx.observe_in(&data.hytale_servers, window, |this, servers, window, cx| {
+            let LauncherPage::HytaleServerPage(page) = &this.page else {
+                return;
+            };
+            let id = page.read(cx).id;
+            let name = servers.read(cx).get(id).map(|server| SharedString::from(server.name.to_string()));
+            match name {
+                Some(name) => {
+                    let config = InterfaceConfig::get_mut(cx);
+                    let route = PageType::HytaleServerPage { name };
+                    if config.main_page != route {
+                        config.main_page = route;
+                        cx.notify();
+                    }
+                },
+                None => this.switch_page(
+                    PageType::Hytale {
+                        page: WorkspacePage::Servers,
+                    },
+                    &[],
+                    window,
+                    cx,
+                ),
+            }
+        });
+
         request_preset_instances(data, cx);
 
         let config = InterfaceConfig::get(cx);
@@ -395,6 +431,7 @@ impl LauncherUI {
             _instance_removed_subscription,
             _instance_moved_to_top_subscription,
             _window_activation_subscription,
+            _hytale_servers_subscription,
             file_drag_active: false,
         }
     }
@@ -499,6 +536,18 @@ impl LauncherUI {
                 cx.new(|cx| crate::pages::hytale_servers_page::HytaleServersPage::new(data, window, cx)),
             )),
             PageType::Hytale { page } => Ok(LauncherPage::Hytale(page)),
+            PageType::HytaleServerPage { ref name } => {
+                let servers = data.hytale_servers.read(cx);
+                let Some(id) = servers.servers.iter().find(|server| *server.name == **name).map(|server| server.id)
+                else {
+                    return Err(PageType::Hytale {
+                        page: WorkspacePage::Servers,
+                    });
+                };
+                Ok(LauncherPage::HytaleServerPage(cx.new(|cx| {
+                    crate::pages::hytale_server::server_page::HytaleServerPage::new(id, data, window, cx)
+                })))
+            },
             PageType::ServerPage { ref name } => {
                 let Some(id) = InstanceEntries::find_id_by_name(&data.instances, name, cx) else {
                     return Err(PageType::Servers);
@@ -882,6 +931,12 @@ fn workspace_route(route: &PageType, config: &InterfaceConfig) -> PageType {
         PageType::Hytale { page } if !page.supported(GameId::Hytale) => PageType::Hytale {
             page: WorkspacePage::Instances,
         },
+        PageType::HytaleServerPage { .. } if !config.workspace.show_hytale => config.workspace.target(
+            GameId::Minecraft,
+            Some(WorkspacePage::Servers),
+            config.show_quickplay_page,
+            !config.hide_skins,
+        ),
         _ => route.clone(),
     }
 }

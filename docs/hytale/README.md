@@ -16,25 +16,25 @@ The guided controls have been tested with simulated prompts. The owner's success
 
 On x86-64 Linux and Windows, choose **Add Server → Official Hytale Downloader**, enter a name, choose **Release** or **Pre-release** and select **Download and install**. Use the approval button to copy the temporary code and open Hytale. Paste the code and authorize only your own request. Each download requires separate approval. You still need to sign in to the server itself. If the downloader changes or your platform lacks a supported binary, import a local installation instead.
 
-Before changing versions, stop the server, cancel any pending restart and back up your world and configuration. Select **Update or restore server files** on the server card. Choose a channel to download its latest package, or choose **Restore previous package** to swap back to the last runtime. Start manually after checking mod compatibility. Restoring a package leaves saves, settings and mods as they are. It cannot undo a world migration.
+Before changing versions, stop the server, cancel any pending restart and back up your world and configuration. Open the server's page with **View** and select **Server files**, or choose **Update or restore server files** from the card's menu. Choose a channel to download its latest package, or choose **Restore previous package** to swap back to the last runtime. Start manually after checking mod compatibility. Restoring a package leaves saves, settings and mods as they are. It cannot undo a world migration.
 
 ## Choose Java
 
-In **Hytale → Servers → Settings → Java**, leave **Automatic** selected to follow the installed server build. Pandora uses managed Java 25 for the baseline build. If the JAR needs a newer version, Automatic searches installed runtimes for the closest match. For example, the tested pre-release needs Java 27. The dropdown lists compatible local installations. **Browse** selects a custom executable. Save to pin that choice to this server. If a later update outgrows it, switch back to Automatic or choose a newer JDK.
+On a server's **Settings** tab, under **Java**, leave **Automatic** selected to follow the installed server build. Pandora uses managed Java 25 for the baseline build. If the JAR needs a newer version, Automatic searches installed runtimes for the closest match. For example, the tested pre-release needs Java 27. The dropdown lists compatible local installations. **Browse** selects a custom executable. Save to pin that choice to this server. If a later update outgrows it, switch back to Automatic or choose a newer JDK.
 
 ## Back up and restore a server
 
-Stop the server and cancel any pending restart. Open the archive icon beside Start and choose **Create backup**. To restore a dated backup, select **Restore** and confirm. Pandora verifies the snapshot and saves a fresh copy of the current data before replacing it. Keep enough free space for both copies. Use the trash icon to delete an individual backup.
+Stop the server and cancel any pending restart. Open the server's page with **View**, select **Backups** and choose **Create backup**. To restore a dated backup, select **Restore** and confirm. Pandora verifies the snapshot and saves a fresh copy of the current data before replacing it. Keep enough free space for both copies. Use the trash icon to delete an individual backup.
 
 Backups cover supported world data, top-level mod JARs and ZIPs, the server name, MOTD and player limit. They exclude login files, passwords, server binaries, mod settings, permissions and launcher preferences. Change the runtime separately if an older world requires it. **Deleting the server deletes its local backups.** Keep a separate copy of valuable saves outside the server folder.
 
 ## Manage mods
 
-Select the puzzle icon on a server card. The list shows each plugin and asset pack in the server's `mods` folder with its version, authors and any problem the server will report. Problems include a missing dependency, a duplicate or a mod made for another server version. Stop the server to make changes. Use the switch to turn a mod on or off for every world on that server. Choose **Add mods** to copy `.jar` plugins or `.zip` asset packs in. Pandora checks them all first and adds none if one is unsuitable. Use the trash icon to delete a mod's file. Settings or data the mod saved stay in the folder. Asset packs stored as folders are left to you: use **Open mods folder**. Backups include mod files but not which ones are switched off.
+Open the server's page with **View** and select the **Mods** tab. The list shows each plugin and asset pack in the server's `mods` folder with its version, authors and any problem the server will report. Problems include a missing dependency, a duplicate or a mod made for another server version. Search by name, author or description, and sort by name or type. Stop the server to make changes. Use the switch to turn a mod on or off for every world on that server. Drop `.jar` plugins or `.zip` asset packs on the list, or choose **Add from file**, to copy them in. Pandora checks them all first and adds none if one is unsuitable. Use the trash icon to delete a mod's file. Settings or data the mod saved stay in the folder. Asset packs stored as folders are left to you: use **Open mods folder**. Backups include mod files but not which ones are switched off.
 
 ## Restart on crash
 
-In **Hytale → Servers**, open the server’s gear button, turn on **Restart on crash** and save. The preference is off by default. It applies immediately, including to a running server.
+In **Hytale → Servers**, open the server with **View**, go to **Settings**, turn on **Restart on crash** and save. The preference is off by default. It applies immediately, including to a running server.
 
 Keep Pandora open. After a crash, the server card counts down to a retry. **Cancel restart** skips that retry and leaves the setting on. **Start** launches immediately. Consecutive crashes wait 5, 15 and 30 seconds. After three retries, check the console and start manually. A manual start or five minutes of uptime resets the limit.
 

@@ -225,6 +225,8 @@ pub struct HytaleServerSummary {
     /// Whether the official server files are in place. False when they were removed or moved,
     /// which the server can't start without.
     pub files_present: bool,
+    /// The server's version, as its jar gives it.
+    pub version: Option<Arc<str>>,
 }
 
 /// What a Hytale server's settings dialog saves. The rest of its record, like where its files came

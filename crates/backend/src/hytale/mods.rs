@@ -24,10 +24,11 @@ use std::{
     fs::File,
     io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, LazyLock},
 };
 
 use bridge::hytale::{HytaleMod, HytaleModChange, HytaleModKind, HytaleModList, HytaleModProblem, HytaleServerId};
+use parking_lot::Mutex;
 use schema::hytale;
 use serde_json::{Map, Value};
 use zip::ZipArchive;
@@ -182,6 +183,25 @@ fn read_manifest(path: &Path, package: Package) -> Result<Manifest, String> {
 
 /// `Implementation-Version` from the server jar's own manifest: `0.8.1`, or `0.9.0-pre.1.1` for a
 /// pre-release.
+/// The version of the server in `server_dir`, read from its jar again only once the jar changes,
+/// since every server summary shows it.
+pub(super) fn installed_version(server_dir: &Path) -> Option<Arc<str>> {
+    type Stamp = (std::time::SystemTime, u64);
+    static READ: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Option<Arc<str>>)>>> = LazyLock::new(Default::default);
+
+    let jar = server_dir.join(hytale::SERVER_JAR);
+    let metadata = std::fs::metadata(&jar).ok()?;
+    let stamp = (metadata.modified().ok()?, metadata.len());
+    if let Some((read, version)) = READ.lock().get(&jar)
+        && *read == stamp
+    {
+        return version.clone();
+    }
+    let version: Option<Arc<str>> = server_version(server_dir).map(Arc::from);
+    READ.lock().insert(jar, (stamp, version.clone()));
+    version
+}
+
 fn server_version(server_dir: &Path) -> Option<String> {
     let mut archive = ZipArchive::new(File::open(server_dir.join(hytale::SERVER_JAR)).ok()?).ok()?;
     let entry = archive.by_name("META-INF/MANIFEST.MF").ok()?;

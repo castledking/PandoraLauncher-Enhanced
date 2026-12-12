@@ -160,6 +160,7 @@ impl HytaleServerEntry {
             device_code: self.running.as_ref().and_then(|r| r.login.lock().code.clone()),
             configuration: self.configuration.clone(),
             files_present: self.files().is_some(),
+            version: mods::installed_version(&self.server_dir()),
         }
     }
 }

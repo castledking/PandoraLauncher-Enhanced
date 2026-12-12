@@ -209,9 +209,7 @@ impl LauncherPage {
         };
 
         let route = &config.main_page;
-        let tabs = (SidebarLayout::from_width(ui.sidebar_state.width().as_f32()) == SidebarLayout::Rail)
-            .then(|| sidebar::workspace_tabs(route, cx))
-            .flatten();
+        let tabs = sidebar::workspace_tabs(route, cx);
         let providers = discover_selector(route, cx);
 
         v_flex()
@@ -344,9 +342,10 @@ impl LauncherUI {
 
         let sidebar_state = ResizePanelState::new(
             px(SidebarLayout::restored_width(config.sidebar_width)),
-            px(SidebarLayout::RAIL_WIDTH),
+            px(SidebarLayout::EXPANDED_WIDTH),
             px(SidebarLayout::MAX_WIDTH),
         )
+        .snap_point(px(SidebarLayout::RAIL_WIDTH))
         .fixed_width()
         .on_resize(|width, _, cx| {
             InterfaceConfig::get_mut(cx).sidebar_width = width.as_f32();

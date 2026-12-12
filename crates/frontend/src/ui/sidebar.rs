@@ -26,7 +26,10 @@ fn game_icon_at(game: GameId, size: Pixels) -> AnyElement {
             .size(size)
             .flex_shrink_0()
             .into_any_element(),
-        GameId::Hytale => Icon::new(PandoraIcon::Mountain).size(size).flex_shrink_0().into_any_element(),
+        GameId::Hytale => png_render_cache::embedded_image("images/hytale-icon.png")
+            .size(size)
+            .flex_shrink_0()
+            .into_any_element(),
         GameId::Unsupported => Icon::new(PandoraIcon::Box).size(size).flex_shrink_0().into_any_element(),
     }
 }
@@ -116,8 +119,7 @@ impl LauncherUI {
                     icon_item(game.name(), game_icon(game), active, cx).on_click(activate).into_any_element()
                 };
 
-                let show_pages = (expanded && open) || (layout == SidebarLayout::Compact && active);
-                let links = show_pages.then(|| {
+                let links = (expanded && open).then(|| {
                     navigation
                         .pages(game, show_quickplay, show_skins)
                         .map(|page| {
@@ -125,15 +127,10 @@ impl LauncherUI {
                             let selected = route.workspace() == Some((game, page));
                             let click = cx
                                 .listener(move |this, _, window, cx| this.switch_page(target.clone(), &[], window, cx));
-                            if expanded {
-                                MenuGroupItem::new(page.title())
-                                    .when(show_icons, |this| this.icon(page.icon()))
-                                    .active(selected)
-                                    .on_click(click)
-                                    .into_any_element()
-                            } else {
-                                icon_item(page.title(), page.icon(), selected, cx).on_click(click).into_any_element()
-                            }
+                            MenuGroupItem::new(page.title())
+                                .when(show_icons, |this| this.icon(page.icon()))
+                                .active(selected)
+                                .on_click(click)
                         })
                         .collect::<Vec<_>>()
                 });
@@ -142,14 +139,7 @@ impl LauncherUI {
                     .gap_1()
                     .when_else(expanded, |this| this.w_full(), |this| this.items_center())
                     .child(heading)
-                    .when_some(links, |this, links| {
-                        this.child(
-                            v_flex()
-                                .gap_1()
-                                .when_else(expanded, |this| this.pl_3(), |this| this.items_center())
-                                .children(links),
-                        )
-                    })
+                    .when_some(links, |this, links| this.child(v_flex().gap_1().pl_3().children(links)))
             })
             .collect::<Vec<_>>();
 

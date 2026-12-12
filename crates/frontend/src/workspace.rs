@@ -95,10 +95,11 @@ pub fn account_provider(game: GameId) -> Option<AccountProvider> {
     }
 }
 
+/// The sidebar is either the icon rail or expanded with labels. Dragging snaps between the two
+/// rather than stopping anywhere in the gap.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SidebarLayout {
     Rail,
-    Compact,
     Expanded,
 }
 
@@ -108,20 +109,24 @@ impl SidebarLayout {
     pub const MAX_WIDTH: f32 = 225.0;
 
     pub fn from_width(width: f32) -> Self {
-        if width <= Self::RAIL_WIDTH {
+        if width < Self::EXPANDED_WIDTH {
             Self::Rail
-        } else if width < Self::EXPANDED_WIDTH {
-            Self::Compact
         } else {
             Self::Expanded
         }
     }
 
+    /// A saved width, moved to whichever layout it's nearest when it falls in the gap between them
+    /// (older versions let the sidebar stop there).
     pub fn restored_width(width: f32) -> f32 {
         if !width.is_finite() || width <= 0.0 {
             (Self::EXPANDED_WIDTH + Self::MAX_WIDTH) / 2.0
+        } else if width >= Self::EXPANDED_WIDTH {
+            width.min(Self::MAX_WIDTH)
+        } else if width - Self::RAIL_WIDTH < Self::EXPANDED_WIDTH - width {
+            Self::RAIL_WIDTH
         } else {
-            width.clamp(Self::RAIL_WIDTH, Self::MAX_WIDTH)
+            Self::EXPANDED_WIDTH
         }
     }
 }
@@ -336,7 +341,7 @@ mod tests {
         assert!(!nav.expanded(GameId::Minecraft));
         assert_eq!(nav.provider(GameId::Hytale), DiscoverProvider::Modtale);
         assert_eq!(nav.provider(GameId::Minecraft), DiscoverProvider::Modrinth);
-        assert_eq!(SidebarLayout::from_width(config.sidebar_width), SidebarLayout::Compact);
+        assert_eq!(SidebarLayout::from_width(config.sidebar_width), SidebarLayout::Rail);
     }
 
     #[test]
@@ -379,15 +384,21 @@ mod tests {
     }
 
     #[test]
-    fn all_three_sidebar_layouts_are_reachable_and_saved_widths_are_clamped() {
+    fn saved_sidebar_widths_snap_to_the_rail_or_the_expanded_range() {
         assert_eq!(SidebarLayout::from_width(64.0), SidebarLayout::Rail);
-        for width in [65.0, 92.0, 149.0] {
-            assert_eq!(SidebarLayout::restored_width(width), width);
-            assert_eq!(SidebarLayout::from_width(width), SidebarLayout::Compact);
-        }
         assert_eq!(SidebarLayout::from_width(150.0), SidebarLayout::Expanded);
+        assert_eq!(SidebarLayout::from_width(225.0), SidebarLayout::Expanded);
+
+        for saved in [48.0, 65.0, 106.0] {
+            assert_eq!(SidebarLayout::restored_width(saved), 64.0, "saved width {saved}");
+        }
+        for saved in [108.0, 149.0] {
+            assert_eq!(SidebarLayout::restored_width(saved), 150.0, "saved width {saved}");
+        }
+        assert_eq!(SidebarLayout::restored_width(180.0), 180.0);
         assert_eq!(SidebarLayout::restored_width(999.0), 225.0);
-        assert_eq!(SidebarLayout::restored_width(48.0), 64.0);
+        assert_eq!(SidebarLayout::restored_width(0.0), 187.5);
+        assert_eq!(SidebarLayout::restored_width(f32::NAN), 187.5);
     }
 
     #[test]

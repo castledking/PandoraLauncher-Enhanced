@@ -5,10 +5,11 @@ The implemented shell uses the fork's GPUI theme, existing sidebar and title con
 | Sidebar width | Game navigation | Shared utilities |
 | --- | --- | --- |
 | 150–225 px | Game row and independent expand/collapse control. An indented list includes pages supported by that game. | Import, Syncing, and recent client instances appear as labels. Settings, report, Discord and the account entry stay at the bottom. |
-| 65–149 px | Game icons and active workspace links as icons with tooltips. | Import, Syncing, recents menu and footer remain reachable with icons. |
-| 64 px | Game icons in the rail. Game-specific navigation moves below the title bar, where buttons can wrap. | Shared tools remain in the rail. Recent entries open in a menu. |
+| 64 px | Game icons in the rail. | Shared tools remain in the rail. Recent entries open in a menu. |
 
-The resizing control retains the chosen width through window resize and app restart. Game selectors use Pandora's existing grass block for Minecraft and its neutral mountain icon for Hytale. The neutral icon avoids shipping someone else's launcher artwork.
+The sidebar has only these two layouts. Dragging its edge below 150 px snaps it to the rail, and dragging the rail outward snaps it back to 150 px. A width saved inside that gap by an earlier build moves to the nearer layout at startup. The resizing control retains the chosen width through window resize and app restart.
+
+Every workspace page has a tab bar below the title bar with that game's pages (Quickplay, Instances, Servers, Discover and, for Minecraft, Skins), whichever sidebar layout is active. Buttons wrap when the window is narrow. Game selectors use Pandora's grass block for Minecraft and the Hytale "H" shield (`assets/images/hytale-icon.png`, cut out of the artwork the project owner supplied) for Hytale.
 
 Sidebar game buttons restore the remembered page. The title dropdown preserves the current page kind when the target workspace supports it. For example, Minecraft Servers opens Hytale Servers. The rail tabs, sidebar, title selector and history use the same route mapping. Import, Syncing, Settings and Changelog preserve game context while open.
 

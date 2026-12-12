@@ -213,7 +213,7 @@ pub enum HytaleModChange {
 }
 
 /// A site Hytale mods can be installed from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HytaleContentSource {
     #[default]

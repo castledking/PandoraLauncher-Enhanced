@@ -302,7 +302,9 @@ impl PageType {
             | Self::Curseforge { .. }
             | Self::CurseforgeProject { .. } => WorkspacePage::Discover,
             Self::Hytale { page } => return Some((GameId::Hytale, *page)),
-            Self::HytaleServerPage { .. } => return Some((GameId::Hytale, WorkspacePage::Servers)),
+            Self::HytaleServerPage { .. } | Self::HytaleBrowse { .. } => {
+                return Some((GameId::Hytale, WorkspacePage::Servers));
+            },
             Self::Import | Self::Syncing | Self::Changelog | Self::Settings => return None,
         };
         Some((GameId::Minecraft, page))

@@ -1,12 +1,14 @@
 //! A Hytale server's Mods tab: the plugins and asset packs in its `mods` folder, laid out like a
-//! Minecraft server's content list. Files dropped on the list go straight in. Minecraft's list is
-//! built around instance content and its update sources, so Hytale mods get a list of their own.
+//! Minecraft server's content list. Mods are added from CurseForge, Modtale or a file, and files
+//! dropped on the list go straight in. Minecraft's list is built around instance content and its
+//! update sources, so Hytale mods get a list of their own.
 
 use std::sync::Arc;
 
 use bridge::{
     hytale::{
-        HytaleMod, HytaleModChange, HytaleModKind, HytaleModList, HytaleModProblem, HytaleServerId, HytaleServerSummary,
+        HytaleContentSource, HytaleMod, HytaleModChange, HytaleModKind, HytaleModList, HytaleModProblem,
+        HytaleModUpdate, HytaleServerId, HytaleServerSummary,
     },
     instance::InstanceStatus,
     message::MessageToBackend,
@@ -14,7 +16,7 @@ use bridge::{
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Sizable, StyledExt,
-    button::{Button, ButtonVariants},
+    button::{Button, ButtonVariants, DropdownButton},
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
@@ -23,7 +25,14 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::{entity::DataEntities, icon::PandoraIcon, pages::hytale_servers_page::server_busy};
+use crate::{
+    entity::DataEntities,
+    icon::PandoraIcon,
+    interface_config::{HytaleAddSource, InterfaceConfig},
+    pages::hytale_servers_page::server_busy,
+    ui::PageType,
+    workspace::WorkspacePage,
+};
 
 /// The server's mods folder, in its working directory.
 const MODS_DIR: &str = "mods";
@@ -67,8 +76,17 @@ pub struct HytaleModsSubpage {
     enabled_first: bool,
     /// Whether files from outside the launcher are being dragged over the list.
     file_drag_over: bool,
+    /// The newer files the last update check found. `None` until a check.
+    updates: Option<Vec<HytaleModUpdate>>,
+    checking: bool,
+    /// The packages the change on its way updates.
+    applying: Vec<Arc<str>>,
+    /// Whether the server's files were locked when last seen, to read the list again after a change
+    /// made elsewhere, such as an install from the browse page.
+    was_updating: bool,
     _load_task: Task<()>,
     _change_task: Task<()>,
+    _check_task: Task<()>,
     _pick_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -92,8 +110,13 @@ impl HytaleModsSubpage {
             sort: ModSort::Name,
             enabled_first: false,
             file_drag_over: false,
+            updates: None,
+            checking: false,
+            applying: Vec::new(),
+            was_updating: data.hytale_servers.read(cx).get(id).is_some_and(|server| server.updating),
             _load_task: Task::ready(()),
             _change_task: Task::ready(()),
+            _check_task: Task::ready(()),
             _pick_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -116,7 +139,10 @@ impl HytaleModsSubpage {
             let result = recv.await;
             _ = this.update(cx, |this, cx| {
                 this.load = match result {
-                    Ok(Ok(list)) => Load::Loaded(list),
+                    Ok(Ok(list)) => {
+                        this.forget_updates_for_removed(&list);
+                        Load::Loaded(list)
+                    },
                     Ok(Err(error)) => Load::Failed(error.to_string().into()),
                     Err(_) => Load::Failed(t::hytale::mods::unavailable().into()),
                 };
@@ -144,14 +170,23 @@ impl HytaleModsSubpage {
             let result = recv.await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.changing = false;
+                let applied = std::mem::take(&mut this.applying);
                 match result {
                     Ok(Ok(list)) => {
+                        if let Some(updates) = &mut this.updates {
+                            updates.retain(|update| !applied.contains(&update.file_name));
+                        }
+                        this.forget_updates_for_removed(&list);
                         this.load = Load::Loaded(list);
                         this.read_running = false;
                     },
                     Ok(Err(error)) => {
                         this.error = Some(error.to_string().into());
                         this.load(window, cx);
+                        // Some of the updates may have gone in before one failed
+                        if !applied.is_empty() {
+                            this.check_updates(window, cx);
+                        }
                     },
                     Err(_) => {
                         this.error = Some(t::hytale::mods::unavailable().into());
@@ -178,6 +213,7 @@ impl HytaleModsSubpage {
     }
 
     fn add_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        InterfaceConfig::get_mut(cx).hytale_add_source = HytaleAddSource::File;
         let receiver = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -192,10 +228,94 @@ impl HytaleModsSubpage {
         });
     }
 
+    /// Opens the page that finds mods on `source` for this server, coming back here afterwards.
+    fn browse(&mut self, source: HytaleContentSource, window: &mut Window, cx: &mut Context<Self>) {
+        InterfaceConfig::get_mut(cx).hytale_add_source = match source {
+            HytaleContentSource::Curseforge => HytaleAddSource::Curseforge,
+            HytaleContentSource::Modtale => HytaleAddSource::Modtale,
+        };
+        let Some(server) = self.server(cx) else {
+            return;
+        };
+        let name = SharedString::from(server.name.to_string());
+        let path = [
+            PageType::Hytale {
+                page: WorkspacePage::Servers,
+            },
+            PageType::HytaleServerPage { name: name.clone() },
+        ];
+        crate::root::switch_page(PageType::HytaleBrowse { server: name, source }, &path, window, cx);
+    }
+
+    fn check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.checking {
+            return;
+        }
+        self.checking = true;
+        self.error = None;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.data.backend_handle.send(MessageToBackend::CheckHytaleModUpdates {
+            id: self.id,
+            channel: send,
+        });
+        self._check_task = cx.spawn_in(window, async move |this, cx| {
+            let result = recv.await;
+            _ = this.update_in(cx, |this, window, cx| {
+                this.checking = false;
+                match result {
+                    Ok(Ok(updates)) => {
+                        this.updates = Some(updates.to_vec());
+                        // The check records the mods CurseForge recognised, which the list shows
+                        if !this.changing {
+                            this.load(window, cx);
+                        }
+                    },
+                    Ok(Err(error)) => this.error = Some(error.to_string().into()),
+                    Err(_) => this.error = Some(t::instance::content::update::check::error().into()),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    fn apply_updates(&mut self, updates: Vec<HytaleModUpdate>, window: &mut Window, cx: &mut Context<Self>) {
+        if updates.is_empty() || self.changing {
+            return;
+        }
+        if self.server(cx).is_none_or(|server| server_busy(&server)) {
+            self.error = Some(t::hytale::mods::stop_to_change().into());
+            cx.notify();
+            return;
+        }
+        let applying = updates.iter().map(|update| update.file_name.clone()).collect();
+        self.change(
+            HytaleModChange::Update {
+                updates: updates.into(),
+            },
+            window,
+            cx,
+        );
+        self.applying = applying;
+    }
+
+    /// Drops the updates found for packages that are no longer installed.
+    fn forget_updates_for_removed(&mut self, list: &HytaleModList) {
+        if let Some(updates) = &mut self.updates {
+            updates.retain(|update| list.mods.iter().any(|installed| installed.file_name == update.file_name));
+        }
+    }
+
     fn on_servers_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A server that ran may have changed its config.json when it stopped
-        let stopped = self.server(cx).is_some_and(|server| server.status == InstanceStatus::NotRunning);
-        if stopped && self.read_running && !self.changing {
+        let Some(server) = self.server(cx) else {
+            return;
+        };
+        // A server that ran may have changed its config.json when it stopped, and a change made
+        // from elsewhere shows once the server's files are unlocked
+        let stopped = server.status == InstanceStatus::NotRunning;
+        let unlocked = self.was_updating && !server.updating;
+        self.was_updating = server.updating;
+        if ((stopped && self.read_running) || unlocked) && !self.changing {
             self.load(window, cx);
         }
         cx.notify();
@@ -237,6 +357,7 @@ impl HytaleModsSubpage {
         &self,
         index: usize,
         item: &HytaleMod,
+        update: Option<&HytaleModUpdate>,
         locked: bool,
         switches_locked: bool,
         server_version: Option<&str>,
@@ -255,6 +376,9 @@ impl HytaleModsSubpage {
         }
         if !item.authors.is_empty() {
             details.push(t::hytale::mods::by(&item.authors.join(", ")));
+        }
+        if let Some(origin) = &item.origin {
+            details.push(t::hytale::mods::from_source(origin.source.name()));
         }
         let problems = item.problems.iter().map(|problem| {
             let skipped =
@@ -329,6 +453,21 @@ impl HytaleModsSubpage {
                 cx.notify();
             }));
 
+        let update = update.map(|update| {
+            let applying = self.applying.contains(&update.file_name);
+            let update = update.clone();
+            Button::new(("hytale-mod-update", index))
+                .small()
+                .success()
+                .icon(PandoraIcon::Download)
+                .tooltip(t::hytale::mods::update_to(&update.label, update.source.name()))
+                .loading(applying)
+                .disabled(locked)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.apply_updates(vec![update.clone()], window, cx);
+                }))
+        });
+
         let confirming = self.confirm_remove.as_deref() == Some(&*item.file_name);
         let file_name = item.file_name.clone();
         v_flex()
@@ -356,7 +495,7 @@ impl HytaleModsSubpage {
                             .child(Icon::new(icon).size_5().text_color(theme.muted_foreground)),
                     )
                     .child(info)
-                    .child(h_flex().flex_shrink_0().gap_1().child(switch).child(remove)),
+                    .child(h_flex().flex_shrink_0().gap_1().children(update).child(switch).child(remove)),
             )
             .when(confirming, |row| {
                 row.child(
@@ -469,6 +608,7 @@ impl Render for HytaleModsSubpage {
         let mut description = t::hytale::mods::desc().to_owned();
         let mut switches_error = None;
         let mut summary = None;
+        let mut checked_note = None;
         let rows = match &self.load {
             Load::Loading => div()
                 .p_6()
@@ -484,6 +624,13 @@ impl Render for HytaleModsSubpage {
                     description.push_str(&t::hytale::mods::checked_against(version));
                 }
                 switches_error = list.switches_error.clone();
+                if self.updates.as_ref().is_some_and(Vec::is_empty) && !self.checking {
+                    checked_note = Some(if list.mods.iter().any(|installed| installed.origin.is_some()) {
+                        t::hytale::mods::up_to_date()
+                    } else {
+                        t::hytale::mods::none_recognised()
+                    });
+                }
                 let enabled = list.mods.iter().filter(|item| item.enabled).count();
                 summary = Some(t::hytale::mods::summary(list.mods.len(), enabled));
                 let shown = self.shown(list, cx);
@@ -496,9 +643,12 @@ impl Render for HytaleModsSubpage {
                         .into_iter()
                         .enumerate()
                         .map(|(index, item)| {
+                            let update =
+                                self.updates.iter().flatten().find(|update| update.file_name == item.file_name);
                             self.render_mod(
                                 index,
                                 item,
+                                update,
                                 locked,
                                 list.switches_error.is_some(),
                                 list.server_version.as_deref(),
@@ -517,22 +667,76 @@ impl Render for HytaleModsSubpage {
         };
 
         let mods_dir = server.server_dir.join(MODS_DIR);
+        let this = cx.entity();
+        let add_button = match InterfaceConfig::get(cx).hytale_add_source {
+            HytaleAddSource::File => Button::new("hytale-add-file")
+                .label(t::instance::content::install::from_file())
+                .on_click(cx.listener(|this, _, window, cx| this.add_from_file(window, cx))),
+            HytaleAddSource::Curseforge => Button::new("hytale-add-curseforge")
+                .label(t::instance::content::install::from_curseforge())
+                .on_click(cx.listener(|this, _, window, cx| this.browse(HytaleContentSource::Curseforge, window, cx))),
+            HytaleAddSource::Modtale => Button::new("hytale-add-modtale")
+                .label(t::hytale::mods::from_modtale())
+                .on_click(cx.listener(|this, _, window, cx| this.browse(HytaleContentSource::Modtale, window, cx))),
+        };
+        let add = DropdownButton::new("hytale-add")
+            .success()
+            .small()
+            .disabled(self.changing)
+            .button(
+                add_button
+                    .compact()
+                    .icon(PandoraIcon::Plus)
+                    .loading(self.changing && self.applying.is_empty()),
+            )
+            .dropdown_menu(move |menu, window, _| {
+                menu.item(PopupMenuItem::new(t::instance::content::install::from_curseforge()).on_click(
+                    window.listener_for(&this, |this, _, window, cx| {
+                        this.browse(HytaleContentSource::Curseforge, window, cx)
+                    }),
+                ))
+                .item(PopupMenuItem::new(t::hytale::mods::from_modtale()).on_click(
+                    window.listener_for(&this, |this, _, window, cx| {
+                        this.browse(HytaleContentSource::Modtale, window, cx)
+                    }),
+                ))
+                .item(
+                    PopupMenuItem::new(t::instance::content::install::from_file())
+                        .on_click(window.listener_for(&this, |this, _, window, cx| this.add_from_file(window, cx))),
+                )
+            });
+        let update_count = self.updates.as_ref().map_or(0, Vec::len);
         let header = h_flex()
             .gap_3()
             .mb_1()
             .ml_1()
             .child(div().text_lg().child(t::hytale::mods::title()))
             .child(
-                Button::new("hytale-add-from-file")
+                Button::new("hytale-check-updates")
+                    .label(t::instance::content::update::check::label(false))
                     .success()
                     .compact()
                     .small()
-                    .icon(PandoraIcon::Plus)
-                    .label(t::instance::content::install::from_file())
-                    .loading(self.changing)
-                    .disabled(locked)
-                    .on_click(cx.listener(|this, _, window, cx| this.add_from_file(window, cx))),
+                    .loading(self.checking)
+                    .disabled(self.checking || matches!(self.load, Load::Loading))
+                    .on_click(cx.listener(|this, _, window, cx| this.check_updates(window, cx))),
             )
+            .child(add)
+            .when(update_count > 0, |header| {
+                header.child(
+                    Button::new("hytale-update-all")
+                        .label(t::instance::content::update_all_mods(update_count))
+                        .success()
+                        .compact()
+                        .small()
+                        .loading(self.changing && !self.applying.is_empty())
+                        .disabled(locked)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let updates = this.updates.clone().unwrap_or_default();
+                            this.apply_updates(updates, window, cx);
+                        })),
+                )
+            })
             .child(div().flex_1())
             .when_some(summary, |header, summary| {
                 header.child(div().text_sm().text_color(theme.muted_foreground).child(summary))
@@ -619,6 +823,7 @@ impl Render for HytaleModsSubpage {
             .when_some(self.error.clone(), |page, error| {
                 page.child(div().ml_1().text_xs().text_color(theme.danger).child(error))
             })
+            .when_some(checked_note, |page, text| page.child(div().ml_1().child(note(false, text.into()))))
             .child(list_area)
             .into_any_element()
     }

@@ -136,6 +136,9 @@ pub struct InterfaceConfig {
     pub servers_view_mode: ViewMode,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub hytale_servers_view_mode: ViewMode,
+    /// What a Hytale server's Add button adds from: whichever was used last.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub hytale_add_source: HytaleAddSource,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_group_order: Vec<Arc<str>>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -545,6 +548,15 @@ pub enum PreferredAddContentSource {
     File,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HytaleAddSource {
+    #[default]
+    File,
+    Curseforge,
+    Modtale,
+}
+
 fn default_zoom() -> i32 {
     100
 }
@@ -610,6 +622,7 @@ impl Default for InterfaceConfig {
             instances_view_mode: Default::default(),
             servers_view_mode: Default::default(),
             hytale_servers_view_mode: Default::default(),
+            hytale_add_source: Default::default(),
             instance_group_order: Vec::new(),
             instance_groups_closed: Default::default(),
             server_group_order: Vec::new(),

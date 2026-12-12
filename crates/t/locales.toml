@@ -6411,7 +6411,7 @@ en = "Checked against server ${version: &str}."
 [hytale.mods.stop_to_change]
 en = "Stop the server to add, remove, or turn mods on and off."
 [hytale.mods.empty]
-en = "No mods yet. Drop .jar plugins or .zip asset packs here, or add them from a file."
+en = "No mods yet. Drop .jar plugins or .zip asset packs here, or add them from CurseForge, Modtale or a file."
 [hytale.mods.loading]
 en = "Reading the mods folder…"
 [hytale.mods.unavailable]
@@ -6454,3 +6454,40 @@ en = "Type"
 en = "${total: usize} total · ${enabled: usize} on"
 [hytale.mods.no_match]
 en = "No mods match your search."
+[hytale.mods.from_modtale]
+en = "Add from Modtale"
+[hytale.mods.from_source]
+en = "from ${source: &str}"
+[hytale.mods.update_to]
+en = "Update to ${version: &str} from ${source: &str}"
+[hytale.mods.up_to_date]
+en = "Every mod found on CurseForge or Modtale is up to date."
+[hytale.mods.none_recognised]
+en = "None of these mods were found on CurseForge or Modtale, so there's nothing to update."
+
+[hytale.browse.adding_to]
+en = "Adding to ${server: &str}"
+[hytale.browse.picked_for]
+en = "Installs the newest file made for Hytale ${version: &str}, or a mod's newest file when it has none for that version."
+[hytale.browse.site]
+en = "Site"
+[hytale.browse.kind]
+en = "Type"
+[hytale.browse.kind_mods]
+en = "Mods"
+[hytale.browse.kind_plugins]
+en = "Plugins"
+[hytale.browse.kind_data_packs]
+en = "Data packs"
+[hytale.browse.kind_art_packs]
+en = "Art packs"
+[hytale.browse.installed]
+en = "Installed"
+[hytale.browse.open_page]
+en = "Open on ${site: &str}"
+[hytale.browse.no_results]
+en = "Nothing matches your search."
+[hytale.browse.server_missing]
+en = "This server no longer exists."
+[hytale.browse.install_failed]
+en = "Couldn't install the mod"

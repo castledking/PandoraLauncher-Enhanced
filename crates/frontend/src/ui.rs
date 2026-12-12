@@ -107,6 +107,11 @@ pub enum PageType {
     HytaleServerPage {
         name: SharedString,
     },
+    /// Finding mods on CurseForge or Modtale for a Hytale server, by the server's name.
+    HytaleBrowse {
+        server: SharedString,
+        source: bridge::hytale::HytaleContentSource,
+    },
     /// The notes of every release.
     Changelog,
     Settings,
@@ -145,6 +150,9 @@ impl PageType {
                 InstanceEntries::find_title_by_name(&data.instances, name, cx).unwrap_or_else(|| name.clone())
             },
             PageType::HytaleServerPage { name } => name.clone(),
+            PageType::HytaleBrowse { source, .. } => {
+                crate::pages::hytale_server::browse_page::source_title(*source).into()
+            },
             PageType::Changelog => t::system::update::changelog::title().into(),
             PageType::Settings => t::settings::title().into(),
         }
@@ -167,6 +175,7 @@ pub enum LauncherPage {
     Hytale(WorkspacePage),
     HytaleServers(Entity<crate::pages::hytale_servers_page::HytaleServersPage>),
     HytaleServerPage(Entity<crate::pages::hytale_server::server_page::HytaleServerPage>),
+    HytaleBrowse(Entity<crate::pages::hytale_server::browse_page::HytaleBrowsePage>),
     ServerPage(Entity<ServerPage>),
     Changelog(Entity<ChangelogPage>),
     Settings(Entity<crate::settings::SettingsRoot>),
@@ -202,6 +211,7 @@ impl LauncherPage {
             LauncherPage::Hytale(page) => (true, div().into_any_element(), hytale_preview(page, cx).into_any_element()),
             LauncherPage::HytaleServers(entity) => process(entity, window, cx),
             LauncherPage::HytaleServerPage(entity) => process(entity, window, cx),
+            LauncherPage::HytaleBrowse(entity) => process(entity, window, cx),
             LauncherPage::ServerPage(entity) => process(entity, window, cx),
             LauncherPage::Changelog(entity) => process(entity, window, cx),
             LauncherPage::Settings(_) => unreachable!(),
@@ -546,6 +556,18 @@ impl LauncherUI {
                 };
                 Ok(LauncherPage::HytaleServerPage(cx.new(|cx| {
                     crate::pages::hytale_server::server_page::HytaleServerPage::new(id, data, window, cx)
+                })))
+            },
+            PageType::HytaleBrowse { ref server, source } => {
+                let servers = data.hytale_servers.read(cx);
+                let Some(id) = servers.servers.iter().find(|entry| *entry.name == **server).map(|entry| entry.id)
+                else {
+                    return Err(PageType::Hytale {
+                        page: WorkspacePage::Servers,
+                    });
+                };
+                Ok(LauncherPage::HytaleBrowse(cx.new(|cx| {
+                    crate::pages::hytale_server::browse_page::HytaleBrowsePage::new(id, source, data, window, cx)
                 })))
             },
             PageType::ServerPage { ref name } => {
@@ -931,12 +953,14 @@ fn workspace_route(route: &PageType, config: &InterfaceConfig) -> PageType {
         PageType::Hytale { page } if !page.supported(GameId::Hytale) => PageType::Hytale {
             page: WorkspacePage::Instances,
         },
-        PageType::HytaleServerPage { .. } if !config.workspace.show_hytale => config.workspace.target(
-            GameId::Minecraft,
-            Some(WorkspacePage::Servers),
-            config.show_quickplay_page,
-            !config.hide_skins,
-        ),
+        PageType::HytaleServerPage { .. } | PageType::HytaleBrowse { .. } if !config.workspace.show_hytale => {
+            config.workspace.target(
+                GameId::Minecraft,
+                Some(WorkspacePage::Servers),
+                config.show_quickplay_page,
+                !config.hide_skins,
+            )
+        },
         _ => route.clone(),
     }
 }

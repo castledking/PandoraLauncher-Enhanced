@@ -154,6 +154,7 @@ pub(super) fn sensitive(text: &str) -> bool {
     static SECRET: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?i)enter\s+code\s*:",
+            r"|picked up (?:java_tool_options|jdk_java_options|_java_options):",
             r#"|(?:user|device)[_-]?code["']?\s*[:=]"#,
             r#"|(?:session|identity|access|refresh)[_-]?token["']?(?:\s*[:=]|\s+)"#,
             r"|\bbearer\s+\S+|\beyJ[\w-]+\.[\w-]+\.[\w-]+",
@@ -296,6 +297,7 @@ mod tests {
             "sessionToken: private",
             "Authorization: Bearer private",
             "device_code=private",
+            "Picked up JAVA_TOOL_OPTIONS: -Djavax.net.ssl.trustStorePassword=private",
             "access_token=private",
             "eyJtoken.value.signature",
         ] {

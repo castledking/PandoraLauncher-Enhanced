@@ -1799,6 +1799,22 @@ impl BackendState {
                     this.import_hytale_server(name, source, modal_action).await;
                 });
             },
+            MessageToBackend::HytaleJavaOptions { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Some(options) = this.hytale_java_options(id) {
+                        _ = channel.send(options);
+                    }
+                });
+            },
+            MessageToBackend::ManageHytaleBackup {
+                id,
+                operation,
+                modal_action,
+            } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || this.manage_hytale_backup(id, operation, modal_action));
+            },
             MessageToBackend::ProvisionHytaleServer { package, modal_action } => {
                 let this = self.clone();
                 tokio::spawn(async move { this.provision_hytale_server(package, modal_action).await });

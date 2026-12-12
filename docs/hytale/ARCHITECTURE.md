@@ -22,7 +22,7 @@ Start with the dedicated server path. Extract a prepared server launch value wit
 | HTTP, verified downloads, staging, cache budgets and content dedup | Artifact sources, game/version identity, integrity descriptors and catalog rules |
 | Safe paths, queued copy and archive writing, backup scheduling when added | Sync/export exclusions, save consistency, restore format and credentials |
 | Account sheet and platform keychain access where support exists | Account providers, profile mapping, token formats and credential namespaces |
-| Runtime executable probing | Minecraft Mojang runtime resolution and Hytale Java 25 compatibility/source |
+| Runtime executable probing | Minecraft Mojang runtime resolution and Hytale JAR-based requirements and installed JDK selection |
 
 Provision Hytale servers under a provider-owned root that old Pandora binaries do not scan. When both implementations share a renderer, make card metadata and actions typed values or adapters so the UI can render them without reading Minecraft fields on a Hytale entry. Expand `WorkspacePage::supported` and catalog compatibility only when a real capability or preview is exposed.
 
@@ -47,3 +47,17 @@ The backend's regular one-second tick picks up one due retry before checking chi
 `package::extract` accepts only the server JAR, optional AOT, licenses and assets, with a 32 GiB extracted size limit. It checks the layout, JAR manifest and nonempty assets archive. New installs reserve a new directory before publishing. Updates rotate just those runtime files and `game/.pandora-channel`. `.pandora-previous` stores one complete runtime. Restore swaps the two versions, leaving mutable files untouched. There is no automatic downgrade on boot failure.
 
 `package::replace` reverses completed renames on ordinary failure. A power loss or failed rollback can leave `.pandora-switching`. This blocks starts and further package changes. Preserve the whole server directory, including hidden folders, before manually reconciling the interrupted runtime. Do not simply delete the interlock. Package restore cannot replace a save backup.
+
+## Java selection
+
+Read the eight-byte header of `com/hypixel/hytale/Main.class` at launch and when opening settings. Class major minus 44 yields the required feature version for these builds. Use 25 as a floor and as the fallback if the entry point is missing or unreadable. The channel alone cannot determine the JDK. Reading the entry point cannot detect newer requirements in plugins or secondary classes.
+
+`jvm_binary` keeps its existing schema. An enabled override must resolve to an executable and pass Pandora's version probe. Automatic keeps the managed 25 path for baseline builds. Higher requirements use the existing host discovery order, preferring an exact match, then the lowest compatible newer major. Pandora does not download a newer JDK. A sandbox may expose fewer host installations.
+
+## Local server backups
+
+`lock_hytale_files` excludes concurrent updates, starts, settings changes and pending retries. A blocking worker creates private, uncompressed snapshots at `.pandora-backups/<epoch-milliseconds>` under each managed server. No new metadata field or migration is required. Only a numeric ID crosses the bridge. Directories are listed newest first. Treat these as local data. The SHA-256 digest detects corruption and provides no authentication against a party who can also rewrite the checksum.
+
+The inventory covers recognized universe files, top-level mod archives and a fresh configuration containing only the public fields supported by `properties.rs`. Unsupported world entries and links abort the job. A database's numbered write-ahead logs are part of its state. Skip diagnostics and LOCK, holding an exclusive record lock on existing database lock files during live data copy. Backups never scan the server root recursively. Keep the snapshots out of sync and exports. No scheduling, compression, retention policy or cloud replication is implemented.
+
+Restore verifies the staged copy, creates a new safety snapshot, rotates the world and mod files, then patches the public fields of the live configuration. Ordinary errors reverse the renames. Cancellation is checked before committing. A remaining `.pandora-restoring` blocks starts and further file jobs. Preserve the server directory and all hidden folders for manual recovery after interruption. A hard crash can leave unfinished `.checking-*` or `.creating-*` folders. They do not appear as backups.

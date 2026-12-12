@@ -18,6 +18,16 @@ On x86-64 Linux and Windows, choose **Add Server → Official Hytale Downloader*
 
 Before changing versions, stop the server, cancel any pending restart and back up your world and configuration. Select **Update or restore server files** on the server card. Choose a channel to download its latest package, or choose **Restore previous package** to swap back to the last runtime. Start manually after checking mod compatibility. Restoring a package leaves saves, settings and mods as they are. It cannot undo a world migration.
 
+## Choose Java
+
+In **Hytale → Servers → Settings → Java**, leave **Automatic** selected to follow the installed server build. Pandora uses managed Java 25 for the baseline build. If the JAR needs a newer version, Automatic searches installed runtimes for the closest match. For example, the tested pre-release needs Java 27. The dropdown lists compatible local installations. **Browse** selects a custom executable. Save to pin that choice to this server. If a later update outgrows it, switch back to Automatic or choose a newer JDK.
+
+## Back up and restore a server
+
+Stop the server and cancel any pending restart. Open the archive icon beside Start and choose **Create backup**. To restore a dated backup, select **Restore** and confirm. Pandora verifies the snapshot and saves a fresh copy of the current data before replacing it. Keep enough free space for both copies. Use the trash icon to delete an individual backup.
+
+Backups cover supported world data, top-level mod JARs and ZIPs, the server name, MOTD and player limit. They exclude login files, passwords, server binaries, mod settings, permissions and launcher preferences. Change the runtime separately if an older world requires it. **Deleting the server deletes its local backups.** Keep a separate copy of valuable saves outside the server folder.
+
 ## Restart on crash
 
 In **Hytale → Servers**, open the server’s gear button, turn on **Restart on crash** and save. The preference is off by default. It applies immediately, including to a running server.

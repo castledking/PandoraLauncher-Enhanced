@@ -7,7 +7,9 @@
 //! processes are supervised from [`BackendState::check_child_processes`].
 
 mod auth;
+mod backup;
 mod downloader;
+mod java;
 mod package;
 mod properties;
 mod recovery;
@@ -43,9 +45,7 @@ use schema::{
 };
 
 use crate::{
-    BackendState,
-    launch::JavaOverrides,
-    log_reader,
+    BackendState, log_reader,
     server::{ServerConsole, write_command},
 };
 
@@ -154,6 +154,7 @@ impl HytaleServerEntry {
             updating: self.updating,
             channel: package::channel(&self.root),
             can_restore: package::can_restore(&self.root),
+            backups: backup::list(&self.root),
             retry_at: self.recovery.retry_at,
             device_code: self.running.as_ref().and_then(|r| r.login.lock().code.clone()),
             configuration: self.configuration.clone(),
@@ -249,6 +250,31 @@ fn new_configuration(imported_from: Option<Arc<Path>>) -> HytaleServerConfigurat
 }
 
 impl BackendState {
+    /// One writer per stopped server. Keep the registry accessible during disk or network I/O.
+    fn lock_hytale_files(&self, id: HytaleServerId) -> anyhow::Result<(Arc<Path>, impl Drop + '_)> {
+        let root = {
+            let mut entries = self.hytale.entries.lock();
+            let entry = entries.get_mut(&id).ok_or_else(|| anyhow::anyhow!("Unknown Hytale server"))?;
+            anyhow::ensure!(
+                !entry.updating && !entry.starting && entry.running.is_none() && entry.recovery.retry_at.is_none(),
+                "Stop the server and cancel pending restarts before changing server files"
+            );
+            anyhow::ensure!(
+                !package::interrupted(&entry.root) && !backup::interrupted(&entry.root),
+                "Recover the interrupted server file change first."
+            );
+            entry.updating = true;
+            entry.root.clone()
+        };
+        let unlock = scopeguard::guard((), move |_| {
+            if let Some(entry) = self.hytale.entries.lock().get_mut(&id) {
+                entry.updating = false;
+            }
+        });
+        self.send_hytale_servers();
+        Ok((root, unlock))
+    }
+
     /// Reads every Hytale server's record. Called once at start-up; servers are added and removed
     /// through the launcher after that.
     pub(crate) fn load_hytale_servers(&self) {
@@ -422,7 +448,7 @@ impl BackendState {
         self.send_hytale_servers();
     }
 
-    /// Starts a server with the managed Java 25, or the Java its settings name.
+    /// Starts a server with a runtime compatible with the installed server JAR.
     pub(crate) async fn start_hytale_server(
         self: &Arc<Self>,
         id: HytaleServerId,
@@ -435,9 +461,9 @@ impl BackendState {
                 modal_action.set_finished_with_error("Unable to find that Hytale server".into());
                 return;
             };
-            if entry.updating || package::interrupted(&entry.root) {
+            if entry.updating || package::interrupted(&entry.root) || backup::interrupted(&entry.root) {
                 modal_action.set_finished_with_error(
-                    "Server files are being changed or a previous update was interrupted. Check .pandora-switching."
+                    "Server files are being changed or a previous update was interrupted. Check .pandora-switching and .pandora-restoring."
                         .into(),
                 );
                 return;
@@ -497,7 +523,7 @@ impl BackendState {
         modal_action: &ModalAction,
         automatic: bool,
     ) -> Result<(), String> {
-        let java = self.resolve_hytale_java(configuration, modal_action).await?;
+        let java = self.resolve_hytale_java(configuration, files, modal_action).await?;
 
         let has_aot_cache = files.server_dir.join(hytale::AOT_CACHE).is_file();
         let mut command = PandoraCommand::new(java.into_os_string());
@@ -566,46 +592,6 @@ impl BackendState {
         }
 
         Ok(())
-    }
-
-    async fn resolve_hytale_java(
-        self: &Arc<Self>,
-        configuration: &HytaleServerConfiguration,
-        modal_action: &ModalAction,
-    ) -> Result<PathBuf, String> {
-        let overrides = JavaOverrides {
-            jvm_binary: configuration.jvm_binary.as_ref(),
-            ..Default::default()
-        };
-        let java = self
-            .launcher
-            .load_java_binary_for_server(
-                &self.meta,
-                &self.http_client_provider.client(),
-                overrides,
-                hytale::JAVA_COMPONENT.into(),
-                hytale::JAVA_MAJOR,
-                Some(modal_action),
-            )
-            .await?;
-
-        // A Java of the user's own is taken as given, so its version is checked here: an older
-        // one would fail with a confusing class version error instead. The managed one is 25.
-        let own_java = configuration
-            .jvm_binary
-            .as_ref()
-            .is_some_and(|binary| binary.enabled && binary.path.is_some());
-        if own_java
-            && let Some(major) = self.launcher.get_major_java_version(&java)
-            && major < hytale::JAVA_MAJOR
-        {
-            return Err(format!(
-                "Hytale servers need Java {} or newer, but {} is Java {major}",
-                hytale::JAVA_MAJOR,
-                java.display()
-            ));
-        }
-        Ok(java)
     }
 
     /// Asks a server to save and shut down. [`Self::check_hytale_processes`] terminates it, then

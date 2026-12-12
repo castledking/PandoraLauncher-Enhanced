@@ -234,26 +234,8 @@ impl BackendState {
                 self.hytale.register(name.clone(), root.into(), configuration);
             },
             ServerPackage::Update { id, .. } | ServerPackage::Restore { id } => {
-                let root = {
-                    let mut entries = self.hytale.entries.lock();
-                    let entry = entries.get_mut(&id).context("Unknown Hytale server")?;
-                    ensure!(
-                        !entry.updating
-                            && !entry.starting
-                            && entry.running.is_none()
-                            && entry.recovery.retry_at.is_none(),
-                        "Stop the server and cancel pending restarts before updating"
-                    );
-                    package::check_target(&entry.root)?;
-                    entry.updating = true;
-                    entry.root.clone()
-                };
-                let _unlock = scopeguard::guard((), |_| {
-                    if let Some(entry) = self.hytale.entries.lock().get_mut(&id) {
-                        entry.updating = false;
-                    }
-                });
-                self.send_hytale_servers();
+                let (root, _unlock) = self.lock_hytale_files(id)?;
+                package::check_target(&root)?;
                 let restore = matches!(request, ServerPackage::Restore { .. });
                 let stage = if let ServerPackage::Update { channel, .. } = *request {
                     download(self, stage, channel, action, tracker).await?

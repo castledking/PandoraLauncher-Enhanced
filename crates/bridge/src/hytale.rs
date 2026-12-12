@@ -30,6 +30,14 @@ impl Patchline {
     }
 }
 
+/// Snapshot IDs are local timestamps in milliseconds, never paths supplied by the UI.
+#[derive(Debug, Clone, Copy)]
+pub enum ServerBackup {
+    Create,
+    Restore(u64),
+    Delete(u64),
+}
+
 /// Paths are resolved by the backend. The UI cannot supply a downloader executable.
 #[derive(Debug, Clone)]
 pub enum ServerPackage {
@@ -126,6 +134,7 @@ pub struct HytaleServerSummary {
     pub updating: bool,
     pub channel: Option<Patchline>,
     pub can_restore: bool,
+    pub backups: Vec<u64>,
     /// A crash retry is cancellable until the next launch starts. Never persisted.
     pub retry_at: Option<std::time::Instant>,
     pub device_code: Option<HytaleDeviceCode>,

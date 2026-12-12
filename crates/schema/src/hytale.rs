@@ -35,7 +35,7 @@ pub const AOT_CACHE: &str = "HytaleServer.aot";
 /// The game's assets, beside the `Server` folder.
 pub const ASSETS_ZIP: &str = "Assets.zip";
 
-/// The Java the server needs, and the Mojang runtime that provides it.
+/// Baseline Java and managed runtime. Newer server JARs can require a later JDK.
 pub const JAVA_MAJOR: u32 = 25;
 pub const JAVA_COMPONENT: &str = "java-runtime-epsilon";
 
@@ -68,7 +68,7 @@ pub struct HytaleServerConfiguration {
     pub memory: Option<InstanceMemoryConfiguration>,
     #[serde(default, skip_serializing_if = "crate::skip_if_none")]
     pub jvm_flags: Option<InstanceJvmFlagsConfiguration>,
-    /// A Java of the user's own, instead of the managed Java 25.
+    /// A Java of the user's own, instead of automatic selection.
     #[serde(default, skip_serializing_if = "crate::skip_if_none")]
     pub jvm_binary: Option<InstanceJvmBinaryConfiguration>,
 

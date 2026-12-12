@@ -6,7 +6,7 @@
 //!
 //! The server is a stand-in `java` script, so this runs anywhere with `sh` and needs no Hytale
 //! files. With `HYTALE_SMOKE_JAR=<a runnable jar>` it also starts an imported server whose
-//! `HytaleServer.jar` is that jar, under the managed Java 25 Pandora downloads, so the real JVM
+//! `HytaleServer.jar` is that jar, under automatically selected Java, so the real JVM
 //! path is covered too. The jar should print its arguments and exit on `stop`.
 
 use std::{
@@ -226,6 +226,24 @@ fn main() {
         });
         finish("provision", &action, Duration::from_secs(5))
     };
+    let backup = |operation| {
+        let action = ModalAction::default();
+        backend_handle.send(MessageToBackend::ManageHytaleBackup {
+            id,
+            operation,
+            modal_action: action.clone(),
+        });
+        finish("backup", &action, Duration::from_secs(5))
+    };
+    use bridge::hytale::ServerBackup;
+    step("create and delete a local snapshot");
+    assert_eq!(backup(ServerBackup::Create), None);
+    wait("backup listed", Duration::from_secs(5), {
+        let seen = seen.clone();
+        Box::new(move || seen.lock().unwrap().servers.iter().any(|s| s.id == id && s.backups.len() == 1))
+    });
+    let stamp = server("prepared").unwrap().backups[0];
+    assert_eq!(backup(ServerBackup::Delete(stamp)), None);
     let restore = || provision(bridge::hytale::ServerPackage::Restore { id });
     step("refuse an unavailable rollback without locking the server");
     assert!(restore().unwrap().contains("No previous"));
@@ -258,6 +276,7 @@ fn main() {
     }
 
     assert!(restore().unwrap().contains("Stop the server"));
+    assert!(backup(ServerBackup::Create).unwrap().contains("Stop the server"));
     step("send a command");
     backend_handle.send(MessageToBackend::SendHytaleServerCommand {
         id,
@@ -523,6 +542,7 @@ fn main() {
     let first = stopped().expect("a crash schedules a retry");
     assert!(first > Instant::now());
     assert!(restore().unwrap().contains("cancel pending restarts"));
+    assert!(backup(ServerBackup::Create).unwrap().contains("cancel pending restarts"));
     wait(
         "automatic restart",
         Duration::from_secs(12),
@@ -656,7 +676,7 @@ fn main() {
     println!("  ok: files copied and the record says where they came from");
 
     if real_jar.is_some() {
-        step("start the imported server under the managed Java 25 (downloads it on first run)");
+        step("start the imported server under automatically selected Java");
         let imported_id = server("imported").unwrap().id;
         lines.lock().unwrap().clear();
         let mut live = console(imported_id);

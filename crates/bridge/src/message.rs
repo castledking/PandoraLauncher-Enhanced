@@ -503,6 +503,15 @@ pub enum MessageToBackend {
         source: PathBuf,
         modal_action: ModalAction,
     },
+    HytaleJavaOptions {
+        id: HytaleServerId,
+        channel: tokio::sync::oneshot::Sender<(u32, Vec<(u32, PathBuf)>)>,
+    },
+    ManageHytaleBackup {
+        id: HytaleServerId,
+        operation: crate::hytale::ServerBackup,
+        modal_action: ModalAction,
+    },
     ProvisionHytaleServer {
         package: crate::hytale::ServerPackage,
         modal_action: ModalAction,

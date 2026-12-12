@@ -13,7 +13,7 @@ use bridge::{
     hytale::{
         DOWNLOADER_SUPPORTED, HytaleConfigRevision, HytaleDeviceCode, HytalePropertiesPatch, HytaleServerId,
         HytaleServerProperties, HytaleServerPropertiesFile, HytaleServerSettings, HytaleServerSummary, Patchline,
-        ServerPackage,
+        ServerBackup, ServerPackage,
     },
     instance::InstanceStatus,
     message::{GameOutputMsg, MessageToBackend},
@@ -452,6 +452,19 @@ impl HytaleServersPage {
                         }),
                 )
             })
+            .when(stopped, |row| {
+                let backend = backend_handle.clone();
+                let server = server.clone();
+                row.child(
+                    Button::new(("hytale-backups", id.0))
+                        .small()
+                        .ghost()
+                        .icon(PandoraIcon::Archive)
+                        .tooltip(t::hytale::server::backups())
+                        .disabled(server.updating || server.retry_at.is_some())
+                        .on_click(move |_, window, cx| open_backups(&backend, &server, window, cx)),
+                )
+            })
             .when(stopped && (DOWNLOADER_SUPPORTED || server.can_restore), |row| {
                 let backend = backend_handle.clone();
                 let server = server.clone();
@@ -713,6 +726,159 @@ fn open_delete_dialog(
                                 window.close_dialog(cx);
                             }),
                     ),
+            )
+    });
+}
+
+fn manage_backup(
+    backend: &bridge::handle::BackendHandle,
+    id: HytaleServerId,
+    operation: ServerBackup,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let action = ModalAction::default();
+    backend.send(MessageToBackend::ManageHytaleBackup {
+        id,
+        operation,
+        modal_action: action.clone(),
+    });
+    window.close_dialog(cx);
+    crate::modals::generic::show_download_modal(
+        window,
+        cx,
+        t::hytale::server::backups().into(),
+        t::hytale::server::backup_error().into(),
+        action,
+    );
+}
+
+fn confirm_backup(
+    backend: &bridge::handle::BackendHandle,
+    id: HytaleServerId,
+    operation: ServerBackup,
+    time: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let backend = backend.clone();
+    let (title, description, label) = match operation {
+        ServerBackup::Delete(_) => (
+            t::hytale::server::delete_backup(&time),
+            t::hytale::server::delete_backup_desc(),
+            t::server::action::delete(),
+        ),
+        ServerBackup::Restore(_) => (
+            t::hytale::server::restore_backup(&time),
+            t::hytale::server::restore_backup_desc(),
+            t::hytale::server::restore_data(),
+        ),
+        ServerBackup::Create => return,
+    };
+    window.close_dialog(cx);
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let backend = backend.clone();
+        dialog
+            .title(SharedString::from(title.clone()))
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(description))
+            .footer(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel")
+                            .flex_1()
+                            .label(t::common::cancel())
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(
+                        Button::new("confirm-backup")
+                            .flex_1()
+                            .danger()
+                            .label(label)
+                            .on_click(move |_, window, cx| manage_backup(&backend, id, operation, window, cx)),
+                    ),
+            )
+    });
+}
+
+fn open_backups(
+    backend: &bridge::handle::BackendHandle,
+    server: &HytaleServerSummary,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let backend = backend.clone();
+    let id = server.id;
+    let snapshots = server.backups.clone();
+    let name = server.name.clone();
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let rows = snapshots
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(i, stamp)| {
+                let time: SharedString = chrono::DateTime::from_timestamp_millis(stamp as i64)
+                    .map(|date| date.with_timezone(&chrono::Local).format("%Y-%m-%d  %H:%M:%S").to_string())
+                    .unwrap_or_else(|| stamp.to_string())
+                    .into();
+                let restore = backend.clone();
+                let delete = backend.clone();
+                let restored = time.clone();
+                h_flex()
+                    .gap_2()
+                    .p_2()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().secondary)
+                    .child(div().text_sm().flex_1().child(time.clone()))
+                    .child(
+                        Button::new(("restore-data", i))
+                            .small()
+                            .outline()
+                            .label(t::hytale::server::restore_data())
+                            .on_click(move |_, window, cx| {
+                                confirm_backup(&restore, id, ServerBackup::Restore(stamp), restored.clone(), window, cx)
+                            }),
+                    )
+                    .child(
+                        Button::new(("delete-backup", i))
+                            .small()
+                            .ghost()
+                            .icon(PandoraIcon::Trash2)
+                            .tooltip(t::server::action::delete())
+                            .on_click(move |_, window, cx| {
+                                confirm_backup(&delete, id, ServerBackup::Delete(stamp), time.clone(), window, cx)
+                            }),
+                    )
+            })
+            .collect::<Vec<_>>();
+        let backend = backend.clone();
+        dialog
+            .title(SharedString::from(t::hytale::server::backups_for(&name)))
+            .w(px(510.0))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t::hytale::server::backups_desc()),
+            )
+            .child(
+                v_flex()
+                    .id("backup-list")
+                    .gap_2()
+                    .max_h(window.viewport_size().height * 0.38)
+                    .overflow_y_scroll()
+                    .when(rows.is_empty(), |list| {
+                        list.child(div().p_3().text_sm().text_center().child(t::hytale::server::no_backups()))
+                    })
+                    .children(rows),
+            )
+            .footer(
+                Button::new("create-backup")
+                    .success()
+                    .icon(PandoraIcon::Plus)
+                    .label(t::hytale::server::create_backup())
+                    .on_click(move |_, window, cx| manage_backup(&backend, id, ServerBackup::Create, window, cx)),
             )
     });
 }
@@ -1112,6 +1278,7 @@ struct SettingsState {
     jvm_flags_enabled: bool,
     jvm_flags: Entity<InputState>,
     java_enabled: bool,
+    java_options: Option<(u32, Vec<(u32, PathBuf)>)>,
     java_path: Option<Arc<Path>>,
     use_aot_cache: bool,
     auto_restart: bool,
@@ -1635,46 +1802,58 @@ impl SettingsState {
 
         let jvm_flags_enabled = self.jvm_flags_enabled;
         let java_enabled = self.java_enabled;
-        let java_label: SharedString = match &self.java_path {
-            Some(path) => path.to_string_lossy().into_owned().into(),
-            None => t::server::settings::java_none().into(),
+        let page = cx.entity();
+        let options = self.java_options.clone().unwrap_or_default().1;
+        let java_label: SharedString = if java_enabled {
+            self.java_path
+                .as_ref()
+                .map(|p| p.display().to_string().into())
+                .unwrap_or_else(|| t::server::settings::java_none().into())
+        } else {
+            t::hytale::server::automatic().into()
+        };
+        let requirement: SharedString = match &self.java_options {
+            Some((major, options)) if !java_enabled && *major > hytale::JAVA_MAJOR && options.is_empty() => {
+                t::hytale::server::java_missing(&major.to_string()).into()
+            },
+            Some((major, _)) => t::hytale::server::java_required(&major.to_string()).into(),
+            None => t::hytale::server::java_scanning().into(),
         };
         let java = section(t::server::settings::java_title(), t::hytale::server::java_desc())
-            .child(
-                Checkbox::new("hytale-jvm-flags-enabled")
-                    .label(t::server::settings::jvm_flags())
-                    .checked(jvm_flags_enabled)
-                    .on_click(cx.listener(|this, value: &bool, _, cx| {
-                        this.jvm_flags_enabled = *value;
-                        cx.notify();
-                    })),
-            )
-            .child(Input::new(&self.jvm_flags).small().disabled(!jvm_flags_enabled))
-            .child(
-                Checkbox::new("hytale-java-enabled")
-                    .label(t::server::settings::java_custom())
-                    .checked(java_enabled)
-                    .on_click(cx.listener(|this, value: &bool, _, cx| {
-                        this.java_enabled = *value;
-                        cx.notify();
-                    })),
-            )
+            .child(div().text_xs().child(requirement))
             .child(
                 h_flex()
                     .gap_2()
                     .child(
-                        div()
+                        Button::new("hytale-java-options")
+                            .small()
+                            .outline()
                             .flex_1()
                             .min_w_0()
-                            .px_2()
-                            .py_1()
-                            .rounded(theme.radius)
-                            .bg(theme.secondary)
-                            .text_xs()
-                            .font_family("Roboto Mono")
-                            .truncate()
-                            .when(!java_enabled, |this| this.opacity(0.5))
-                            .child(java_label),
+                            .icon(PandoraIcon::ChevronDown)
+                            .child(div().min_w_0().truncate().child(java_label))
+                            .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, window, _| {
+                                menu = menu.item(PopupMenuItem::new(t::hytale::server::automatic()).on_click(
+                                    window.listener_for(&page, |this, _, _, cx| {
+                                        this.java_enabled = false;
+                                        this.java_path = None;
+                                        cx.notify();
+                                    }),
+                                ));
+                                for (major, path) in &options {
+                                    let label = SharedString::from(format!("Java {major}  ·  {}", path.display()));
+                                    let path: Arc<Path> = path.clone().into();
+                                    menu = menu.item(PopupMenuItem::new(label).on_click(window.listener_for(
+                                        &page,
+                                        move |this, _, _, cx| {
+                                            this.java_enabled = true;
+                                            this.java_path = Some(path.clone());
+                                            cx.notify();
+                                        },
+                                    )));
+                                }
+                                menu
+                            }),
                     )
                     .child(
                         Button::new("hytale-pick-java")
@@ -1685,6 +1864,16 @@ impl SettingsState {
                             .on_click(cx.listener(|this, _, window, cx| this.pick_java(window, cx))),
                     ),
             )
+            .child(
+                Checkbox::new("hytale-jvm-flags-enabled")
+                    .label(t::server::settings::jvm_flags())
+                    .checked(jvm_flags_enabled)
+                    .on_click(cx.listener(|this, value: &bool, _, cx| {
+                        this.jvm_flags_enabled = *value;
+                        cx.notify();
+                    })),
+            )
+            .child(Input::new(&self.jvm_flags).small().disabled(!jvm_flags_enabled))
             .child(
                 h_flex()
                     .gap_4()
@@ -1747,10 +1936,10 @@ impl SettingsState {
             .gap_4()
             .when(running, |this| this.child(note(false, t::hytale::server::settings_running().into())))
             .child(name)
+            .child(java)
             .child(recovery)
             .child(details)
             .child(memory)
-            .child(java)
             .child(network);
 
         dialog
@@ -1879,6 +2068,7 @@ pub fn open_settings_dialog(data: &DataEntities, id: HytaleServerId, window: &mu
             jvm_flags_enabled: jvm_flags.enabled,
             jvm_flags: jvm_flags_input,
             java_enabled: jvm_binary.enabled,
+            java_options: None,
             java_path: jvm_binary.path.clone(),
             use_aot_cache: configuration.use_aot_cache,
             auto_restart: configuration.auto_restart,
@@ -1896,6 +2086,17 @@ pub fn open_settings_dialog(data: &DataEntities, id: HytaleServerId, window: &mu
             _save_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
+        let (channel, result) = tokio::sync::oneshot::channel();
+        data.backend_handle.send(MessageToBackend::HytaleJavaOptions { id, channel });
+        cx.spawn(async move |this, cx| {
+            if let Ok(options) = result.await {
+                _ = this.update(cx, |this, cx| {
+                    this.java_options = Some(options);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
         state.load_properties(server.status != InstanceStatus::NotRunning, window, cx);
         state
     });

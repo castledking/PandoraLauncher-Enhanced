@@ -6214,7 +6214,29 @@ en = "Could not install server files"
 [hytale.server.downloaded]
 en = "Official download (${channel: &str})"
 [hytale.server.updating]
-en = "Updating server files…"
+en = "Working on server files…"
+[hytale.server.backups]
+en = "Server backups"
+[hytale.server.backups_for]
+en = "Backups for ${name: &str}"
+[hytale.server.backups_desc]
+en = "Local backups include worlds, mod JARs and ZIPs, server name, MOTD and player limit. They stay in this server’s folder and are deleted with it."
+[hytale.server.create_backup]
+en = "Create backup"
+[hytale.server.no_backups]
+en = "No local backups yet."
+[hytale.server.backup_error]
+en = "Could not complete the backup operation"
+[hytale.server.restore_data]
+en = "Restore"
+[hytale.server.restore_backup]
+en = "Restore backup from ${time: &str}?"
+[hytale.server.restore_backup_desc]
+en = "Pandora will back up your current data first, then replace worlds, mod packages and public settings. Your game version, passwords and sign-in stay unchanged."
+[hytale.server.delete_backup]
+en = "Delete backup from ${time: &str}?"
+[hytale.server.delete_backup_desc]
+en = "This permanently deletes this backup. Your current world stays unchanged."
 [hytale.server.restore]
 en = "Restore previous package"
 [hytale.server.add_desc]
@@ -6288,7 +6310,7 @@ en = "Send"
 [hytale.server.delete_title]
 en = "Delete ${name: &str}?"
 [hytale.server.delete_desc]
-en = "This removes the server, its worlds and its settings from this computer. It can't be undone."
+en = "This removes the server, its local backups, worlds and settings from this computer. It can't be undone."
 [hytale.server.settings]
 en = "Server settings"
 [hytale.server.settings_title]
@@ -6310,7 +6332,15 @@ en = "The minimum can't be more than the maximum."
 [hytale.server.memory_low]
 en = "That's less than the 4096 MiB the server manual asks for."
 [hytale.server.java_desc]
-en = "By default the server runs on Java 25, downloaded automatically. A Java installation of your own has to be version 25 or newer."
+en = "Automatic uses managed Java 25 or finds a compatible installation for newer server builds."
+[hytale.server.automatic]
+en = "Automatic"
+[hytale.server.java_scanning]
+en = "Checking server requirements and installed Java versions…"
+[hytale.server.java_required]
+en = "This build requires Java ${version: &str} or newer."
+[hytale.server.java_missing]
+en = "Java ${version: &str} or newer is required. Install it or browse to an existing installation."
 [hytale.server.aot]
 en = "Use the startup cache"
 [hytale.server.aot_desc]

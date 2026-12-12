@@ -1606,6 +1606,22 @@ impl Launcher {
     /// OS JDK directories) for a runtime matching `needed_major` (preferring an exact match, or
     /// the lowest installed version >= `needed_major` for modern Java 17+ servers).
     pub(crate) fn find_system_java_binary(&self, needed_major: u32) -> Option<PathBuf> {
+        let mut best_newer: Option<(u32, PathBuf)> = None;
+        for (major, binary) in self.system_java_binaries() {
+            if major == needed_major {
+                return Some(binary);
+            }
+            if needed_major >= 17 && major > needed_major {
+                if best_newer.as_ref().is_none_or(|(best_major, _)| major < *best_major) {
+                    best_newer = Some((major, binary));
+                }
+            }
+        }
+        best_newer.map(|(_, binary)| binary)
+    }
+
+    /// Probe lazily so a server looking for an exact version can stop at its first match.
+    pub(crate) fn system_java_binaries(&self) -> impl Iterator<Item = (u32, PathBuf)> + '_ {
         let mut candidate_roots: Vec<PathBuf> = Vec::new();
         if let Some(java_home) = std::env::var_os("JAVA_HOME") {
             candidate_roots.push(PathBuf::from(java_home));
@@ -1667,28 +1683,17 @@ impl Launcher {
         }
 
         let mut seen = rustc_hash::FxHashSet::default();
-        let mut best_newer: Option<(u32, PathBuf)> = None;
-        for root in candidate_roots {
-            let Some(binary) = Self::search_for_java_binary(&root) else {
-                continue;
-            };
+        candidate_roots.into_iter().filter_map(move |root| {
+            if !root.is_dir() {
+                return None;
+            }
+            let binary = Self::search_for_java_binary(&root)?;
             let canonical = binary.canonicalize().unwrap_or_else(|_| binary.clone());
             if !seen.insert(canonical) {
-                continue;
+                return None;
             }
-            let Some(major) = self.get_major_java_version(&binary) else {
-                continue;
-            };
-            if major == needed_major {
-                return Some(binary);
-            }
-            if needed_major >= 17 && major > needed_major {
-                if best_newer.as_ref().is_none_or(|(best_major, _)| major < *best_major) {
-                    best_newer = Some((major, binary));
-                }
-            }
-        }
-        best_newer.map(|(_, binary)| binary)
+            Some((self.get_major_java_version(&binary)?, binary))
+        })
     }
 
     pub(crate) fn search_for_java_binary(path: &Path) -> Option<PathBuf> {
@@ -1732,6 +1737,8 @@ impl Launcher {
         command.arg(self.launch_wrapper.as_os_str().to_os_string());
         command.stdin(Stdio::piped());
         command.stdout(Stdio::piped());
+        // Some JVMs echo JAVA_TOOL_OPTIONS (including passwords) to stderr at startup.
+        command.stderr(Stdio::null());
 
         let mut process = command.spawn().ok()?;
 

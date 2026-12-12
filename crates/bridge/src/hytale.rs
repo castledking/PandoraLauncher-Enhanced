@@ -11,6 +11,41 @@ use schema::{
 
 use crate::instance::InstanceStatus;
 
+/// Official downloader builds are currently available for these targets.
+pub const DOWNLOADER_SUPPORTED: bool =
+    cfg!(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")));
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Patchline {
+    Release,
+    PreRelease,
+}
+
+impl Patchline {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Release => "release",
+            Self::PreRelease => "pre-release",
+        }
+    }
+}
+
+/// Paths are resolved by the backend. The UI cannot supply a downloader executable.
+#[derive(Debug, Clone)]
+pub enum ServerPackage {
+    Install {
+        name: Arc<str>,
+        channel: Patchline,
+    },
+    Update {
+        id: HytaleServerId,
+        channel: Patchline,
+    },
+    Restore {
+        id: HytaleServerId,
+    },
+}
+
 /// A sign-in the server is waiting for: the short-lived code, and the page to enter it on. The
 /// code is kept out of Debug output, server records and console history.
 #[derive(Clone, PartialEq, Eq)]
@@ -88,6 +123,9 @@ pub struct HytaleServerSummary {
     /// The server's working directory, where it keeps its configuration, saves and logs.
     pub server_dir: Arc<Path>,
     pub status: InstanceStatus,
+    pub updating: bool,
+    pub channel: Option<Patchline>,
+    pub can_restore: bool,
     /// A crash retry is cancellable until the next launch starts. Never persisted.
     pub retry_at: Option<std::time::Instant>,
     pub device_code: Option<HytaleDeviceCode>,

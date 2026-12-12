@@ -1799,6 +1799,10 @@ impl BackendState {
                     this.import_hytale_server(name, source, modal_action).await;
                 });
             },
+            MessageToBackend::ProvisionHytaleServer { package, modal_action } => {
+                let this = self.clone();
+                tokio::spawn(async move { this.provision_hytale_server(package, modal_action).await });
+            },
             MessageToBackend::StartHytaleServer { id, modal_action } => {
                 // Awaited here like StartServer: resolving Java isn't Send
                 self.start_hytale_server(id, modal_action, false).await;
@@ -1986,6 +1990,7 @@ impl BackendState {
                             message: format!("Open {}", url).into(),
                             url: url.into(),
                             prevent_auto_finish: true,
+                            copy_on_open: None,
                         });
                         modal_action.set_finished();
                     } else {

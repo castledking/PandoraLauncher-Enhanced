@@ -11,8 +11,9 @@ use std::{
 
 use bridge::{
     hytale::{
-        HytaleConfigRevision, HytaleDeviceCode, HytalePropertiesPatch, HytaleServerId, HytaleServerProperties,
-        HytaleServerPropertiesFile, HytaleServerSettings, HytaleServerSummary,
+        DOWNLOADER_SUPPORTED, HytaleConfigRevision, HytaleDeviceCode, HytalePropertiesPatch, HytaleServerId,
+        HytaleServerProperties, HytaleServerPropertiesFile, HytaleServerSettings, HytaleServerSummary, Patchline,
+        ServerPackage,
     },
     instance::InstanceStatus,
     message::{GameOutputMsg, MessageToBackend},
@@ -317,8 +318,12 @@ impl HytaleServersPage {
         let selected = self.selected == Some(id);
         let backend_handle = self.data.backend_handle.clone();
 
-        let subtitle: SharedString = if !server.files_present {
+        let subtitle: SharedString = if server.updating {
+            t::hytale::server::updating().into()
+        } else if !server.files_present {
             t::hytale::server::files_missing().into()
+        } else if let Some(channel) = server.channel {
+            t::hytale::server::downloaded(channel.name()).into()
         } else if let Some(from) = &server.configuration.imported_from {
             t::hytale::server::imported_from(&from.to_string_lossy()).into()
         } else {
@@ -331,7 +336,7 @@ impl HytaleServersPage {
                 .success()
                 .icon(PandoraIcon::Play)
                 .label(t::server::action::start())
-                .disabled(!server.files_present)
+                .disabled(!server.files_present || server.updating)
                 .on_click({
                     let backend_handle = backend_handle.clone();
                     move |_, window, cx| {
@@ -447,8 +452,22 @@ impl HytaleServersPage {
                         }),
                 )
             })
+            .when(stopped && (DOWNLOADER_SUPPORTED || server.can_restore), |row| {
+                let backend = backend_handle.clone();
+                let server = server.clone();
+                row.child(
+                    Button::new(("hytale-package", id.0))
+                        .small()
+                        .ghost()
+                        .icon(PandoraIcon::Download)
+                        .tooltip(t::hytale::server::packages())
+                        .disabled(server.updating || server.retry_at.is_some() || !server.files_present)
+                        .on_click(move |_, window, cx| open_package_dialog(backend.clone(), &server, window, cx)),
+                )
+            })
             .child(
                 Button::new(("hytale-settings", id.0))
+                    .disabled(server.updating)
                     .small()
                     .ghost()
                     .icon(PandoraIcon::Settings)
@@ -472,7 +491,7 @@ impl HytaleServersPage {
                     .ghost()
                     .icon(PandoraIcon::Trash2)
                     .tooltip(t::server::action::delete())
-                    .disabled(!stopped)
+                    .disabled(!stopped || server.updating)
                     .on_click(move |_, window, cx| {
                         open_delete_dialog(id, name.clone(), backend_handle.clone(), window, cx)
                     }),
@@ -698,7 +717,101 @@ fn open_delete_dialog(
     });
 }
 
-/// Where the files of a new server come from: a detected official install, or a chosen folder.
+fn provision(backend: &bridge::handle::BackendHandle, package: ServerPackage, window: &mut Window, cx: &mut App) {
+    let action = ModalAction::default();
+    let title = match package {
+        ServerPackage::Install { .. } => t::hytale::server::install(),
+        ServerPackage::Update { .. } => t::hytale::server::packages(),
+        ServerPackage::Restore { .. } => t::hytale::server::restore(),
+    };
+    backend.send(MessageToBackend::ProvisionHytaleServer {
+        package,
+        modal_action: action.clone(),
+    });
+    window.close_dialog(cx);
+    crate::modals::generic::show_download_modal(
+        window,
+        cx,
+        title.into(),
+        t::hytale::server::package_error().into(),
+        action,
+    );
+}
+
+fn open_package_dialog(
+    backend: bridge::handle::BackendHandle,
+    server: &HytaleServerSummary,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let id = server.id;
+    let name = server.name.clone();
+    let can_restore = server.can_restore;
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let choice = |key: &'static str, label: &'static str, package: ServerPackage| {
+            let backend = backend.clone();
+            Button::new(key)
+                .label(label)
+                .on_click(move |_, window, cx| provision(&backend, package.clone(), window, cx))
+        };
+        dialog
+            .title(SharedString::from(t::hytale::server::update_title(&name)))
+            .w(px(520.0))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(t::hytale::server::update_desc()),
+            )
+            .when(DOWNLOADER_SUPPORTED, |dialog| {
+                dialog.child(
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            choice(
+                                "release",
+                                t::hytale::server::release(),
+                                ServerPackage::Update {
+                                    id,
+                                    channel: Patchline::Release,
+                                },
+                            )
+                            .flex_1()
+                            .success(),
+                        )
+                        .child(
+                            choice(
+                                "preview",
+                                t::hytale::server::pre_release(),
+                                ServerPackage::Update {
+                                    id,
+                                    channel: Patchline::PreRelease,
+                                },
+                            )
+                            .flex_1(),
+                        ),
+                )
+            })
+            .footer(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .when(can_restore, |row| {
+                        row.child(
+                            choice("restore", t::hytale::server::restore(), ServerPackage::Restore { id }).flex_1(),
+                        )
+                    })
+                    .child(
+                        Button::new("cancel")
+                            .flex_1()
+                            .label(t::common::cancel())
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+    });
+}
+
+/// Add from a detected install, a local folder or the official downloader.
 struct AddServerState {
     backend_handle: bridge::handle::BackendHandle,
     name_input: Entity<InputState>,
@@ -706,6 +819,7 @@ struct AddServerState {
     installs: Vec<PathBuf>,
     chosen_folder: Option<PathBuf>,
     source: Option<PathBuf>,
+    download: Option<Patchline>,
     _find_task: Task<()>,
     _pick_task: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -745,6 +859,7 @@ impl AddServerState {
             _ = this.update(cx, |this, cx| {
                 this.chosen_folder = Some(path.clone());
                 this.source = Some(path);
+                this.download = None;
                 cx.notify();
             });
         });
@@ -752,7 +867,7 @@ impl AddServerState {
 
     fn render_source(&self, path: &PathBuf, label: SharedString, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let selected = self.source.as_ref() == Some(path);
+        let selected = self.download.is_none() && self.source.as_ref() == Some(path);
         let path_text: SharedString = path.to_string_lossy().into_owned().into();
         let chosen = path.clone();
         v_flex()
@@ -767,6 +882,7 @@ impl AddServerState {
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.source = Some(chosen.clone());
+                this.download = None;
                 cx.notify();
             }))
             .child(div().text_sm().font_medium().child(label))
@@ -831,7 +947,38 @@ impl AddServerState {
                     ),
             ));
 
-        let can_add = name_error.is_none() && self.source.is_some();
+        let content = content.when(DOWNLOADER_SUPPORTED, |content| {
+            let option = |key: &'static str, label: &'static str, channel: Patchline| {
+                Button::new(key)
+                    .small()
+                    .flex_1()
+                    .label(label)
+                    .when(self.download == Some(channel), |b| b.primary())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.download = Some(channel);
+                        cx.notify();
+                    }))
+            };
+            content.child(
+                v_flex()
+                    .gap_2()
+                    .child(div().text_sm().font_semibold().child(t::hytale::server::downloader()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t::hytale::server::download_desc()),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(option("download-release", t::hytale::server::release(), Patchline::Release))
+                            .child(option("download-preview", t::hytale::server::pre_release(), Patchline::PreRelease)),
+                    ),
+            )
+        });
+        let download = self.download;
+        let can_add = name_error.is_none() && (self.source.is_some() || download.is_some());
         let backend_handle = self.backend_handle.clone();
         let name_input = self.name_input.clone();
         let source = self.source.clone();
@@ -856,13 +1003,29 @@ impl AddServerState {
                             .flex_1()
                             .success()
                             .icon(PandoraIcon::Server)
-                            .label(t::hytale::server::add())
+                            .label(if download.is_some() {
+                                t::hytale::server::install()
+                            } else {
+                                t::hytale::server::add()
+                            })
                             .disabled(!can_add)
                             .on_click(move |_, window, cx| {
+                                let name = name_input.read(cx).value().trim().to_string();
+                                if let Some(channel) = download {
+                                    provision(
+                                        &backend_handle,
+                                        ServerPackage::Install {
+                                            name: name.into(),
+                                            channel,
+                                        },
+                                        window,
+                                        cx,
+                                    );
+                                    return;
+                                }
                                 let Some(source) = source.clone() else {
                                     return;
                                 };
-                                let name = name_input.read(cx).value().trim().to_string();
                                 let modal_action = ModalAction::default();
                                 backend_handle.send(MessageToBackend::ImportHytaleServer {
                                     name: name.into(),
@@ -919,6 +1082,7 @@ pub fn open_add_dialog(data: &DataEntities, window: &mut Window, cx: &mut App) {
             installs: Vec::new(),
             chosen_folder: None,
             source: None,
+            download: None,
             _find_task: find_task,
             _pick_task: Task::ready(()),
             _subscriptions: subscriptions,

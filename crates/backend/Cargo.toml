@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 auth.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process", "io-util"] }
 serde.workspace = true
 sha1.workspace = true
 md-5.workspace = true

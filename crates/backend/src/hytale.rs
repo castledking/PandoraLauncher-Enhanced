@@ -7,6 +7,8 @@
 //! processes are supervised from [`BackendState::check_child_processes`].
 
 mod auth;
+mod downloader;
+mod package;
 mod properties;
 mod recovery;
 
@@ -68,6 +70,7 @@ struct HytaleServerEntry {
     configuration: HytaleServerConfiguration,
     /// Between asking to start and the process existing: Java is being prepared.
     starting: bool,
+    updating: bool,
     running: Option<RunningHytaleServer>,
     recovery: Recovery,
 }
@@ -148,6 +151,9 @@ impl HytaleServerEntry {
             root_path: self.root.clone(),
             server_dir: self.server_dir().into(),
             status: self.status(),
+            updating: self.updating,
+            channel: package::channel(&self.root),
+            can_restore: package::can_restore(&self.root),
             retry_at: self.recovery.retry_at,
             device_code: self.running.as_ref().and_then(|r| r.login.lock().code.clone()),
             configuration: self.configuration.clone(),
@@ -170,6 +176,7 @@ impl HytaleServers {
                 root,
                 configuration,
                 starting: false,
+                updating: false,
                 running: None,
                 recovery: Recovery::default(),
             },
@@ -225,6 +232,20 @@ fn is_valid_server_name(name: &str) -> bool {
                 ..Default::default()
             },
         )
+}
+
+fn new_configuration(imported_from: Option<Arc<Path>>) -> HytaleServerConfiguration {
+    HytaleServerConfiguration {
+        imported_from,
+        // The server manual asks for at least 4 GB, which the JVM's own default (a quarter of
+        // the computer's memory) doesn't reach on smaller machines
+        memory: Some(InstanceMemoryConfiguration {
+            enabled: true,
+            min: 1024,
+            max: 4096,
+        }),
+        ..Default::default()
+    }
 }
 
 impl BackendState {
@@ -318,6 +339,11 @@ impl BackendState {
             return Err(format!("There's already a Hytale server called '{name}'"));
         }
 
+        // Reserve a distinct root before copying. A concurrent downloader may have
+        // completed since the name check above.
+        std::fs::create_dir_all(&self.directories.hytale_servers_dir)
+            .and_then(|_| std::fs::create_dir(&root))
+            .map_err(|err| format!("Cannot create the server folder: {err}"))?;
         let tracker = modal_action.push_tracker("Copying the Hytale server files".into());
         let game = root.join(hytale::GAME_DIR);
         let copy = {
@@ -347,17 +373,7 @@ impl BackendState {
             return Err(err);
         }
 
-        let configuration = HytaleServerConfiguration {
-            imported_from: Some(source.into()),
-            // The server manual asks for at least 4 GB, which the JVM's own default (a quarter of
-            // the computer's memory) doesn't reach on smaller machines
-            memory: Some(InstanceMemoryConfiguration {
-                enabled: true,
-                min: 1024,
-                max: 4096,
-            }),
-            ..Default::default()
-        };
+        let configuration = new_configuration(Some(source.into()));
         let record = serde_json::to_vec_pretty(&configuration).map_err(|err| err.to_string())?;
         if let Err(err) = crate::fs::write_safe(&root.join(RECORD), &record) {
             tracker.set_finished(ProgressTrackerFinishType::Error);
@@ -419,6 +435,13 @@ impl BackendState {
                 modal_action.set_finished_with_error("Unable to find that Hytale server".into());
                 return;
             };
+            if entry.updating || package::interrupted(&entry.root) {
+                modal_action.set_finished_with_error(
+                    "Server files are being changed or a previous update was interrupted. Check .pandora-switching."
+                        .into(),
+                );
+                return;
+            }
             if entry.running.is_some() || entry.starting {
                 modal_action.set_finished();
                 return;
@@ -704,6 +727,9 @@ impl BackendState {
             return Err("Unable to find that Hytale server".into());
         };
 
+        if entry.updating {
+            return Err("Wait for the server files to finish updating".into());
+        }
         let new_root = renamed.then(|| self.directories.hytale_servers_dir.join(&*settings.name));
         if let Some(new_root) = &new_root {
             if entry.running.is_some() || entry.starting {
@@ -758,7 +784,7 @@ impl BackendState {
         let Some(entry) = entries.get(&id) else {
             return Err("Unable to find that Hytale server".into());
         };
-        if entry.running.is_some() || entry.starting {
+        if entry.running.is_some() || entry.starting || entry.updating {
             return Err("Stop the server before changing these. It saves its own settings when it stops.".into());
         }
         let server_dir = entry.server_dir();
@@ -777,7 +803,7 @@ impl BackendState {
         let removed = {
             let mut entries = self.hytale.entries.lock();
             match entries.get(&id) {
-                Some(entry) if entry.running.is_some() || entry.starting => {
+                Some(entry) if entry.running.is_some() || entry.starting || entry.updating => {
                     self.send.send_warning("Stop the server before deleting it");
                     return;
                 },

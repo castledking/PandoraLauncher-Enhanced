@@ -31,7 +31,7 @@ fn plain(text: &str) -> Cow<'_, str> {
 
 /// `url` if it's a plain https page on one of [`DEVICE_PAGE_HOSTS`]. A query or fragment could
 /// carry a code into the browser's history, so a page with either is refused too.
-fn device_page(url: &str) -> Option<Arc<str>> {
+pub(super) fn device_page(url: &str) -> Option<Arc<str>> {
     let url = url::Url::parse(url).ok()?;
     let plain = url.scheme() == "https"
         && url.host_str().is_some_and(|host| DEVICE_PAGE_HOSTS.contains(&host))

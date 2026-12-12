@@ -6193,8 +6193,32 @@ en = "Collapse game section"
 en = "Add Server"
 [hytale.server.add_title]
 en = "Add a Hytale Server"
+[hytale.server.downloader]
+en = "Official Hytale Downloader"
+[hytale.server.download_desc]
+en = "Download the latest server files with your Hytale account. Each download requires approval. Server sign-in is separate."
+[hytale.server.install]
+en = "Download and install"
+[hytale.server.release]
+en = "Release"
+[hytale.server.pre_release]
+en = "Pre-release"
+[hytale.server.packages]
+en = "Update or restore server files"
+[hytale.server.update_title]
+en = "Change server files for ${name: &str}"
+[hytale.server.update_desc]
+en = "Choose a channel to download its latest build. Pandora keeps the previous package. Worlds, mods and settings stay in place. Back up your worlds before switching versions, as older versions may not read newer saves."
+[hytale.server.package_error]
+en = "Could not install server files"
+[hytale.server.downloaded]
+en = "Official download (${channel: &str})"
+[hytale.server.updating]
+en = "Updating server files…"
+[hytale.server.restore]
+en = "Restore previous package"
 [hytale.server.add_desc]
-en = "Hytale servers run from the official server files. Pandora copies them from your Hytale install, or from a folder you choose."
+en = "Choose a source for the official server files. Each server gets its own copy."
 [hytale.server.name]
 en = "Name"
 [hytale.server.default_name]
@@ -6212,7 +6236,7 @@ en = "Choose a Folder…"
 [hytale.server.pick_folder]
 en = "Select the folder holding Server/HytaleServer.jar and Assets.zip"
 [hytale.server.no_install]
-en = "No Hytale install with server files was found. Install Hytale with the official launcher, or choose a folder that has Server/HytaleServer.jar and Assets.zip."
+en = "No local installation found. A local folder needs Server/HytaleServer.jar and Assets.zip."
 [hytale.server.add_error]
 en = "Unable to add the Hytale server"
 [hytale.server.start_error]
@@ -6220,7 +6244,7 @@ en = "Unable to start the Hytale server"
 [hytale.server.empty_title]
 en = "No Hytale servers yet"
 [hytale.server.empty_desc]
-en = "Add a server from your Hytale install to host it on this computer. Players connect over UDP port 5520 by default."
+en = "Add a Hytale server to host it on this computer. Players connect over UDP port 5520 by default."
 [hytale.server.imported_from]
 en = "From ${path: &str}"
 [hytale.server.official_files]

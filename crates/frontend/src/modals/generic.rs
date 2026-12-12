@@ -67,6 +67,9 @@ pub fn show_notification_with_note(
             let url = Arc::clone(&visit_url.url);
             progress_entries.push(div().p_3().child(Button::new("visit").success().label(message).on_click(
                 move |_, _, cx| {
+                    if let Some(code) = &visit_url.copy_on_open {
+                        cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                    }
                     cx.open_url(&url);
                 },
             )));
@@ -143,6 +146,9 @@ impl ModalRoot {
                     progress_entries.push(div().p_3().child(
                         Button::new("visit").info().icon(PandoraIcon::Globe).label(message).on_click(
                             move |_, _, cx| {
+                                if let Some(code) = &visit_url.copy_on_open {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(code.to_string()));
+                                }
                                 cx.open_url(&url);
                             },
                         ),
@@ -384,13 +390,36 @@ pub fn show_modal(
     error_title: SharedString,
     modal_action: ModalAction,
 ) {
+    open_progress(window, cx, title, error_title, modal_action, false);
+}
+
+/// Interactive downloads cannot continue unattended once the approval window closes.
+pub fn show_download_modal(
+    window: &mut Window,
+    cx: &mut App,
+    title: SharedString,
+    error_title: SharedString,
+    modal_action: ModalAction,
+) {
+    open_progress(window, cx, title, error_title, modal_action, true);
+}
+
+fn open_progress(
+    window: &mut Window,
+    cx: &mut App,
+    title: SharedString,
+    error_title: SharedString,
+    modal_action: ModalAction,
+    cancel_on_close: bool,
+) {
     let min_size = Size::new(px(448.0), px(96.0));
     let (bounds, display_id) = if let Some(display) = window.display(cx) {
         (display.bounds(), Some(display.id()))
     } else {
         (window.bounds(), None)
     };
-    _ = cx.open_window(
+    let cancel = modal_action.request_cancel.clone();
+    let opened = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: bounds.center() - min_size.center(),
@@ -441,14 +470,27 @@ pub fn show_modal(
                 })
                 .detach();
 
-            cx.new(|_| ModalRoot {
-                focus,
-                should_move: Arc::new(AtomicBool::new(false)),
-                modal_action,
-                title,
-                error_title,
-                _notify_task: Arc::new(task),
+            cx.new(|cx| {
+                if cancel_on_close {
+                    cx.on_release(|root: &mut ModalRoot, _| {
+                        if root.modal_action.get_finished_at().is_none() {
+                            root.modal_action.request_cancel.cancel();
+                        }
+                    })
+                    .detach();
+                }
+                ModalRoot {
+                    focus,
+                    should_move: Arc::new(AtomicBool::new(false)),
+                    modal_action,
+                    title,
+                    error_title,
+                    _notify_task: Arc::new(task),
+                }
             })
         },
     );
+    if opened.is_err() && cancel_on_close {
+        cancel.cancel();
+    }
 }

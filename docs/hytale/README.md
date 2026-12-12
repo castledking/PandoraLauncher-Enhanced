@@ -4,13 +4,19 @@ Phase 1 introduces game-aware navigation and a Hytale preview. Minecraft remains
 
 ## Try a local server
 
-1. Under **Hytale → Servers → Add Server**, choose the official installation or a folder containing the server files and assets. Start the imported copy.
+1. Under **Hytale → Servers → Add Server**, choose an existing installation or a folder containing the server files and assets. Alternatively, [download a server](#download-or-change-server-files). Start the new copy.
 2. Once the console is ready, select **Server account → Check sign-in status**. If needed, choose **Sign in with a device code**. Only authorize a request you started on a server you trust. Click the code to copy it, or use **Open Hytale**, which copies it and opens the sign-in page the server named, then paste the code there.
 3. Follow the server's instructions in the console. If it offers multiple profiles, type `/auth select <number>` with the correct profile number. Check status again before joining.
 4. To keep credentials on a trusted machine, choose **Save encrypted on this server**. Use **Check credential storage** to verify the server's response. Type `/auth logout` to end the session. Pandora leaves credential handling to the server.
 5. Join from the official Hytale client. The Online indicator describes the process. It does not confirm authentication or network reachability.
 
 The guided controls have been tested with simulated prompts. The owner's successful playtest used the earlier manual console flow. See [verification](TEST_PLAN.md).
+
+## Download or change server files
+
+On x86-64 Linux and Windows, choose **Add Server → Official Hytale Downloader**, enter a name, choose **Release** or **Pre-release** and select **Download and install**. Use the approval button to copy the temporary code and open Hytale. Paste the code and authorize only your own request. Each download requires separate approval. You still need to sign in to the server itself. If the downloader changes or your platform lacks a supported binary, import a local installation instead.
+
+Before changing versions, stop the server, cancel any pending restart and back up your world and configuration. Select **Update or restore server files** on the server card. Choose a channel to download its latest package, or choose **Restore previous package** to swap back to the last runtime. Start manually after checking mod compatibility. Restoring a package leaves saves, settings and mods as they are. It cannot undo a world migration.
 
 ## Restart on crash
 

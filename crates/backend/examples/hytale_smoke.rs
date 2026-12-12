@@ -218,6 +218,17 @@ fn main() {
         Box::new(move || lines.lock().unwrap().iter().any(|(_, line)| line.contains(needle)))
     };
 
+    let provision = |package| {
+        let action = ModalAction::default();
+        backend_handle.send(MessageToBackend::ProvisionHytaleServer {
+            package,
+            modal_action: action.clone(),
+        });
+        finish("provision", &action, Duration::from_secs(5))
+    };
+    let restore = || provision(bridge::hytale::ServerPackage::Restore { id });
+    step("refuse an unavailable rollback without locking the server");
+    assert!(restore().unwrap().contains("No previous"));
     step("start it");
     let modal = ModalAction::default();
     backend_handle.send(MessageToBackend::StartHytaleServer {
@@ -246,6 +257,7 @@ fn main() {
         assert_eq!(stderr.0, "Error", "stderr is shown as errors");
     }
 
+    assert!(restore().unwrap().contains("Stop the server"));
     step("send a command");
     backend_handle.send(MessageToBackend::SendHytaleServerCommand {
         id,
@@ -510,6 +522,7 @@ fn main() {
     command("crash");
     let first = stopped().expect("a crash schedules a retry");
     assert!(first > Instant::now());
+    assert!(restore().unwrap().contains("cancel pending restarts"));
     wait(
         "automatic restart",
         Duration::from_secs(12),

@@ -503,6 +503,10 @@ pub enum MessageToBackend {
         source: PathBuf,
         modal_action: ModalAction,
     },
+    ProvisionHytaleServer {
+        package: crate::hytale::ServerPackage,
+        modal_action: ModalAction,
+    },
     StartHytaleServer {
         id: HytaleServerId,
         modal_action: ModalAction,

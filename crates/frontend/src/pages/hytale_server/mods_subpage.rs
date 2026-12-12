@@ -750,17 +750,20 @@ impl Render for HytaleModsSubpage {
                     .on_click(move |_, window, cx| crate::open_folder(&mods_dir, window, cx)),
             );
 
+        // The same borderless search row as Minecraft's content list
         let filter_bar = h_flex()
             .gap_3()
-            .p_2()
+            .px_2()
+            .pr_3()
             .border_b_1()
             .border_color(theme.border)
             .child(
                 div().flex_1().child(
                     Input::new(&self.search)
-                        .small()
+                        .prefix(Icon::new(PandoraIcon::Search).text_color(theme.muted_foreground))
                         .cleanable(true)
-                        .prefix(Icon::new(PandoraIcon::Search).size_4()),
+                        .p_0()
+                        .appearance(false),
                 ),
             )
             .child(self.render_sort_menu(cx))

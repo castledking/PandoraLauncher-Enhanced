@@ -1801,10 +1801,13 @@ impl BackendState {
             },
             MessageToBackend::StartHytaleServer { id, modal_action } => {
                 // Awaited here like StartServer: resolving Java isn't Send
-                self.start_hytale_server(id, modal_action).await;
+                self.start_hytale_server(id, modal_action, false).await;
             },
             MessageToBackend::StopHytaleServer { id } => {
                 self.stop_hytale_server(id);
+            },
+            MessageToBackend::CancelHytaleAutoRestart { id, retry_at } => {
+                self.cancel_hytale_auto_restart(id, retry_at);
             },
             MessageToBackend::RestartHytaleServer { id, modal_action } => {
                 self.restart_hytale_server(id, modal_action);

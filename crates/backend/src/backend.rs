@@ -635,6 +635,7 @@ impl BackendState {
                     self.check_child_processes();
                 },
                 _ = interval.tick() => {
+                    self.retry_due_hytale_server().await;
                     self.handle_tick();
                 }
             }

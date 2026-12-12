@@ -6,7 +6,7 @@ use std::{
     net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bridge::{
@@ -47,11 +47,12 @@ pub struct HytaleServersPage {
     selected: Option<HytaleServerId>,
     /// The console on screen, and which server it shows.
     console: Option<(HytaleServerId, Entity<GameOutputRoot>)>,
-    /// Whether `console` follows the session running now, as opposed to showing the last one.
-    attached: bool,
+    /// Server requested by the attach task, and whether it was running on the last update.
+    attached: Option<(HytaleServerId, bool)>,
     command_input: Entity<InputState>,
     /// The device code last put on the clipboard, and how, shown for [`COPIED_FOR`].
     copied: Option<(HytaleServerId, Arc<str>, CopiedFrom)>,
+    countdown: Option<Task<()>>,
     _attach_task: Task<()>,
     _copied_task: Task<()>,
     _subscriptions: Vec<Subscription>,
@@ -88,9 +89,10 @@ impl HytaleServersPage {
             data: data.clone(),
             selected: None,
             console: None,
-            attached: false,
+            attached: None,
             command_input,
             copied: None,
+            countdown: None,
             _attach_task: Task::ready(()),
             _copied_task: Task::ready(()),
             _subscriptions: subscriptions,
@@ -213,33 +215,46 @@ impl HytaleServersPage {
     /// its last session on screen until it starts again.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let servers = self.servers(cx);
+        // A single repaint timer for all visible countdowns. Only the backend starts processes.
+        if !servers.iter().any(|server| server.retry_at.is_some()) {
+            self.countdown = None;
+        } else if self.countdown.is_none() {
+            self.countdown = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            }));
+        }
         if !self.selected.is_some_and(|id| servers.iter().any(|server| server.id == id)) {
             self.selected = servers.first().map(|server| server.id);
         }
         let Some(server) = self.selected_server(cx) else {
             self.console = None;
-            self.attached = false;
+            self.attached = None;
+            self._attach_task = Task::ready(());
             return;
         };
 
-        if self.console.as_ref().is_some_and(|(id, _)| *id != server.id) {
-            self.console = None;
-            self.attached = false;
-        }
-
         let running = matches!(server.status, InstanceStatus::Running | InstanceStatus::Stopping);
-        if !running {
-            self.attached = false;
-            return;
+        let previous = self.attached.replace((server.id, running));
+        if let Some((id, was_running)) = previous
+            && id == server.id
+        {
+            // Keep the live subscription through shutdown for the last lines. A new
+            // launch gets fresh scrollback, including the crash if it was a retry.
+            if !running || was_running {
+                return;
+            }
+        } else {
+            self.console = None;
         }
-        if self.attached {
-            return;
-        }
-        self.attached = true;
-        self.attach(server.id, window, cx);
+        self.attach(server.id, running, window, cx);
     }
 
-    fn attach(&mut self, id: HytaleServerId, window: &mut Window, cx: &mut Context<Self>) {
+    fn attach(&mut self, id: HytaleServerId, running: bool, window: &mut Window, cx: &mut Context<Self>) {
         let (send, recv) = tokio::sync::oneshot::channel();
         self.data
             .backend_handle
@@ -249,6 +264,11 @@ impl HytaleServersPage {
             let Ok((history, mut live)) = recv.await else {
                 return;
             };
+
+            // Reopening a stopped server should still show its crash and any cancellation.
+            if !running && history.is_empty() {
+                return;
+            }
 
             // GameOutput reads one receiver, so the scrollback goes in ahead of the live lines
             let (forward, receiver) = tokio::sync::mpsc::unbounded_channel::<GameOutputMsg>();
@@ -384,7 +404,23 @@ impl HytaleServersPage {
                             .child(subtitle),
                     ),
             )
-            .child(status_pill(server.status, cx))
+            .map(|row| {
+                if let Some(retry_at) = server.retry_at {
+                    let remaining = retry_at.saturating_duration_since(Instant::now()).as_secs_f32().ceil() as u64;
+                    let backend_handle = self.data.backend_handle.clone();
+                    row.child(
+                        Button::new(("hytale-cancel-retry", id.0))
+                            .small()
+                            .warning()
+                            .label(t::hytale::server::cancel_restart(&remaining.to_string()))
+                            .on_click(move |_, _, _| {
+                                backend_handle.send(MessageToBackend::CancelHytaleAutoRestart { id, retry_at });
+                            }),
+                    )
+                } else {
+                    row.child(status_pill(server.status, cx))
+                }
+            })
             .child(power)
             .when(server.status == InstanceStatus::Running, |this| {
                 this.child(
@@ -914,6 +950,7 @@ struct SettingsState {
     java_enabled: bool,
     java_path: Option<Arc<Path>>,
     use_aot_cache: bool,
+    auto_restart: bool,
     port_input: Entity<InputState>,
     address_input: Entity<InputState>,
     /// The public details from the server's own `config.json`, read once the dialog is open.
@@ -1050,6 +1087,12 @@ impl SettingsState {
     fn settings(&self, server: &HytaleServerSummary, cx: &App) -> HytaleServerSettings {
         let configuration = &server.configuration;
         let memory = match self.memory_values(cx) {
+            // Don't add memory overrides when saving only the crash policy on a legacy record.
+            Some((DEFAULT_MIN_MEMORY, DEFAULT_MAX_MEMORY))
+                if !self.memory_enabled && configuration.memory.is_none() =>
+            {
+                None
+            },
             Some((min, max)) => Some(InstanceMemoryConfiguration {
                 enabled: self.memory_enabled,
                 min,
@@ -1078,6 +1121,7 @@ impl SettingsState {
             jvm_flags,
             jvm_binary,
             use_aot_cache: self.use_aot_cache,
+            auto_restart: self.auto_restart,
             port: parse_port(&self.port_input.read(cx).value()).ok().flatten(),
             bind_address: parse_address(&self.address_input.read(cx).value()).ok().flatten(),
         }
@@ -1514,10 +1558,32 @@ impl SettingsState {
             .children(error_text(errors.port))
             .children(error_text(errors.address));
 
+        let recovery = h_flex()
+            .gap_4()
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().text_sm().child(t::server::settings::auto_restart()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(t::hytale::server::auto_restart_desc()),
+                    ),
+            )
+            .child(Switch::new("hytale-auto-restart").checked(self.auto_restart).on_click(cx.listener(
+                |this, value: &bool, _, cx| {
+                    this.auto_restart = *value;
+                    cx.notify();
+                },
+            )));
+
         let content = v_flex()
             .gap_4()
             .when(running, |this| this.child(note(false, t::hytale::server::settings_running().into())))
             .child(name)
+            .child(recovery)
             .child(details)
             .child(memory)
             .child(java)
@@ -1651,6 +1717,7 @@ pub fn open_settings_dialog(data: &DataEntities, id: HytaleServerId, window: &mu
             java_enabled: jvm_binary.enabled,
             java_path: jvm_binary.path.clone(),
             use_aot_cache: configuration.use_aot_cache,
+            auto_restart: configuration.auto_restart,
             port_input,
             address_input,
             properties: PropertiesLoad::Loading,

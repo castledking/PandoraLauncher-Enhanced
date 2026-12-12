@@ -6270,7 +6270,11 @@ en = "Server settings"
 [hytale.server.settings_title]
 en = "${name: &str} settings"
 [hytale.server.settings_running]
-en = "The server is running. Changes take effect the next time it starts."
+en = "Restart on crash takes effect when saved. Other changes apply on the next start."
+[hytale.server.auto_restart_desc]
+en = "While Pandora is open, retry after 5, 15 and 30 seconds. Five minutes of uptime resets the limit. Stops and updates stay offline."
+[hytale.server.cancel_restart]
+en = "Cancel restart (${seconds: &str}s)"
 [hytale.server.rename_stopped]
 en = "Stop the server to rename it."
 [hytale.server.memory_desc]

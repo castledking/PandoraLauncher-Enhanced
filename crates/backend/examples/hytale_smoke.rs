@@ -59,6 +59,7 @@ while IFS= read -r line; do
       echo "[AbstractCommand] Waiting for authorization (expires in 600 seconds)..."
       echo "access_token=private-smoke-value" >&2 ;;
     "/auth status") echo "Authentication successful! Mode: OAUTH_DEVICE" ;;
+    update) exit 8 ;;
     crash) exit 3 ;;
   esac
 done
@@ -469,6 +470,112 @@ fn main() {
     });
     assert!(printed("The server stopped (exitcode=3)")());
     seen.lock().unwrap().errors.clear();
+
+    assert!(server("prepared").unwrap().retry_at.is_none());
+    let start_prepared = || {
+        let modal = ModalAction::default();
+        backend_handle.send(MessageToBackend::StartHytaleServer {
+            id,
+            modal_action: modal.clone(),
+        });
+        assert_eq!(finish("start", &modal, Duration::from_secs(30)), None);
+        wait("running", Duration::from_secs(10), status_is("prepared", InstanceStatus::Running));
+    };
+    let enable_recovery = |enabled| {
+        let current = server("prepared").unwrap();
+        let mut settings = HytaleServerSettings::of(current.name, &current.configuration);
+        settings.auto_restart = enabled;
+        assert_eq!(save(id, settings), None);
+        let record = read_record(&prepared);
+        assert_eq!(record.get("auto_restart").and_then(|v| v.as_bool()).unwrap_or(false), enabled);
+        wait("recovery setting applied", Duration::from_secs(5), {
+            let seen = seen.clone();
+            Box::new(move || {
+                seen.lock()
+                    .unwrap()
+                    .servers
+                    .iter()
+                    .any(|s| s.id == id && s.configuration.auto_restart == enabled)
+            })
+        });
+    };
+    let stopped = || {
+        wait("offline", Duration::from_secs(10), status_is("prepared", InstanceStatus::NotRunning));
+        server("prepared").unwrap().retry_at
+    };
+
+    step("enable crash recovery while running, then let it restart");
+    start_prepared();
+    enable_recovery(true);
+    command("crash");
+    let first = stopped().expect("a crash schedules a retry");
+    assert!(first > Instant::now());
+    wait(
+        "automatic restart",
+        Duration::from_secs(12),
+        status_is("prepared", InstanceStatus::Running),
+    );
+    assert!(Instant::now() >= first);
+    assert!(server("prepared").unwrap().retry_at.is_none());
+    let (send, recv) = tokio::sync::oneshot::channel();
+    backend_handle.send(MessageToBackend::SubscribeHytaleServerConsole { id, channel: send });
+    assert!(
+        helper
+            .block_on(recv)
+            .unwrap()
+            .0
+            .iter()
+            .any(|msg| msg.text.iter().any(|line| line.contains("exitcode=3")))
+    );
+
+    step("a second crash backs off, and only its own cancel button can cancel it");
+    command("crash");
+    let second = stopped().unwrap();
+    assert!(second.saturating_duration_since(Instant::now()) > Duration::from_secs(10));
+    backend_handle.send(MessageToBackend::CancelHytaleAutoRestart { id, retry_at: first });
+    // A round trip through the handler makes sure the stale message has been handled.
+    let _ = console(id);
+    assert_eq!(server("prepared").unwrap().retry_at, Some(second));
+    backend_handle.send(MessageToBackend::CancelHytaleAutoRestart { id, retry_at: second });
+    wait("cancelled", Duration::from_secs(5), {
+        let seen = seen.clone();
+        Box::new(move || seen.lock().unwrap().servers.iter().any(|s| s.id == id && s.retry_at.is_none()))
+    });
+    assert!(server("prepared").unwrap().configuration.auto_restart);
+
+    step("manual start supersedes the countdown, and disabling recovery clears it");
+    start_prepared();
+    command("crash");
+    let cancelled = stopped().unwrap();
+    start_prepared();
+    backend_handle.send(MessageToBackend::CancelHytaleAutoRestart {
+        id,
+        retry_at: cancelled,
+    });
+    command("say still running");
+    wait(
+        "previous cancellation cannot stop a new process",
+        Duration::from_secs(5),
+        printed("got=say still running"),
+    );
+    command("crash");
+    assert!(stopped().is_some());
+    enable_recovery(false);
+    assert!(server("prepared").unwrap().retry_at.is_none());
+
+    step("clean console stop, Stop button and updater exit never auto-restart");
+    enable_recovery(true);
+    start_prepared();
+    command("stop");
+    assert!(stopped().is_none());
+    start_prepared();
+    backend_handle.send(MessageToBackend::StopHytaleServer { id });
+    assert!(stopped().is_none());
+    start_prepared();
+    command("update");
+    assert!(stopped().is_none());
+    wait("update recognized", Duration::from_secs(5), printed("Update requested"));
+    assert!(seen.lock().unwrap().errors.is_empty());
 
     step(&format!("a server that ignores stop is terminated after {}s", hytale::STOP_GRACE_SECONDS));
     std::fs::write(prepared.join(hytale::GAME_DIR).join(hytale::SERVER_DIR).join("ignore-stop"), b"").unwrap();

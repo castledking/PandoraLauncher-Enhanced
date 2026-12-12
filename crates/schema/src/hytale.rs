@@ -77,6 +77,10 @@ pub struct HytaleServerConfiguration {
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub use_aot_cache: bool,
 
+    /// Launcher policy, separate from the server's own updater and config.json.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_restart: bool,
+
     /// The UDP port to listen on, when it isn't [`DEFAULT_PORT`]. The port isn't in the server's
     /// own `config.json`: it's given on the command line (see [`bind_argument`]).
     #[serde(default, skip_serializing_if = "crate::skip_if_none")]
@@ -107,6 +111,7 @@ impl Default for HytaleServerConfiguration {
             jvm_flags: None,
             jvm_binary: None,
             use_aot_cache: true,
+            auto_restart: false,
             port: None,
             bind_address: None,
         }
@@ -359,5 +364,12 @@ mod tests {
 
         let loaded: HytaleServerConfiguration = serde_json::from_str("{}").unwrap();
         assert_eq!(loaded, HytaleServerConfiguration::default());
+        assert!(!loaded.auto_restart);
+        let enabled = HytaleServerConfiguration {
+            auto_restart: true,
+            ..loaded
+        };
+        let saved = serde_json::to_string(&enabled).unwrap();
+        assert_eq!(serde_json::from_str::<HytaleServerConfiguration>(&saved).unwrap(), enabled);
     }
 }

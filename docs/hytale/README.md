@@ -12,6 +12,14 @@ Phase 1 introduces game-aware navigation and a Hytale preview. Minecraft remains
 
 The guided controls have been tested with simulated prompts. The owner's successful playtest used the earlier manual console flow. See [verification](TEST_PLAN.md).
 
+## Restart on crash
+
+In **Hytale → Servers**, open the server’s gear button, turn on **Restart on crash** and save. The preference is off by default. It applies immediately, including to a running server.
+
+Keep Pandora open. After a crash, the server card counts down to a retry. **Cancel restart** skips that retry and leaves the setting on. **Start** launches immediately. Consecutive crashes wait 5, 15 and 30 seconds. After three retries, check the console and start manually. A manual start or five minutes of uptime resets the limit.
+
+A clean exit, a requested shutdown or an update request leaves the server offline. Pandora cannot apply staged Hytale updates yet.
+
 | Document | Contents |
 | --- | --- |
 | [Repository audit](REPOSITORY_AUDIT.md) | Existing Rust modules, fork behavior and reuse opportunities |

@@ -88,6 +88,8 @@ pub struct HytaleServerSummary {
     /// The server's working directory, where it keeps its configuration, saves and logs.
     pub server_dir: Arc<Path>,
     pub status: InstanceStatus,
+    /// A crash retry is cancellable until the next launch starts. Never persisted.
+    pub retry_at: Option<std::time::Instant>,
     pub device_code: Option<HytaleDeviceCode>,
     pub configuration: HytaleServerConfiguration,
     /// Whether the official server files are in place. False when they were removed or moved,
@@ -105,6 +107,7 @@ pub struct HytaleServerSettings {
     pub jvm_flags: Option<InstanceJvmFlagsConfiguration>,
     pub jvm_binary: Option<InstanceJvmBinaryConfiguration>,
     pub use_aot_cache: bool,
+    pub auto_restart: bool,
     pub port: Option<u16>,
     pub bind_address: Option<IpAddr>,
 }
@@ -117,6 +120,7 @@ impl HytaleServerSettings {
             jvm_flags: configuration.jvm_flags.clone(),
             jvm_binary: configuration.jvm_binary.clone(),
             use_aot_cache: configuration.use_aot_cache,
+            auto_restart: configuration.auto_restart,
             port: configuration.port,
             bind_address: configuration.bind_address,
         }
@@ -129,6 +133,7 @@ impl HytaleServerSettings {
             jvm_flags: self.jvm_flags.clone(),
             jvm_binary: self.jvm_binary.clone(),
             use_aot_cache: self.use_aot_cache,
+            auto_restart: self.auto_restart,
             port: self.port,
             bind_address: self.bind_address,
             ..configuration.clone()

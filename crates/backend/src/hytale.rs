@@ -8,6 +8,9 @@
 
 mod auth;
 mod properties;
+mod recovery;
+
+use recovery::{Outcome, Recovery};
 
 use std::{
     path::{Path, PathBuf},
@@ -66,9 +69,11 @@ struct HytaleServerEntry {
     /// Between asking to start and the process existing: Java is being prepared.
     starting: bool,
     running: Option<RunningHytaleServer>,
+    recovery: Recovery,
 }
 
 struct RunningHytaleServer {
+    started: Instant,
     /// Taken out only to kill it.
     process: Option<PandoraProcess>,
     stdin: Option<std::io::PipeWriter>,
@@ -143,6 +148,7 @@ impl HytaleServerEntry {
             root_path: self.root.clone(),
             server_dir: self.server_dir().into(),
             status: self.status(),
+            retry_at: self.recovery.retry_at,
             device_code: self.running.as_ref().and_then(|r| r.login.lock().code.clone()),
             configuration: self.configuration.clone(),
             files_present: self.files().is_some(),
@@ -165,6 +171,7 @@ impl HytaleServers {
                 configuration,
                 starting: false,
                 running: None,
+                recovery: Recovery::default(),
             },
         );
         id
@@ -364,8 +371,48 @@ impl BackendState {
         Ok(())
     }
 
+    /// Called only on normal backend ticks, never on the final shutdown tick. Start one
+    /// due server per tick so other commands can run between Java runtime resolutions.
+    pub(crate) async fn retry_due_hytale_server(self: &Arc<Self>) {
+        if self.should_quit.load(Ordering::Relaxed) {
+            return;
+        }
+        let now = Instant::now();
+        let due =
+            self.hytale.entries.lock().iter().find_map(|(&id, entry)| {
+                entry.recovery.retry_at.filter(|at| *at <= now).map(|_| (id, entry.name.clone()))
+            });
+        if let Some((id, name)) = due {
+            let action = ModalAction::default();
+            self.start_hytale_server(id, action.clone(), true).await;
+            if let Some(error) = action.get_error_message() {
+                self.send.send_error(format!("Unable to restart Hytale server '{name}': {error}"));
+            }
+        }
+    }
+
+    pub(crate) fn cancel_hytale_auto_restart(&self, id: HytaleServerId, retry_at: Instant) {
+        {
+            let mut entries = self.hytale.entries.lock();
+            let Some(entry) = entries.get_mut(&id) else { return };
+            if entry.recovery.retry_at != Some(retry_at) {
+                return;
+            }
+            entry.recovery = Recovery::default();
+        }
+        self.hytale.console(id, |console| {
+            console.push(launcher_line(GameOutputLogLevel::Info, "[Pandora] Automatic restart cancelled".into()))
+        });
+        self.send_hytale_servers();
+    }
+
     /// Starts a server with the managed Java 25, or the Java its settings name.
-    pub(crate) async fn start_hytale_server(self: &Arc<Self>, id: HytaleServerId, modal_action: ModalAction) {
+    pub(crate) async fn start_hytale_server(
+        self: &Arc<Self>,
+        id: HytaleServerId,
+        modal_action: ModalAction,
+        automatic: bool,
+    ) {
         let prepared = {
             let mut entries = self.hytale.entries.lock();
             let Some(entry) = entries.get_mut(&id) else {
@@ -376,6 +423,11 @@ impl BackendState {
                 modal_action.set_finished();
                 return;
             }
+            if automatic {
+                entry.recovery.retry_at = None;
+            } else {
+                entry.recovery = Recovery::default();
+            }
             let Some(files) = entry.files() else {
                 modal_action.set_finished_with_error(
                     format!(
@@ -384,6 +436,8 @@ impl BackendState {
                     )
                     .into(),
                 );
+                drop(entries);
+                self.send_hytale_servers();
                 return;
             };
             entry.starting = true;
@@ -392,7 +446,9 @@ impl BackendState {
         self.send_hytale_servers();
 
         let (name, configuration, files) = prepared;
-        let result = self.spawn_hytale_server(id, &name, &configuration, &files, &modal_action).await;
+        let result = self
+            .spawn_hytale_server(id, &name, &configuration, &files, &modal_action, automatic)
+            .await;
 
         if let Some(entry) = self.hytale.entries.lock().get_mut(&id) {
             entry.starting = false;
@@ -416,6 +472,7 @@ impl BackendState {
         configuration: &HytaleServerConfiguration,
         files: &HytaleServerFiles,
         modal_action: &ModalAction,
+        automatic: bool,
     ) -> Result<(), String> {
         let java = self.resolve_hytale_java(configuration, modal_action).await?;
 
@@ -441,8 +498,10 @@ impl BackendState {
 
         log::info!("Started Hytale server {name} (pid {})", child.process.id());
 
-        // A new session starts a fresh scrollback, keeping whoever is watching subscribed
-        self.hytale.console(id, |console| console.history.clear());
+        // Retain the crash context across retries, including for a newly attached console.
+        if !automatic {
+            self.hytale.console(id, |console| console.history.clear());
+        }
 
         let output = child
             .stdout
@@ -452,6 +511,7 @@ impl BackendState {
         let login = Arc::new(Mutex::new(auth::DeviceLogin::default()));
         if let Some(entry) = self.hytale.entries.lock().get_mut(&id) {
             entry.running = Some(RunningHytaleServer {
+                started: Instant::now(),
                 login: login.clone(),
                 process: Some(child.process),
                 stdin: child.stdin.take(),
@@ -605,6 +665,7 @@ impl BackendState {
     ) {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let history = self.hytale.console(id, |console| {
+            console.subscribers.retain(|tx| !tx.is_closed());
             console.subscribers.push(sender);
             console.history.iter().cloned().collect::<Vec<_>>()
         });
@@ -659,6 +720,9 @@ impl BackendState {
         crate::fs::write_safe(&entry.root.join(RECORD), &record)
             .map_err(|err| format!("Unable to save the server's settings: {err}"))?;
         entry.configuration = configuration;
+        if !entry.configuration.auto_restart {
+            entry.recovery = Recovery::default();
+        }
 
         if let Some(new_root) = new_root {
             std::fs::rename(&entry.root, &new_root)
@@ -749,27 +813,34 @@ impl BackendState {
                 expired |= running.login.lock().expire(now);
                 let Some(process) = running.process.as_mut() else {
                     // Killed: nothing to wait for any more
-                    exited.push((*id, entry.name.clone(), None, true, running.restart.take()));
+                    exited.push((*id, entry.name.clone(), None, Outcome::Stopped, running.restart.take()));
                     entry.running = None;
                     continue;
                 };
 
                 match process.try_wait() {
                     Ok(Some(status)) => {
-                        exited.push((
-                            *id,
-                            entry.name.clone(),
-                            Some(status),
+                        let outcome = entry.recovery.after_exit(
+                            status.code(),
                             running.stop.is_some(),
-                            running.restart.take(),
-                        ));
+                            entry.configuration.auto_restart && !self.should_quit.load(Ordering::Relaxed),
+                            running.started,
+                            now,
+                        );
+                        exited.push((*id, entry.name.clone(), Some(status), outcome, running.restart.take()));
                         entry.running = None;
                         continue;
                     },
                     Ok(None) => {},
                     Err(err) => {
                         log::error!("Unable to wait for Hytale server {}: {err}", entry.name);
-                        exited.push((*id, entry.name.clone(), None, running.stop.is_some(), running.restart.take()));
+                        // A failed wait does not establish that the port or world is free.
+                        let outcome = if running.stop.is_some() {
+                            Outcome::Stopped
+                        } else {
+                            Outcome::Failed
+                        };
+                        exited.push((*id, entry.name.clone(), None, outcome, running.restart.take()));
                         entry.running = None;
                         continue;
                     },
@@ -799,16 +870,36 @@ impl BackendState {
         }
 
         if expired || !exited.is_empty() {
-            for (id, name, status, stopping, restart) in exited {
-                let message = match status {
+            for (id, name, status, outcome, restart) in exited {
+                let mut message = match status {
                     Some(status) => format!("[Pandora] The server stopped ({status})"),
                     None => "[Pandora] The server stopped".to_string(),
                 };
-                let failed = !stopping && !status.is_some_and(|status| status.success());
-                let level = if failed {
-                    GameOutputLogLevel::Error
-                } else {
-                    GameOutputLogLevel::Info
+                let level = match outcome {
+                    Outcome::Stopped => GameOutputLogLevel::Info,
+                    Outcome::Retry(seconds) => {
+                        message.push_str(&format!(". Restarting in {seconds}s"));
+                        self.send
+                            .send_warning(format!("Hytale server '{name}' crashed. Restarting in {seconds}s"));
+                        GameOutputLogLevel::Error
+                    },
+                    Outcome::Update => {
+                        message.push_str(". Update requested. Pandora cannot apply staged updates yet.");
+                        self.send.send_warning(format!(
+                            "Hytale server '{name}' requested an update. Automatic restart skipped."
+                        ));
+                        GameOutputLogLevel::Info
+                    },
+                    Outcome::Failed | Outcome::Exhausted => {
+                        let detail = if outcome == Outcome::Exhausted {
+                            ". Automatic restart limit reached. Check the console before starting manually."
+                        } else {
+                            ""
+                        };
+                        message.push_str(detail);
+                        self.send.send_error(format!("Hytale server '{name}' stopped unexpectedly{detail}"));
+                        GameOutputLogLevel::Error
+                    },
                 };
                 self.hytale.console(id, |console| console.push(launcher_line(level, message)));
                 if let Some(modal_action) = restart {
@@ -818,9 +909,6 @@ impl BackendState {
                     } else {
                         modal_action.set_finished_with_error("Restart requires a clean server shutdown".into());
                     }
-                }
-                if failed {
-                    self.send.send_error(format!("Hytale server '{name}' stopped unexpectedly"));
                 }
             }
             self.send_hytale_servers();

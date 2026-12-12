@@ -511,6 +511,11 @@ pub enum MessageToBackend {
     StopHytaleServer {
         id: HytaleServerId,
     },
+    /// Only cancel the indicated countdown. A stale click must never stop a new process.
+    CancelHytaleAutoRestart {
+        id: HytaleServerId,
+        retry_at: std::time::Instant,
+    },
     RestartHytaleServer {
         id: HytaleServerId,
         modal_action: ModalAction,

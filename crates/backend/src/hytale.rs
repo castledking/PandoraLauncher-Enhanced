@@ -8,6 +8,7 @@
 
 mod auth;
 mod backup;
+mod content;
 mod downloader;
 mod java;
 mod mods;

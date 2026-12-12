@@ -172,6 +172,8 @@ pub struct HytaleMod {
     /// Whether the server loads it, from its `config.json` and the mod's own default.
     pub enabled: bool,
     pub problems: Arc<[HytaleModProblem]>,
+    /// The project it came from, when Pandora installed it or an update check recognised it.
+    pub origin: Option<HytaleModOrigin>,
 }
 
 /// The plugins and asset packs a server has.
@@ -198,6 +200,123 @@ pub enum HytaleModChange {
     },
     /// Deletes a `.jar` or `.zip` package. Its data folder stays.
     Remove { file_name: Arc<str> },
+    /// Downloads the file of a project that best suits the server's version and adds it as `Add`
+    /// does.
+    Install {
+        source: HytaleContentSource,
+        project_id: Arc<str>,
+    },
+    /// Replaces installed packages with the newer files an update check found.
+    Update {
+        updates: Arc<[HytaleModUpdate]>,
+    },
+}
+
+/// A site Hytale mods can be installed from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HytaleContentSource {
+    #[default]
+    Curseforge,
+    Modtale,
+}
+
+impl HytaleContentSource {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Curseforge => "CurseForge",
+            Self::Modtale => "Modtale",
+        }
+    }
+
+    /// The kinds of mods the site can be searched for.
+    pub fn kinds(self) -> &'static [HytaleContentKind] {
+        match self {
+            Self::Curseforge => &[HytaleContentKind::Mods],
+            Self::Modtale => &[
+                HytaleContentKind::Mods,
+                HytaleContentKind::DataPacks,
+                HytaleContentKind::ArtPacks,
+            ],
+        }
+    }
+}
+
+/// What to search for. Every kind goes in a server's `mods` folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum HytaleContentKind {
+    /// CurseForge's mods, plugins and asset packs both, or Modtale's plugins.
+    #[default]
+    Mods,
+    /// Modtale's data packs, which are asset packs.
+    DataPacks,
+    /// Modtale's art packs, which are asset packs too.
+    ArtPacks,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum HytaleContentSort {
+    /// CurseForge has no relevance order, so it sorts by popularity.
+    #[default]
+    Relevance,
+    Downloads,
+    Updated,
+    Newest,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct HytaleContentQuery {
+    pub source: HytaleContentSource,
+    pub search: Arc<str>,
+    pub kind: HytaleContentKind,
+    pub sort: HytaleContentSort,
+    /// Which page of results, counted from 0.
+    pub page: u32,
+}
+
+/// A project found on CurseForge or Modtale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HytaleContentHit {
+    pub source: HytaleContentSource,
+    /// CurseForge's project number or Modtale's UUID, as text.
+    pub project_id: Arc<str>,
+    pub title: Arc<str>,
+    pub summary: Arc<str>,
+    pub authors: Arc<str>,
+    pub icon_url: Option<Arc<str>>,
+    pub downloads: u64,
+    /// The project's page on the site.
+    pub page_url: Arc<str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HytaleContentResults {
+    pub hits: Arc<[HytaleContentHit]>,
+    /// How many projects match in all.
+    pub total: u64,
+    /// How many hits a full page has.
+    pub page_size: u32,
+}
+
+/// The project a mod's file came from, as Pandora recorded when it installed the file or as
+/// CurseForge recognised it by fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HytaleModOrigin {
+    pub source: HytaleContentSource,
+    pub project_id: Arc<str>,
+}
+
+/// A newer file for an installed mod.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HytaleModUpdate {
+    /// The installed package it replaces.
+    pub file_name: Arc<str>,
+    pub source: HytaleContentSource,
+    pub project_id: Arc<str>,
+    /// CurseForge's file number or Modtale's version number, which the backend downloads it by.
+    pub file_id: Arc<str>,
+    /// The new version, or the new file's name when the site gives no version, to show.
+    pub label: Arc<str>,
 }
 
 /// Identifies a Hytale server for as long as the launcher runs. Not saved anywhere.

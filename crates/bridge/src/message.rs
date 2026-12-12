@@ -28,8 +28,9 @@ use crate::{
     account::Account,
     game_output::GameOutputLogLevel,
     hytale::{
-        HytaleConfigRevision, HytaleModChange, HytaleModList, HytalePropertiesPatch, HytaleServerId,
-        HytaleServerPropertiesFile, HytaleServerSettings, HytaleServerSummary,
+        HytaleConfigRevision, HytaleContentQuery, HytaleContentResults, HytaleModChange, HytaleModList,
+        HytaleModUpdate, HytalePropertiesPatch, HytaleServerId, HytaleServerPropertiesFile, HytaleServerSettings,
+        HytaleServerSummary,
     },
     import::{ImportFromOtherLauncherJob, OtherLauncher},
     install::ContentInstall,
@@ -573,6 +574,17 @@ pub enum MessageToBackend {
         id: HytaleServerId,
         change: HytaleModChange,
         channel: tokio::sync::oneshot::Sender<Result<HytaleModList, Arc<str>>>,
+    },
+    /// Searches CurseForge or Modtale for Hytale mods.
+    SearchHytaleContent {
+        query: HytaleContentQuery,
+        channel: tokio::sync::oneshot::Sender<Result<HytaleContentResults, Arc<str>>>,
+    },
+    /// Looks for newer files of a Hytale server's mods that suit its version: on CurseForge by
+    /// fingerprint, and on Modtale for the mods Pandora installed from there.
+    CheckHytaleModUpdates {
+        id: HytaleServerId,
+        channel: tokio::sync::oneshot::Sender<Result<Arc<[HytaleModUpdate]>, Arc<str>>>,
     },
     /// Removes a stopped server, with its saves and files.
     DeleteHytaleServer {

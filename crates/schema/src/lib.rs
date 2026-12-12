@@ -24,6 +24,7 @@ pub mod maven;
 pub mod minecraft_profile;
 pub mod modification;
 pub mod modrinth;
+pub mod modtale;
 pub mod mrpack;
 pub mod pandora_update;
 pub mod quickplay;

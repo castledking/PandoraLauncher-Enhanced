@@ -34,7 +34,7 @@ use serde_json::{Map, Value};
 use zip::ZipArchive;
 
 use self::version::{Range, Version};
-use super::properties;
+use super::{content, properties};
 use crate::BackendState;
 
 pub const MODS_DIR: &str = "mods";
@@ -181,8 +181,6 @@ fn read_manifest(path: &Path, package: Package) -> Result<Manifest, String> {
     Ok(manifest)
 }
 
-/// `Implementation-Version` from the server jar's own manifest: `0.8.1`, or `0.9.0-pre.1.1` for a
-/// pre-release.
 /// The version of the server in `server_dir`, read from its jar again only once the jar changes,
 /// since every server summary shows it.
 pub(super) fn installed_version(server_dir: &Path) -> Option<Arc<str>> {
@@ -202,6 +200,8 @@ pub(super) fn installed_version(server_dir: &Path) -> Option<Arc<str>> {
     version
 }
 
+/// `Implementation-Version` from the server jar's own manifest: `0.8.1`, or `0.9.0-pre.1.1` for a
+/// pre-release.
 fn server_version(server_dir: &Path) -> Option<String> {
     let mut archive = ZipArchive::new(File::open(server_dir.join(hytale::SERVER_JAR)).ok()?).ok()?;
     let entry = archive.by_name("META-INF/MANIFEST.MF").ok()?;
@@ -327,6 +327,7 @@ fn check(found: &[Found], switches: &properties::ModSwitches, server_version: Op
                         authors: Arc::from([]),
                         enabled: false,
                         problems: problems.into(),
+                        origin: None,
                     };
                 },
             };
@@ -390,11 +391,32 @@ fn check(found: &[Found], switches: &properties::ModSwitches, server_version: Op
                 authors: manifest.authors.iter().map(|author| author.as_str().into()).collect(),
                 enabled,
                 problems: problems.into(),
+                origin: None,
             }
         })
         .collect();
     mods.sort_by_cached_key(|m| (m.name.to_lowercase(), m.file_name.clone()));
     mods
+}
+
+/// Everything in the `mods` folder of the server in `root`, with the projects Pandora knows the
+/// packages came from.
+pub(super) fn list_in(root: &Path) -> Result<HytaleModList, String> {
+    let server_dir = root.join(hytale::GAME_DIR).join(hytale::SERVER_DIR);
+    let mut list = list(&server_dir)?;
+    content::attach_origins(root, &server_dir.join(MODS_DIR), &mut list);
+    Ok(list)
+}
+
+/// The `.jar` and `.zip` files in `mods` that Pandora may replace: not links, nor half-added
+/// copies.
+pub(super) fn package_files(mods: &Path) -> Result<Vec<String>, String> {
+    Ok(scan(mods)?
+        .into_iter()
+        .filter(|found| found.package != Package::Folder)
+        .filter(|found| mods.join(&found.file_name).symlink_metadata().is_ok_and(|meta| meta.is_file()))
+        .map(|found| found.file_name)
+        .collect())
 }
 
 /// Everything in the `mods` folder of the server working in `server_dir`.
@@ -449,9 +471,26 @@ fn remove(server_dir: &Path, file_name: &str) -> Result<(), String> {
     std::fs::remove_file(&path).map_err(|err| format!("Unable to remove {file_name}: {err}"))
 }
 
+/// Checks that the file at `path` is a package Pandora can put in a `mods` folder under its own
+/// name. Answers with that name and the mod's ID.
+fn check_package(path: &Path) -> Result<(&str, String), String> {
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| crate::fs::is_single_component_path_str(name) && !name.starts_with(ADDING_PREFIX))
+        .ok_or_else(|| format!("{} doesn't have a name Pandora can use", path.display()))?;
+    let package = Package::of_file(file_name)
+        .ok_or_else(|| format!("{file_name} isn't a Hytale mod. Plugins are .jar files and asset packs .zip files."))?;
+    if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+        return Err(format!("{file_name} isn't a file"));
+    }
+    let manifest = read_manifest(path, package).map_err(|err| format!("{file_name} isn't a Hytale mod. {err}."))?;
+    Ok((file_name, manifest.id.expect("read_manifest checks for an ID")))
+}
+
 /// Copies the packages at `paths` into `mods`, after checking every one of them. Answers with what
 /// was added. If one can't be copied, the ones copied before it are removed again.
-fn add(server_dir: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
+pub(super) fn add(server_dir: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
@@ -464,19 +503,7 @@ fn add(server_dir: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
 
     let mut adding = Vec::new();
     for path in paths {
-        let file_name = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| crate::fs::is_single_component_path_str(name) && !name.starts_with(ADDING_PREFIX))
-            .ok_or_else(|| format!("{} doesn't have a name Pandora can use", path.display()))?;
-        let package = Package::of_file(file_name).ok_or_else(|| {
-            format!("{file_name} isn't a Hytale mod. Plugins are .jar files and asset packs .zip files.")
-        })?;
-        if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
-            return Err(format!("{file_name} isn't a file"));
-        }
-        let manifest = read_manifest(path, package).map_err(|err| format!("{file_name} isn't a Hytale mod. {err}."))?;
-        let id = manifest.id.expect("read_manifest checks for an ID");
+        let (file_name, id) = check_package(path)?;
         if mods.join(file_name).symlink_metadata().is_ok()
             || adding.iter().any(|(_, name): &(&PathBuf, &str)| name.eq_ignore_ascii_case(file_name))
         {
@@ -518,13 +545,76 @@ fn add(server_dir: &Path, paths: &[PathBuf]) -> Result<Vec<String>, String> {
     Ok(added)
 }
 
-/// Clears copies left by an add that Pandora didn't get to finish.
-fn clear_partial(mods: &Path) {
+/// Puts the package at `path` in place of `old`, an installed package, as an update does. Answers
+/// with the new package's name. If it can't be put in place, `old` stays.
+pub(super) fn replace(server_dir: &Path, old: &str, path: &Path) -> Result<String, String> {
+    let mods = server_dir.join(MODS_DIR);
+    let (old_path, package) = listed(&mods, old)?;
+    if package == Package::Folder || !old_path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        return Err(format!("Pandora only replaces .jar and .zip files, and {old} isn't one"));
+    }
+    let (file_name, id) = check_package(path)?;
+    for found in scan(&mods)? {
+        if found.file_name == old {
+            continue;
+        }
+        if found.file_name.eq_ignore_ascii_case(file_name) {
+            return Err(format!(
+                "There's already a {file_name} in the mods folder. Remove it first to update {old}."
+            ));
+        }
+        if found.manifest.as_ref().is_ok_and(|manifest| manifest.id.as_deref() == Some(id.as_str())) {
+            return Err(format!(
+                "{file_name} is {id}, which {} already is. Remove {} first to update {old}.",
+                found.file_name, found.file_name
+            ));
+        }
+    }
+
+    let unique = uuid::Uuid::new_v4();
+    let partial = mods.join(format!("{ADDING_PREFIX}{unique}.part"));
+    let aside = mods.join(format!("{ADDING_PREFIX}{unique}.old"));
+    if let Err(err) = std::fs::copy(path, &partial) {
+        _ = std::fs::remove_file(&partial);
+        return Err(format!("Unable to copy {file_name} into the mods folder: {err}"));
+    }
+    if let Err(err) = std::fs::rename(&old_path, &aside) {
+        _ = std::fs::remove_file(&partial);
+        return Err(format!("Unable to move {old} out of the way: {err}"));
+    }
+    let placed = if mods.join(file_name).symlink_metadata().is_ok() {
+        Err(std::io::Error::from(ErrorKind::AlreadyExists))
+    } else {
+        std::fs::rename(&partial, mods.join(file_name))
+    };
+    if let Err(err) = placed {
+        _ = std::fs::remove_file(&partial);
+        return match std::fs::rename(&aside, &old_path) {
+            Ok(()) => Err(format!("Unable to put {file_name} in the mods folder: {err}")),
+            Err(undo) => Err(format!(
+                "Unable to put {file_name} in the mods folder: {err}. {old} couldn't be put back either ({undo}), \
+                 and is in the mods folder as {}.",
+                aside.file_name().unwrap_or_default().to_string_lossy()
+            )),
+        };
+    }
+    if let Err(err) = std::fs::remove_file(&aside) {
+        log::warn!("Unable to remove the replaced {old}: {err}");
+    }
+    Ok(file_name.to_owned())
+}
+
+/// Clears copies left by an add that Pandora didn't get to finish. A package an update moved aside
+/// (`.old`) stays, since it may be the only copy left.
+pub(super) fn clear_partial(mods: &Path) {
     let Ok(read_dir) = std::fs::read_dir(mods) else {
         return;
     };
     for entry in read_dir.flatten() {
-        let is_partial = entry.file_name().to_str().is_some_and(|name| name.starts_with(ADDING_PREFIX));
+        let is_partial = entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(ADDING_PREFIX) && name.ends_with(".part"));
         if is_partial && entry.file_type().is_ok_and(|kind| kind.is_file()) {
             _ = std::fs::remove_file(entry.path());
         }
@@ -533,14 +623,14 @@ fn clear_partial(mods: &Path) {
 
 impl BackendState {
     pub(crate) fn get_hytale_mods(&self, id: HytaleServerId) -> Result<HytaleModList, Arc<str>> {
-        let server_dir = self
+        let root = self
             .hytale
             .entries
             .lock()
             .get(&id)
-            .map(|entry| entry.server_dir())
+            .map(|entry| entry.root.clone())
             .ok_or("Unable to find that Hytale server")?;
-        list(&server_dir).map_err(Into::into)
+        list_in(&root).map_err(Into::into)
     }
 
     pub(crate) fn change_hytale_mods(
@@ -551,11 +641,11 @@ impl BackendState {
         let result = self.change_hytale_mods_locked(id, change);
         // Clears the busy state the file lock showed
         self.send_hytale_servers();
-        list(&result?).map_err(Into::into)
+        list_in(&result?).map_err(Into::into)
     }
 
-    /// Answers with the server's working directory, to list from afterwards.
-    fn change_hytale_mods_locked(&self, id: HytaleServerId, change: HytaleModChange) -> Result<PathBuf, Arc<str>> {
+    /// Answers with the server's folder, to list from afterwards.
+    fn change_hytale_mods_locked(&self, id: HytaleServerId, change: HytaleModChange) -> Result<Arc<Path>, Arc<str>> {
         let (root, _unlock) = self.lock_hytale_files(id).map_err(|err| Arc::<str>::from(err.to_string()))?;
         let server_dir = root.join(hytale::GAME_DIR).join(hytale::SERVER_DIR);
         if !server_dir.join(hytale::SERVER_JAR).is_file() {
@@ -576,10 +666,14 @@ impl BackendState {
             },
             HytaleModChange::Remove { file_name } => {
                 remove(&server_dir, &file_name)?;
+                content::forget_origin(&root, &file_name);
                 log::info!("Removed {file_name} from Hytale server {server}");
             },
+            HytaleModChange::Install { .. } | HytaleModChange::Update { .. } => {
+                return Err("Downloads are handled apart".into());
+            },
         }
-        Ok(server_dir)
+        Ok(root)
     }
 }
 
@@ -592,7 +686,7 @@ mod tests {
 
     use bridge::hytale::{HytaleModKind, HytaleModProblem};
 
-    use super::{ADDING_PREFIX, MODS_DIR, add, list, remove, set_enabled};
+    use super::{ADDING_PREFIX, MODS_DIR, add, clear_partial, list, remove, replace, set_enabled};
     use crate::hytale::properties::CONFIG_FILE;
 
     struct Folder(PathBuf);
@@ -804,6 +898,46 @@ mod tests {
         assert!(list.switches_error.unwrap().contains("older format"));
         assert!(set_enabled(&folder.server(), "walls-v2.jar", false).is_err());
         assert_eq!(folder.config(), r#"{"Version": 3}"#);
+    }
+
+    #[test]
+    fn updates_replace_one_package_or_leave_it_alone() {
+        let folder = Folder::new("replace");
+        let (mods, downloads) = (folder.mods(), folder.downloads());
+        archive(&mods.join("Walls-1.0.jar"), &[("manifest.json", &manifest("Castle", "Walls", ""))]);
+        archive(&mods.join("Banners.zip"), &[("manifest.json", &manifest("Castle", "Banners", ""))]);
+        archive(&downloads.join("Walls-2.0.jar"), &[("manifest.json", &manifest("Castle", "Walls", ""))]);
+        archive(&downloads.join("Banners.jar"), &[("manifest.json", &manifest("Castle", "Banners", ""))]);
+        archive(&downloads.join("Broken.jar"), &[("plugin.yml", "")]);
+        std::fs::create_dir(mods.join("Walls")).unwrap();
+
+        // A package that isn't a mod, or is another installed mod, leaves the old one in place
+        for bad in ["Broken.jar", "Banners.jar"] {
+            assert!(replace(&folder.server(), "Walls-1.0.jar", &downloads.join(bad)).is_err(), "{bad}");
+            assert!(mods.join("Walls-1.0.jar").is_file(), "{bad}");
+        }
+        // Folders aren't replaced, and only listed packages are
+        assert!(replace(&folder.server(), "Walls", &downloads.join("Walls-2.0.jar")).is_err());
+        assert!(replace(&folder.server(), "../Walls-1.0.jar", &downloads.join("Walls-2.0.jar")).is_err());
+
+        let added = replace(&folder.server(), "Walls-1.0.jar", &downloads.join("Walls-2.0.jar")).unwrap();
+        assert_eq!(added, "Walls-2.0.jar");
+        assert!(!mods.join("Walls-1.0.jar").exists());
+        assert!(mods.join("Walls-2.0.jar").is_file());
+        assert!(mods.join("Walls").is_dir(), "the plugin's data stays");
+        let leftovers: Vec<_> = std::fs::read_dir(&mods)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(ADDING_PREFIX))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        // A package an interrupted update moved aside is never cleared away
+        std::fs::write(mods.join(format!("{ADDING_PREFIX}1.old")), "only copy").unwrap();
+        std::fs::write(mods.join(format!("{ADDING_PREFIX}2.part")), "partial").unwrap();
+        clear_partial(&mods);
+        assert!(mods.join(format!("{ADDING_PREFIX}1.old")).exists());
+        assert!(!mods.join(format!("{ADDING_PREFIX}2.part")).exists());
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::{
 
 use auth::{credentials::AccountCredentials, models::MinecraftAccessToken, secret::PlatformSecretStorage};
 use bridge::{
+    hytale::HytaleModChange,
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
     instance::{ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceID},
     keep_alive::KeepAlive,
@@ -1862,7 +1863,19 @@ impl BackendState {
             },
             MessageToBackend::ChangeHytaleMods { id, change, channel } => {
                 let this = self.clone();
-                tokio::task::spawn_blocking(move || _ = channel.send(this.change_hytale_mods(id, change)));
+                if matches!(change, HytaleModChange::Install { .. } | HytaleModChange::Update { .. }) {
+                    tokio::spawn(async move { _ = channel.send(this.fetch_hytale_mods(id, change).await) });
+                } else {
+                    tokio::task::spawn_blocking(move || _ = channel.send(this.change_hytale_mods(id, change)));
+                }
+            },
+            MessageToBackend::SearchHytaleContent { query, channel } => {
+                let this = self.clone();
+                tokio::spawn(async move { _ = channel.send(this.search_hytale_content(query).await) });
+            },
+            MessageToBackend::CheckHytaleModUpdates { id, channel } => {
+                let this = self.clone();
+                tokio::spawn(async move { _ = channel.send(this.check_hytale_mod_updates(id).await) });
             },
             MessageToBackend::DeleteHytaleServer { id } => {
                 self.delete_hytale_server(id);

@@ -9,7 +9,10 @@ use gpui::{App, Entity, Global};
 use parking_lot::RwLock;
 
 use crate::entity::{
-    account::AccountEntries, hytale::HytaleServerEntries, instance::InstanceEntries, metadata::FrontendMetadata,
+    account::AccountEntries,
+    hytale::{HytaleAccountEntry, HytaleServerEntries},
+    instance::InstanceEntries,
+    metadata::FrontendMetadata,
 };
 
 pub mod account;
@@ -21,6 +24,7 @@ pub mod metadata;
 pub struct DataEntities {
     pub instances: Entity<InstanceEntries>,
     pub hytale_servers: Entity<HytaleServerEntries>,
+    pub hytale_account: Entity<HytaleAccountEntry>,
     pub metadata: Entity<FrontendMetadata>,
     pub accounts: Entity<AccountEntries>,
     pub backend_handle: BackendHandle,

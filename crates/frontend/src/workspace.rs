@@ -84,13 +84,13 @@ impl DiscoverProvider {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AccountProvider {
     Microsoft,
-    HytalePreview,
+    HytaleConnect,
 }
 
 pub fn account_provider(game: GameId) -> Option<AccountProvider> {
     match game {
         GameId::Minecraft => Some(AccountProvider::Microsoft),
-        GameId::Hytale => Some(AccountProvider::HytalePreview),
+        GameId::Hytale => Some(AccountProvider::HytaleConnect),
         GameId::Unsupported => None,
     }
 }
@@ -482,7 +482,7 @@ mod tests {
     #[test]
     fn hytale_uses_its_own_account_entry_point() {
         assert_eq!(account_provider(GameId::Minecraft), Some(AccountProvider::Microsoft));
-        assert_eq!(account_provider(GameId::Hytale), Some(AccountProvider::HytalePreview));
+        assert_eq!(account_provider(GameId::Hytale), Some(AccountProvider::HytaleConnect));
         assert_eq!(account_provider(GameId::Unsupported), None);
     }
 }

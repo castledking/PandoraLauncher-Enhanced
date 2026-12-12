@@ -27,7 +27,7 @@ use crate::{
     },
     entity::{
         DataEntities,
-        account::AccountExt,
+        account::{AccountExt, redact_username},
         instance::{
             InstanceAddedEvent, InstanceEntries, InstanceEntry, InstanceModifiedEvent, InstanceMovedToTopEvent,
             InstanceRemovedEvent,
@@ -65,6 +65,7 @@ pub struct LauncherUI {
     _instance_moved_to_top_subscription: Subscription,
     _window_activation_subscription: Subscription,
     _hytale_servers_subscription: Subscription,
+    _hytale_account_subscription: Subscription,
     /// Whether files from outside the launcher are being dragged over it.
     file_drag_active: bool,
 }
@@ -383,6 +384,9 @@ impl LauncherUI {
             }
         });
 
+        // The account button shows who's signed in to Hytale
+        let _hytale_account_subscription = cx.observe(&data.hytale_account, |_, _, cx| cx.notify());
+
         request_preset_instances(data, cx);
 
         let config = InterfaceConfig::get(cx);
@@ -443,6 +447,7 @@ impl LauncherUI {
             _instance_moved_to_top_subscription,
             _window_activation_subscription,
             _hytale_servers_subscription,
+            _hytale_account_subscription,
             file_drag_active: false,
         }
     }
@@ -785,15 +790,42 @@ impl Render for LauncherUI {
                     })
                     .into_any_element()
             },
-            Some(AccountProvider::HytalePreview) => Button::new("hytale-account")
-                .ghost()
-                .icon(PandoraIcon::CircleUser)
-                .tooltip(t::workspace::hytale_account())
-                .when(!iconized_sidebar, |button| button.label(t::workspace::hytale_account()))
-                .dropdown_menu(|menu, _, _| {
-                    menu.item(PopupMenuItem::new(t::workspace::hytale_account_unavailable()).disabled(true))
-                })
-                .into_any_element(),
+            Some(AccountProvider::HytaleConnect) => {
+                let profile = self.data.hytale_account.read(cx).state.profile.clone();
+                let button = Button::new("hytale-account").ghost().icon(PandoraIcon::CircleUser);
+                match profile {
+                    Some(profile) => {
+                        let username = redact_username(&profile.username, InterfaceConfig::get(cx).hide_usernames);
+                        let backend_handle = self.data.backend_handle.clone();
+                        button
+                            .tooltip(t::workspace::hytale_account())
+                            .when(!iconized_sidebar, |button| button.label(username.clone()))
+                            .dropdown_menu(move |menu, _, _| {
+                                let backend_handle = backend_handle.clone();
+                                menu.item(
+                                    PopupMenuItem::new(SharedString::from(t::hytale::account::signed_in_as(&username)))
+                                        .disabled(true),
+                                )
+                                .item(
+                                    PopupMenuItem::new(t::hytale::account::sign_out()).on_click(move |_, _, _| {
+                                        backend_handle.send(MessageToBackend::SignOutHytale);
+                                    }),
+                                )
+                            })
+                            .into_any_element()
+                    },
+                    None => {
+                        let data = self.data.clone();
+                        button
+                            .tooltip(t::hytale::account::sign_in())
+                            .when(!iconized_sidebar, |button| button.label(t::hytale::account::sign_in()))
+                            .on_click(move |_, window, cx| {
+                                crate::modals::hytale_sign_in::open_hytale_sign_in(&data, window, cx);
+                            })
+                            .into_any_element()
+                    },
+                }
+            },
             None => div().into_any_element(),
         };
 

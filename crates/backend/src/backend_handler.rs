@@ -1880,6 +1880,19 @@ impl BackendState {
             MessageToBackend::DeleteHytaleServer { id } => {
                 self.delete_hytale_server(id);
             },
+            MessageToBackend::StartHytaleSignIn { public_client_id } => {
+                self.start_hytale_sign_in(public_client_id);
+            },
+            MessageToBackend::CancelHytaleSignIn => self.cancel_hytale_sign_in(),
+            MessageToBackend::SignOutHytale => {
+                self.sign_out_hytale();
+            },
+            MessageToBackend::GetHytaleCharacter { default, channel } => {
+                let this = self.clone();
+                tokio::task::spawn(async move {
+                    _ = channel.send(this.get_hytale_character(default).await);
+                });
+            },
             MessageToBackend::PlanServerSync {
                 server_id,
                 client_id,

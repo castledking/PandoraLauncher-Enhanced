@@ -6176,8 +6176,6 @@ en = "Dedicated server installation and management are in development."
 en = "Browsing and installing Hytale content is in development."
 [workspace.hytale_account]
 en = "Hytale account"
-[workspace.hytale_account_unavailable]
-en = "Hytale sign-in is available through the official launcher."
 [workspace.hytale_official_website]
 en = "Official launcher"
 [workspace.no_recent]
@@ -6190,6 +6188,39 @@ en = "Show the Hytale workspace in the sidebar and game selector."
 en = "Expand game section"
 [workspace.collapse_section]
 en = "Collapse game section"
+
+[hytale.account.sign_in]
+en = "Sign in to Hytale"
+[hytale.account.signed_in_as]
+en = "Signed in as ${name: &str}"
+[hytale.account.sign_out]
+en = "Sign out"
+[hytale.account.starting]
+en = "Preparing sign-in…"
+[hytale.account.setup]
+en = "Set up Hytale Connect"
+[hytale.account.registration]
+en = "This build has no Hytale app ID. Register a public app with openid and hytale:profile, then use the callback below. Enter only its public client ID. Never enter a password or client secret."
+[hytale.account.client_id]
+en = "Public client ID"
+[hytale.account.invalid_id]
+en = "Use the public client ID of a registered Hytale Connect app."
+[hytale.account.developer_apps]
+en = "Developer apps"
+[hytale.account.continue_setup]
+en = "Continue"
+[hytale.account.browser]
+en = "Continue with Hytale"
+[hytale.account.waiting]
+en = "Waiting for browser approval…"
+[hytale.account.choose_profile]
+en = "Choose your player on Hytale’s website to link it to Quickplay. Launching the game still uses the official launcher."
+[hytale.account.failed]
+en = "Sign-in didn’t finish"
+[hytale.account.try_again]
+en = "Try again"
+[hytale.account.privacy]
+en = "Pandora saves your player name, ID and cached appearance on this device. Quickplay sends the player ID to PlayerDB for your skin unless skins are hidden. Sign-in tokens are discarded."
 
 [hytale.server.add]
 en = "Add Server"

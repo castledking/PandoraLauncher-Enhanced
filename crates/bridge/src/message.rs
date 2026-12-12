@@ -32,6 +32,7 @@ use crate::{
         HytaleModUpdate, HytalePropertiesPatch, HytaleServerId, HytaleServerPropertiesFile, HytaleServerSettings,
         HytaleServerSummary,
     },
+    hytale_character::{HytaleAccountState, HytaleCharacter},
     import::{ImportFromOtherLauncherJob, OtherLauncher},
     install::ContentInstall,
     instance::{
@@ -590,6 +591,21 @@ pub enum MessageToBackend {
     DeleteHytaleServer {
         id: HytaleServerId,
     },
+    /// Starts signing in to Hytale, cancelling a sign-in already under way. How it goes arrives
+    /// as [`MessageToFrontend::HytaleAccountUpdated`].
+    StartHytaleSignIn {
+        public_client_id: Option<Arc<str>>,
+    },
+    /// Stops waiting for a sign-in, leaving whoever was signed in before.
+    CancelHytaleSignIn,
+    SignOutHytale,
+    /// The signed-in player's model, or the default player's when nobody is signed in or skins
+    /// are hidden. `None` when there are no Hytale assets to draw one from: no official install
+    /// and no Hytale server.
+    GetHytaleCharacter {
+        default: bool,
+        channel: tokio::sync::oneshot::Sender<Option<Arc<HytaleCharacter>>>,
+    },
     PlanServerSync {
         server_id: InstanceID,
         client_id: InstanceID,
@@ -729,6 +745,10 @@ pub enum MessageToFrontend {
     /// Every Hytale server, sent whole whenever one is added, removed, started or stopped.
     HytaleServersUpdated {
         servers: Arc<[HytaleServerSummary]>,
+    },
+    /// The Hytale account, sent whole when it or a sign-in changes.
+    HytaleAccountUpdated {
+        state: HytaleAccountState,
     },
     InstanceContentUpdated {
         id: InstanceID,

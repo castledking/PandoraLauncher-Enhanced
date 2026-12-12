@@ -35,6 +35,7 @@ pub mod data_asset_loader;
 mod descender_tests;
 pub mod entity;
 pub mod game_output;
+pub mod hytale_renderer;
 pub mod icon;
 pub mod interface_config;
 pub mod modals;
@@ -158,9 +159,11 @@ pub fn start(
         let metadata = cx.new(|_| FrontendMetadata::new(backend_handle.clone()));
         let accounts = cx.new(|_| AccountEntries::default());
         let hytale_servers = cx.new(|_| entity::hytale::HytaleServerEntries::default());
+        let hytale_account = cx.new(|_| entity::hytale::HytaleAccountEntry::default());
         let data = DataEntities {
             instances,
             hytale_servers,
+            hytale_account,
             metadata,
             backend_handle,
             accounts,

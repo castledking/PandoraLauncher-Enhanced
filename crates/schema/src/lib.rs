@@ -16,6 +16,7 @@ pub mod forge_mod;
 pub mod game;
 pub mod game_version;
 pub mod hytale;
+pub mod hytale_character;
 pub mod instance;
 pub mod java_runtime_component;
 pub mod java_runtimes;

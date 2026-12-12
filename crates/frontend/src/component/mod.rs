@@ -6,6 +6,7 @@ pub mod error_alert;
 pub mod file_drop;
 pub mod generic_title_bar;
 pub mod horizontal_sections;
+pub mod hytale_model;
 pub mod instance_dropdown;
 pub mod instance_list;
 pub mod java_runtime_picker;

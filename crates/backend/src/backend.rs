@@ -110,6 +110,10 @@ impl HttpClientProvider {
             }
 
             if let Some(last) = attempt.previous().last() {
+                // Hytale Connect token and profile requests must not be redirected.
+                if last.host_str() == Some("connect.accounts.hytale.com") {
+                    return attempt.error("Unexpected Hytale Connect redirect");
+                }
                 let from = attempt.url().host_str().unwrap_or(attempt.url().as_str());
                 let to = last.host_str().unwrap_or(last.as_str());
                 if from != to {
@@ -251,6 +255,7 @@ pub fn start(
         state.send.send(state.account_info.write().get().create_update_message());
         state.load_all_instances().await;
         state.load_hytale_servers();
+        state.load_hytale_account();
     });
 
     runtime.spawn(state.start(recv, watcher_rx));

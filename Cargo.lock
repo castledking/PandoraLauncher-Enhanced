@@ -5917,6 +5917,8 @@ dependencies = [
  "log",
  "native-dialog",
  "parking_lot",
+ "serde_json",
+ "tempfile",
  "tokio",
  "tokio-util",
  "winresource",

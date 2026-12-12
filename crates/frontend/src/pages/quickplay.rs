@@ -15,10 +15,16 @@ use uuid::Uuid;
 use crate::{
     component::{
         background_effect::{self, AnimationClock, EffectPalette, FrameTicker},
+        hytale_model::{HytaleModel, HytaleModelState},
         player_model::{PlayerModel, PlayerModelState},
     },
     data_asset_loader::DataAssetLoader,
-    entity::{DataEntities, account::AccountExt, instance::InstanceEntry},
+    entity::{
+        DataEntities,
+        account::{AccountExt, redact_username},
+        instance::InstanceEntry,
+    },
+    hytale_renderer::HytalePose,
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     pages::{page::Page, skins_page::DEFAULT_SKIN},
@@ -60,11 +66,28 @@ pub struct QuickplayPage {
     skin_timeout: Option<Task<()>>,
     /// The active cape, until its image has loaded and been put on the model.
     pending_cape: Option<Arc<str>>,
+    hytale_model: Entity<HytaleModelState>,
+    /// Which Hytale player the model was last asked for; `None` before it's been asked.
+    hytale_wanted: Option<HytaleWanted>,
+    /// Whether a Hytale player could be put together, once the first answer is in. Without any
+    /// Hytale assets on this computer there's nothing to draw one from, and the emblem stands in.
+    hytale_found: Option<bool>,
+    hytale_request: Option<Task<()>>,
     background_clock: AnimationClock,
     skin_clock: AnimationClock,
     ticker: FrameTicker,
     last_drag_x: Option<Pixels>,
     _activation_subscription: Subscription,
+    _hytale_account_subscription: Subscription,
+}
+
+/// What decides which Hytale player Quickplay shows: who's signed in, how many times their skin
+/// has changed, and whether skins are hidden.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HytaleWanted {
+    profile: Option<Uuid>,
+    skin_revision: u64,
+    hide_skins: bool,
 }
 
 impl QuickplayPage {
@@ -76,9 +99,13 @@ impl QuickplayPage {
             model.animation = 0.0;
         });
 
+        let hytale_model = HytaleModelState::new(cx, DEFAULT_YAW, PITCH);
+
         // The animations stop while the launcher is in the background, so they need a nudge to
         // start again once it's back in front
         let _activation_subscription = cx.observe_window_activation(window, |_, _, cx| cx.notify());
+        // Signing in or out of Hytale changes the player and the name over it
+        let _hytale_account_subscription = cx.observe(&data.hytale_account, |_, _, cx| cx.notify());
 
         Self {
             game,
@@ -89,11 +116,16 @@ impl QuickplayPage {
             skin_request: None,
             skin_timeout: None,
             pending_cape: None,
+            hytale_model,
+            hytale_wanted: None,
+            hytale_found: None,
+            hytale_request: None,
             background_clock: AnimationClock::starting_at(STILL_BACKGROUND_TIME),
             skin_clock: AnimationClock::default(),
             ticker: FrameTicker::default(),
             last_drag_x: None,
             _activation_subscription,
+            _hytale_account_subscription,
         }
     }
 
@@ -101,6 +133,11 @@ impl QuickplayPage {
     pub fn set_game(&mut self, game: GameId, cx: &mut Context<Self>) {
         if self.game != game {
             self.game = game;
+            self.last_drag_x = None;
+            if game == GameId::Hytale {
+                self.hytale_wanted = None;
+                self.hytale_found = None;
+            }
             cx.notify();
         }
     }
@@ -152,6 +189,92 @@ impl QuickplayPage {
             model.cape = None;
             cx.notify();
         });
+    }
+
+    /// Asks for the Hytale player to show whenever who that is changes: the signed-in player's,
+    /// or the default player when nobody is signed in or skins are hidden. The player shown
+    /// stays only for a refresh of the same player with the same privacy settings.
+    fn sync_hytale_character(&mut self, cx: &mut Context<Self>) {
+        let state = &self.data.hytale_account.read(cx).state;
+        let wanted = HytaleWanted {
+            profile: state.profile.as_ref().map(|profile| profile.uuid),
+            skin_revision: state.skin_revision,
+            hide_skins: InterfaceConfig::get(cx).hide_skins,
+        };
+        if self.hytale_wanted == Some(wanted) {
+            return;
+        }
+        if self
+            .hytale_wanted
+            .is_some_and(|old| old.profile != wanted.profile || old.hide_skins != wanted.hide_skins)
+        {
+            self.hytale_found = None;
+            self.hytale_model.update(cx, |model, _| model.character = None);
+        }
+        self.hytale_wanted = Some(wanted);
+
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.data.backend_handle.send(MessageToBackend::GetHytaleCharacter {
+            default: wanted.profile.is_none() || wanted.hide_skins,
+            channel: send,
+        });
+        self.hytale_request = Some(cx.spawn(async move |page, cx| {
+            let character = recv.await.ok().flatten();
+            _ = page.update(cx, |page, cx| {
+                if page.hytale_wanted != Some(wanted) {
+                    return;
+                }
+                page.hytale_found = Some(character.is_some());
+                if let Some(character) = character {
+                    page.hytale_model.update(cx, |model, cx| {
+                        model.character = Some(character);
+                        cx.notify();
+                    });
+                }
+                page.hytale_request = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The area the player stands in, which turns it when dragged sideways.
+    fn skin_area(
+        &self,
+        id: &'static str,
+        height: f32,
+        model: impl IntoElement,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        v_flex()
+            .id(id)
+            .h(px(height))
+            .items_center()
+            .cursor_grab()
+            .child(model)
+            .on_drag(SkinDrag, |_, _, _, cx| cx.new(|_| SkinDrag))
+            .on_drag_move(cx.listener(|page, event: &DragMoveEvent<SkinDrag>, window, cx| {
+                if cx.active_drag_cursor_style() != Some(CursorStyle::ClosedHand) {
+                    cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
+                }
+                let x = event.event.position.x;
+                if let Some(last_x) = page.last_drag_x {
+                    let delta = (x - last_x).as_f32() as f64 * 0.5;
+                    match page.game {
+                        GameId::Hytale => page.hytale_model.update(cx, |model, cx| {
+                            model.yaw = wrap_degrees(model.yaw + delta);
+                            cx.notify();
+                        }),
+                        _ => page.model.update(cx, |model, cx| {
+                            model.yaw = wrap_degrees(model.yaw + delta);
+                            cx.notify();
+                        }),
+                    }
+                }
+                page.last_drag_x = Some(x);
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|page, _: &MouseUpEvent, _, _| page.last_drag_x = None))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|page, _: &MouseUpEvent, _, _| page.last_drag_x = None))
+            .on_drop(cx.listener(|page, _: &SkinDrag, _, _| page.last_drag_x = None))
     }
 
     /// Whether the skin can be drawn: it's the one meant to be shown, its cape has arrived if it
@@ -423,7 +546,9 @@ impl Page for QuickplayPage {
 
 impl Render for QuickplayPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_skin(window, cx);
+        if self.game == GameId::Minecraft {
+            self.sync_skin(window, cx);
+        }
 
         let config = InterfaceConfig::get(cx);
         let effect = config.background_effect;
@@ -445,6 +570,17 @@ impl Render for QuickplayPage {
             IdlePose::default()
         };
         self.model.update(cx, |model, _| model.pose = pose);
+        // Hytale's player breathes with the game's own idle animation, and glances the same way
+        let hytale_pose = if skin_animation {
+            HytalePose {
+                time: skin_time,
+                head_pitch: pose.head_pitch,
+                head_yaw: pose.head_yaw,
+            }
+        } else {
+            HytalePose::default()
+        };
+        self.hytale_model.update(cx, |model, _| model.pose = hytale_pose);
 
         if animate_background || animate_skin {
             self.ticker.request(quality.fps(), cx);
@@ -487,53 +623,54 @@ impl Render for QuickplayPage {
             }
         });
 
-        let skin_visible = self.skin_visible(cx);
-        let model_height = (window.viewport_size().height.as_f32() * 0.58).clamp(240.0, 640.0);
-        // Where the feet end up, given the model is lowered to make room for the nameplate
-        let launch_overlap = model_height * 0.04 + 105.0;
-        let minecraft_model = v_flex()
-            .id("quickplay-skin")
-            .h(px(model_height))
-            .items_center()
-            .cursor_grab()
-            .child(PlayerModel::new(&self.model).zoom(0.88).hidden(!skin_visible))
-            .on_drag(SkinDrag, |_, _, _, cx| cx.new(|_| SkinDrag))
-            .on_drag_move(cx.listener(|page, event: &DragMoveEvent<SkinDrag>, window, cx| {
-                if cx.active_drag_cursor_style() != Some(CursorStyle::ClosedHand) {
-                    cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
-                }
-                let x = event.event.position.x;
-                if let Some(last_x) = page.last_drag_x {
-                    let delta = (x - last_x).as_f32() as f64 * 0.5;
-                    page.model.update(cx, |model, cx| {
-                        model.yaw = wrap_degrees(model.yaw + delta);
-                        cx.notify();
-                    });
-                }
-                page.last_drag_x = Some(x);
-            }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|page, _: &MouseUpEvent, _, _| page.last_drag_x = None))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|page, _: &MouseUpEvent, _, _| page.last_drag_x = None))
-            .on_drop(cx.listener(|page, _: &SkinDrag, _, _| page.last_drag_x = None));
+        let hytale_nameplate = self
+            .data
+            .hytale_account
+            .read(cx)
+            .state
+            .profile
+            .as_ref()
+            .map(|profile| redact_username(&profile.username, hide_usernames));
+        self.hytale_model.update(cx, |model, _| {
+            if model.nameplate != hytale_nameplate {
+                model.nameplate = hytale_nameplate;
+            }
+        });
 
-        // Hytale's own player model is still to come, so its emblem stands in for now
-        let (model, launch_button, launch_overlap) = match self.game {
-            GameId::Hytale => (
-                v_flex()
-                    .h(px(model_height))
-                    .items_center()
-                    .justify_center()
-                    .child(png_render_cache::embedded_image("images/hytale-icon.png").size(px(model_height * 0.42)))
-                    .into_any_element(),
-                self.render_hytale_button(cx),
-                // The button stays where Minecraft's is, so switching game doesn't move it
-                launch_overlap,
-            ),
-            _ => (
-                minecraft_model.into_any_element(),
-                self.render_launch_button(self.latest_instance(cx), cx),
-                launch_overlap,
-            ),
+        let model_height = (window.viewport_size().height.as_f32() * 0.58).clamp(240.0, 640.0);
+        // Where the feet end up, given the model is lowered to make room for the nameplate. The
+        // Hytale player's feet are framed to land in the same place, so the button doesn't move
+        // when switching game
+        let launch_overlap = model_height * 0.04 + 105.0;
+
+        let (model, launch_button) = match self.game {
+            GameId::Hytale => {
+                self.sync_hytale_character(cx);
+                let model = match self.hytale_found {
+                    Some(true) => {
+                        let visible = self.hytale_model.read(cx).shows_current_character();
+                        let model = HytaleModel::new(&self.hytale_model).hidden(!visible);
+                        self.skin_area("quickplay-hytale-player", model_height, model, cx).into_any_element()
+                    },
+                    // No Hytale assets on this computer to draw a player from
+                    Some(false) => v_flex()
+                        .h(px(model_height))
+                        .items_center()
+                        .justify_center()
+                        .child(png_render_cache::embedded_image("images/hytale-icon.png").size(px(model_height * 0.42)))
+                        .into_any_element(),
+                    None => div().h(px(model_height)).into_any_element(),
+                };
+                (model, self.render_hytale_button(cx))
+            },
+            _ => {
+                let skin_visible = self.skin_visible(cx);
+                let model = PlayerModel::new(&self.model).zoom(0.88).hidden(!skin_visible);
+                (
+                    self.skin_area("quickplay-skin", model_height, model, cx).into_any_element(),
+                    self.render_launch_button(self.latest_instance(cx), cx),
+                )
+            },
         };
         let game_switcher = self.render_game_switcher(cx);
 

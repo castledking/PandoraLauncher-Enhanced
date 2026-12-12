@@ -6,8 +6,10 @@
 //! Minecraft servers is the plumbing: the console scrollback, the managed Java runtimes and the way
 //! processes are supervised from [`BackendState::check_child_processes`].
 
+mod account;
 mod auth;
 mod backup;
+mod character;
 mod content;
 mod downloader;
 mod java;
@@ -64,6 +66,8 @@ pub struct HytaleServers {
     /// Minecraft server's does.
     consoles: Mutex<FxHashMap<HytaleServerId, ServerConsole>>,
     next_id: AtomicU32,
+    /// Who's signed in to Hytale, for Quickplay's player.
+    account: account::HytaleAccount,
 }
 
 struct HytaleServerEntry {

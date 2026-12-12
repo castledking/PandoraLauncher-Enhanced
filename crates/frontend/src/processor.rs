@@ -207,6 +207,12 @@ impl Processor {
                     cx.notify();
                 });
             },
+            MessageToFrontend::HytaleAccountUpdated { state } => {
+                self.data.hytale_account.update(cx, |account, cx| {
+                    account.state = state;
+                    cx.notify();
+                });
+            },
             MessageToFrontend::InstanceContentUpdated {
                 id,
                 content_folder,

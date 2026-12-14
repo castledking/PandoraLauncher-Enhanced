@@ -50,12 +50,13 @@ pub fn global_content_keys(
     keys
 }
 
-/// The tags Modrinth or CurseForge give each project, keyed by [`project_tag_key`]. A project the
-/// site doesn't know has none.
+/// What Modrinth or CurseForge says about each project, keyed by [`project_tag_key`]: its tags, and
+/// who made it. A project the site doesn't know isn't in it.
 pub type ContentTags = HashMap<Arc<str>, ProjectTags>;
 
 /// A project's tags: Modrinth's category ids, such as `library` or `worldgen`, with CurseForge's
-/// categories translated into them.
+/// categories translated into them. Also who made the project, for content whose own files don't
+/// say.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectTags {
     /// What the project is mainly about: Modrinth's featured categories, or CurseForge's primary
@@ -65,11 +66,20 @@ pub struct ProjectTags {
     /// The rest. Plugins often list `library` here just for having an API.
     #[serde(default)]
     pub extra: Arc<[Ustr]>,
+    /// The organization that publishes a Modrinth project, or else its team with the owner first;
+    /// a CurseForge project's authors.
+    #[serde(default)]
+    pub creators: Arc<[Arc<str>]>,
 }
 
 impl ProjectTags {
+    /// Whether the site said nothing about the project.
     pub fn is_empty(&self) -> bool {
-        self.main.is_empty() && self.extra.is_empty()
+        self.main.is_empty() && self.extra.is_empty() && self.creators.is_empty()
+    }
+
+    pub fn has_tags(&self) -> bool {
+        !self.main.is_empty() || !self.extra.is_empty()
     }
 }
 

@@ -66,6 +66,8 @@ struct ContentEntryChild {
     label: ContentLabel,
     /// What the label is filed under in the modpack's auxiliary file, best first.
     label_keys: Arc<[Arc<str>]>,
+    /// Who the file's project page says made it, for a file that doesn't say itself.
+    creators: Option<Arc<str>>,
 }
 
 impl ContentEntryChild {
@@ -627,10 +629,16 @@ impl ContentListDelegate {
                 icon.size_16().min_w_16().min_h_16().grayscale(!summary.enabled)
             });
 
+            let mut authors = summary.content_summary.authors.clone();
+            if authors.is_empty()
+                && let Some(creators) = self.label_sources.creators(&summary.content_source)
+            {
+                authors = creators;
+            }
             let (desc1, desc2) = create_descriptions(
                 summary.content_summary.name.clone(),
                 summary.content_summary.version_str.clone(),
-                summary.content_summary.authors.clone(),
+                authors,
                 summary.content_summary.rich_description.clone(),
                 !summary.enabled,
                 summary.filename.clone(),
@@ -943,10 +951,14 @@ impl ContentListDelegate {
                 icon.size_16().min_w_16().min_h_16().grayscale(!visually_enabled)
             });
 
+            let authors = match &child.creators {
+                Some(creators) if summary.authors.is_empty() => creators.clone(),
+                _ => summary.authors.clone(),
+            };
             let (desc1, desc2) = create_descriptions(
                 summary.name.clone(),
                 summary.version_str.clone(),
-                summary.authors.clone(),
+                authors,
                 summary.rich_description.clone(),
                 !visually_enabled,
                 child.path.clone(),
@@ -1230,6 +1242,7 @@ impl ContentListDelegate {
                         };
                         let keys = global_content_keys(self.content_folder, &source, None, &filename);
                         let label = sources.resolve(label, &keys, &source);
+                        let creators = sources.creators(&source);
 
                         inner_children.push(ContentEntryChild {
                             summary: UNKNOWN_CONTENT_SUMMARY.clone(),
@@ -1245,6 +1258,7 @@ impl ContentListDelegate {
                             is_missing: true,
                             label,
                             label_keys,
+                            creators,
                         });
                     }
                 }
@@ -1297,6 +1311,7 @@ impl ContentListDelegate {
                     let keys =
                         global_content_keys(self.content_folder, &source, summary.as_deref(), file.path.as_str());
                     let label = sources.resolve(label, &keys, &source);
+                    let creators = sources.creators(&source);
 
                     let is_missing = summary.is_none();
                     let summary = summary.unwrap_or(UNKNOWN_CONTENT_SUMMARY.clone());
@@ -1331,6 +1346,7 @@ impl ContentListDelegate {
                         is_missing,
                         label,
                         label_keys,
+                        creators,
                     });
                 }
             }

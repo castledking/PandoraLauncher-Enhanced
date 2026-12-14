@@ -1,5 +1,6 @@
 //! The tags Modrinth and CurseForge give the projects installed content comes from, such as
-//! `library` or `worldgen`. The frontend files content under a category by them.
+//! `library` or `worldgen`, and who made each project. The frontend files content under a category
+//! by the tags, and names the creators of content whose own files don't.
 //!
 //! Each project is looked up once, in batches, when a content folder loads, and remembered in
 //! `contentmeta/project_tags.json`. Tags rarely change, so they're only looked up again after
@@ -31,12 +32,17 @@ const FILE: &str = "project_tags.json";
 const REFRESH: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// Projects asked about in one request.
 const BATCH: usize = 100;
+/// What a stored entry holds. Entries from before creators were looked up (format 0) are looked up
+/// again, however recent.
+const FORMAT: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct StoredTags {
     tags: ProjectTags,
     /// When the site was asked, in seconds since 1970.
     checked: u64,
+    #[serde(default)]
+    format: u32,
 }
 
 #[derive(Default)]
@@ -68,10 +74,9 @@ impl Inner {
     fn claim(&mut self, keys: impl IntoIterator<Item = Arc<str>>, now: u64) -> Vec<Arc<str>> {
         let mut claimed = Vec::new();
         for key in keys {
-            let fresh = self
-                .entries
-                .get(&key)
-                .is_some_and(|stored| now.saturating_sub(stored.checked) < REFRESH.as_secs());
+            let fresh = self.entries.get(&key).is_some_and(|stored| {
+                stored.format >= FORMAT && now.saturating_sub(stored.checked) < REFRESH.as_secs()
+            });
             if !fresh && self.attempted.insert(key.clone()) {
                 claimed.push(key);
             }
@@ -91,6 +96,7 @@ impl Inner {
                 StoredTags {
                     tags: tags.clone(),
                     checked: now,
+                    format: FORMAT,
                 },
             );
             changed |= previous.is_none_or(|previous| previous.tags != tags);
@@ -248,23 +254,118 @@ struct ModrinthProjectTags {
     categories: Vec<Ustr>,
     #[serde(default)]
     additional_categories: Vec<Ustr>,
+    #[serde(default)]
+    team: Option<Arc<str>>,
+    #[serde(default)]
+    organization: Option<Arc<str>>,
 }
 
-/// Each project's categories. A project Modrinth doesn't return is left out.
-async fn modrinth_tags(client: &reqwest::Client, ids: &[&str]) -> reqwest::Result<HashMap<Arc<str>, ProjectTags>> {
+#[derive(Deserialize)]
+struct ModrinthOrganization {
+    id: Arc<str>,
+    name: Arc<str>,
+}
+
+#[derive(Deserialize)]
+struct ModrinthTeamMember {
+    team_id: Arc<str>,
+    user: ModrinthUser,
+    #[serde(default)]
+    is_owner: bool,
+    #[serde(default = "accepted")]
+    accepted: bool,
+    #[serde(default)]
+    ordering: i64,
+}
+
+fn accepted() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+struct ModrinthUser {
+    username: Arc<str>,
+}
+
+/// Asks one of Modrinth's endpoints that take a list of ids. Nothing is asked for no ids.
+async fn modrinth_bulk<T: serde::de::DeserializeOwned>(
+    client: &reqwest::Client,
+    url: &str,
+    ids: &[&str],
+) -> reqwest::Result<Vec<T>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     let ids = serde_json::to_string(ids).unwrap_or_default();
-    let projects: Vec<ModrinthProjectTags> = client
-        .get("https://api.modrinth.com/v2/projects")
-        .query(&[("ids", ids)])
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    client.get(url).query(&[("ids", ids)]).send().await?.error_for_status()?.json().await
+}
+
+/// Each project's categories and creators. A project Modrinth doesn't return is left out.
+async fn modrinth_tags(client: &reqwest::Client, ids: &[&str]) -> reqwest::Result<HashMap<Arc<str>, ProjectTags>> {
+    let projects: Vec<ModrinthProjectTags> = modrinth_bulk(client, "https://api.modrinth.com/v2/projects", ids).await?;
+
+    let distinct = |ids: &mut dyn Iterator<Item = &Arc<str>>| -> Vec<Arc<str>> {
+        let mut ids: Vec<Arc<str>> = ids.cloned().collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    };
+    let organization_ids = distinct(&mut projects.iter().filter_map(|project| project.organization.as_ref()));
+    let team_ids = distinct(&mut projects.iter().filter_map(|project| project.team.as_ref()));
+    let organization_ids: Vec<&str> = organization_ids.iter().map(|id| &**id).collect();
+    let team_ids: Vec<&str> = team_ids.iter().map(|id| &**id).collect();
+
+    // Organizations and teams are only on version 3 of the API
+    let organizations: Vec<ModrinthOrganization> =
+        modrinth_bulk(client, "https://api.modrinth.com/v3/organizations", &organization_ids).await?;
+    let organizations: HashMap<Arc<str>, Arc<str>> = organizations
+        .into_iter()
+        .map(|organization| (organization.id, organization.name))
+        .collect();
+    let teams: Vec<Vec<ModrinthTeamMember>> =
+        modrinth_bulk(client, "https://api.modrinth.com/v3/teams", &team_ids).await?;
+    let teams: HashMap<Arc<str>, Vec<Arc<str>>> = teams
+        .into_iter()
+        .filter_map(|members| Some((members.first()?.team_id.clone(), team_creators(members))))
+        .collect();
+
     Ok(projects
         .into_iter()
-        .map(|project| (project.id.clone(), modrinth_project_tags(project)))
+        .map(|project| {
+            let creators = modrinth_creators(&project, &organizations, &teams);
+            let id = project.id.clone();
+            let tags = ProjectTags {
+                creators,
+                ..modrinth_project_tags(project)
+            };
+            (id, tags)
+        })
         .collect())
+}
+
+/// The organization that publishes the project, or else its team. A team member who hasn't
+/// accepted the invitation yet isn't one.
+fn modrinth_creators(
+    project: &ModrinthProjectTags,
+    organizations: &HashMap<Arc<str>, Arc<str>>,
+    teams: &HashMap<Arc<str>, Vec<Arc<str>>>,
+) -> Arc<[Arc<str>]> {
+    if let Some(name) = project.organization.as_ref().and_then(|id| organizations.get(id)) {
+        return Arc::from([name.clone()]);
+    }
+    project
+        .team
+        .as_ref()
+        .and_then(|id| teams.get(id))
+        .map(|members| members.as_slice().into())
+        .unwrap_or_default()
+}
+
+/// The team's members, the owner first and the rest in the order the project lists them.
+fn team_creators(mut members: Vec<ModrinthTeamMember>) -> Vec<Arc<str>> {
+    members.retain(|member| member.accepted);
+    members.sort_by_key(|member| (!member.is_owner, member.ordering));
+    members.into_iter().map(|member| member.user.username).collect()
 }
 
 /// Keeps the first of each tag, and leaves out of `extra` what's already in `main`.
@@ -282,7 +383,11 @@ fn project_tags(main: impl IntoIterator<Item = Ustr>, extra: impl IntoIterator<I
     };
     let main = take(&mut main.into_iter());
     let extra = take(&mut extra.into_iter());
-    ProjectTags { main, extra }
+    ProjectTags {
+        main,
+        extra,
+        ..ProjectTags::default()
+    }
 }
 
 /// The featured categories are the main ones; the additional ones are only searchable.
@@ -303,11 +408,18 @@ struct CurseforgeModTags {
     primary_category_id: Option<u32>,
     #[serde(default)]
     categories: Vec<CurseforgeCategoryId>,
+    #[serde(default)]
+    authors: Vec<CurseforgeAuthorName>,
 }
 
 #[derive(Deserialize)]
 struct CurseforgeCategoryId {
     id: u32,
+}
+
+#[derive(Deserialize)]
+struct CurseforgeAuthorName {
+    name: Arc<str>,
 }
 
 async fn curseforge_project_tags(client: &reqwest::Client, ids: &[u32]) -> reqwest::Result<HashMap<u32, ProjectTags>> {
@@ -323,16 +435,26 @@ async fn curseforge_project_tags(client: &reqwest::Client, ids: &[u32]) -> reqwe
     Ok(mods.data.into_iter().map(|project| (project.id, curseforge_mod_tags(&project))).collect())
 }
 
-/// The project's categories as Modrinth tags. Its primary category is the main one; without one,
-/// every category is.
+/// The project's categories as Modrinth tags, and its authors. Its primary category is the main
+/// one; without one, every category is.
 fn curseforge_mod_tags(project: &CurseforgeModTags) -> ProjectTags {
     let tags = |ids: &mut dyn Iterator<Item = u32>| -> Vec<Ustr> {
         ids.flat_map(curseforge_tags).map(|tag| Ustr::from(tag)).collect()
     };
     let all = project.categories.iter().map(|category| category.id);
-    match project.primary_category_id {
+    let tags = match project.primary_category_id {
         Some(primary) => project_tags(tags(&mut std::iter::once(primary)), tags(&mut all.filter(|id| *id != primary))),
         None => project_tags(tags(&mut all.into_iter()), []),
+    };
+    let mut creators: Vec<Arc<str>> = Vec::new();
+    for author in &project.authors {
+        if !author.name.trim().is_empty() && !creators.contains(&author.name) {
+            creators.push(author.name.clone());
+        }
+    }
+    ProjectTags {
+        creators: creators.into(),
+        ..tags
     }
 }
 
@@ -403,8 +525,51 @@ mod tests {
     fn library() -> ProjectTags {
         ProjectTags {
             main: Arc::from([Ustr::from("library")]),
-            extra: Arc::from([]),
+            ..ProjectTags::default()
         }
+    }
+
+    fn names(names: &[Arc<str>]) -> Vec<&str> {
+        names.iter().map(|name| &**name).collect()
+    }
+
+    #[test]
+    fn a_modrinth_organization_is_named_before_its_team() {
+        // WorldGuard is published by EngineHub; its own team only has maintainers
+        let worldguard: ModrinthProjectTags =
+            serde_json::from_str(r#"{"id":"DKY9btbd","team":"x52pg5zS","organization":"TmFQVfk0"}"#).unwrap();
+        let luckperms: ModrinthProjectTags = serde_json::from_str(r#"{"id":"Vebnzrzj","team":"R4rvuFPx"}"#).unwrap();
+        let organizations = HashMap::from([(Arc::from("TmFQVfk0"), Arc::from("EngineHub"))]);
+        let teams: Vec<Vec<ModrinthTeamMember>> = serde_json::from_str(
+            r#"[[{"team_id":"x52pg5zS","user":{"username":"me4502"},"role":"Maintainer","is_owner":false,"ordering":0},
+                 {"team_id":"x52pg5zS","user":{"username":"wizjany"},"role":"Maintainer","is_owner":false,"ordering":0}],
+                [{"team_id":"R4rvuFPx","user":{"username":"helper"},"is_owner":false,"ordering":0},
+                 {"team_id":"R4rvuFPx","user":{"username":"invited"},"is_owner":false,"accepted":false,"ordering":0},
+                 {"team_id":"R4rvuFPx","user":{"username":"lucko"},"is_owner":true,"ordering":1}]]"#,
+        )
+        .unwrap();
+        let teams: HashMap<Arc<str>, Vec<Arc<str>>> = teams
+            .into_iter()
+            .map(|members| (members[0].team_id.clone(), team_creators(members)))
+            .collect();
+
+        assert_eq!(names(&modrinth_creators(&worldguard, &organizations, &teams)), ["EngineHub"]);
+        // The owner first, and nobody who hasn't joined yet
+        assert_eq!(names(&modrinth_creators(&luckperms, &organizations, &teams)), ["lucko", "helper"]);
+        // An organization Modrinth didn't return leaves the team
+        assert_eq!(names(&modrinth_creators(&worldguard, &HashMap::new(), &teams)), ["me4502", "wizjany"]);
+    }
+
+    #[test]
+    fn curseforge_authors_are_the_creators() {
+        let worldguard: CurseforgeModTags = serde_json::from_str(
+            r#"{"id":31054,"primaryCategoryId":116,"categories":[{"id":116}],
+                "authors":[{"id":1,"name":"sk89q"},{"id":2,"name":"wizjany_"},{"id":1,"name":"sk89q"},{"id":3,"name":" "}]}"#,
+        )
+        .unwrap();
+        let worldguard = curseforge_mod_tags(&worldguard);
+        assert_eq!(names(&worldguard.creators), ["sk89q", "wizjany_"]);
+        assert_eq!(tags(&worldguard.main), ["management"]);
     }
 
     #[test]
@@ -504,12 +669,40 @@ mod tests {
         assert!(inner.claim([key.clone()], now + 60).is_empty(), "still fresh");
         assert_eq!(inner.claim([key.clone()], now + REFRESH.as_secs()), [key.clone()]);
 
-        // The same answer again isn't a change, and projects with no tags stay out of the snapshot
+        // The same answer again isn't a change, and projects the site said nothing about stay out
+        // of the snapshot
         assert!(!inner.store(vec![(key.clone(), library())], &[], now));
         let empty: Arc<str> = "curseforge:1".into();
         assert!(inner.store(vec![(empty.clone(), ProjectTags::default())], &[], now));
         assert!(!inner.snapshot.contains_key(&empty));
         assert!(inner.claim([empty], now).is_empty(), "known to have no tags");
+
+        // A project with creators but no tags is still worth sending
+        let untagged: Arc<str> = "curseforge:2".into();
+        let creators_only = ProjectTags {
+            creators: Arc::from([Arc::from("sk89q")]),
+            ..ProjectTags::default()
+        };
+        assert!(inner.store(vec![(untagged.clone(), creators_only.clone())], &[], now));
+        assert_eq!(inner.snapshot[&untagged], creators_only);
+    }
+
+    #[test]
+    fn entries_from_before_creators_are_looked_up_again() {
+        // As the first version with tags saved them
+        let entries: HashMap<Arc<str>, StoredTags> =
+            serde_json::from_str(r#"{"modrinth:abc":{"tags":{"main":["library"],"extra":[]},"checked":100}}"#).unwrap();
+        let mut inner = Inner {
+            entries,
+            ..Inner::default()
+        };
+        inner.update_snapshot();
+        assert_eq!(inner.snapshot["modrinth:abc"], library(), "its tags are used meanwhile");
+        assert_eq!(inner.claim([Arc::from("modrinth:abc")], 160).len(), 1);
+
+        inner.store(vec![("modrinth:abc".into(), library())], &[], 160);
+        inner.attempted.clear();
+        assert!(inner.claim([Arc::from("modrinth:abc")], 220).is_empty());
     }
 
     #[test]

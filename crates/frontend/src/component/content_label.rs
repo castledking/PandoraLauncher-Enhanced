@@ -191,6 +191,14 @@ impl LabelSources {
         automatic_category(tags, &self.categories)
     }
 
+    /// "By" and who made the project content from `source` comes from, as Modrinth or CurseForge
+    /// says, for content whose own files don't name anyone. Not a label, but known from the same
+    /// lookup as the tags.
+    pub fn creators(&self, source: &ContentSource) -> Option<Arc<str>> {
+        let creators = &self.tags.get(&project_tag_key(source)?)?.creators;
+        (!creators.is_empty()).then(|| format!("By {}", creators.join(", ")).into())
+    }
+
     /// `local`, with whatever it leaves open filled in from the global label filed under one of
     /// `keys`, and then from the content's tags.
     pub fn resolve(&self, local: ContentLabel, keys: &[Arc<str>], source: &ContentSource) -> ContentLabel {
@@ -708,6 +716,7 @@ mod tests {
         ProjectTags {
             main: ustrs(main),
             extra: ustrs(extra),
+            ..ProjectTags::default()
         }
     }
 
@@ -758,6 +767,31 @@ mod tests {
             automatic_category(&tags(&["management", "utility"]), &categories).as_deref(),
             Some("Server tools")
         );
+    }
+
+    #[test]
+    fn creators_come_from_the_project() {
+        let source = ContentSource::ModrinthProject {
+            project_id: "DKY9btbd".into(),
+        };
+        let mut sources = LabelSources {
+            tags: Arc::new(
+                [(
+                    Arc::from("modrinth:DKY9btbd"),
+                    ProjectTags {
+                        creators: Arc::from([Arc::from("EngineHub")]),
+                        ..ProjectTags::default()
+                    },
+                )]
+                .into(),
+            ),
+            ..Default::default()
+        };
+        assert_eq!(sources.creators(&source).as_deref(), Some("By EngineHub"));
+        assert_eq!(sources.creators(&ContentSource::Manual), None);
+
+        sources.tags = Arc::new([(Arc::from("modrinth:DKY9btbd"), tags(&["library"]))].into());
+        assert_eq!(sources.creators(&source), None, "no creators, so no line");
     }
 
     #[test]

@@ -90,7 +90,7 @@ jobs:
           # vendor/ alone is over a gigabyte and none of it is needed here
           sparse-checkout: |
             package/flatpak
-            assets/icons
+            package/linux_icons
 
       - name: Download the Linux build
         uses: actions/download-artifact@v4

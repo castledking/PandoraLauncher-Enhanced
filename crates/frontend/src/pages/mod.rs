@@ -1,6 +1,8 @@
 pub mod changelog_page;
 pub mod curseforge_page;
 pub mod curseforge_project_page;
+pub mod hytale_server;
+pub mod hytale_servers_page;
 pub mod import;
 pub mod instance;
 pub mod instances_page;

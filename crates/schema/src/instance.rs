@@ -9,6 +9,7 @@ use crate::{
     curseforge::CurseforgeReleaseType,
     fabric_loader_manifest::FabricLoaderManifest,
     forge::{ForgeMavenManifest, NeoforgeMavenManifest, VersionFragment},
+    game::{GameId, InstanceKind},
     loader::Loader,
     modrinth::ModrinthVersionType,
     quickplay::QuickplayPreset,
@@ -17,6 +18,8 @@ use crate::{
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct InstanceConfiguration {
+    #[serde(default)]
+    pub game: GameId,
     pub minecraft_version: Ustr,
     pub loader: Loader,
     #[serde(default, skip_serializing_if = "crate::skip_if_none")]
@@ -128,8 +131,21 @@ pub struct InstanceConfiguration {
 }
 
 impl InstanceConfiguration {
+    pub fn is_for(&self, game: GameId, kind: InstanceKind) -> bool {
+        self.game == game && self.kind() == kind
+    }
+
+    pub fn kind(&self) -> InstanceKind {
+        if self.server.is_some() {
+            InstanceKind::DedicatedServer
+        } else {
+            InstanceKind::Client
+        }
+    }
+
     pub fn new(minecraft_version: Ustr, loader: Loader) -> Self {
         Self {
+            game: GameId::Minecraft,
             minecraft_version,
             loader,
             preferred_loader_version: None,
@@ -283,7 +299,7 @@ impl UpdateChannel {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Copy, Clone)]
+#[derive(Serialize, Deserialize, Debug, Copy, Clone, PartialEq, Eq)]
 pub struct InstanceMemoryConfiguration {
     pub enabled: bool,
     pub min: u32,
@@ -329,7 +345,7 @@ fn is_default_wrapper_command_configuration(config: &Option<InstanceWrapperComma
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstanceJvmFlagsConfiguration {
     pub enabled: bool,
     pub flags: Arc<str>,
@@ -343,7 +359,7 @@ pub fn is_default_jvm_flags_configuration(config: &Option<InstanceJvmFlagsConfig
     }
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, Default)]
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstanceJvmBinaryConfiguration {
     pub enabled: bool,
     pub path: Option<Arc<Path>>,
@@ -480,4 +496,37 @@ fn get_shared_library_path_for_name(name: &str) -> Option<Arc<Path>> {
     }
 
     None
+}
+
+#[cfg(test)]
+mod game_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_metadata_defaults_to_minecraft_without_requiring_a_second_type_field() {
+        let mut instance: InstanceConfiguration =
+            serde_json::from_str(r#"{"minecraft_version":"1.21.1","loader":"vanilla","group":"Friends"}"#).unwrap();
+        assert!(instance.is_for(GameId::Minecraft, InstanceKind::Client));
+        assert!(!instance.is_for(GameId::Hytale, InstanceKind::Client));
+        assert_eq!(instance.group.as_deref(), Some("Friends"));
+
+        instance.server = Some(ServerConfiguration::new(crate::server::ServerPlatform::Vanilla));
+        let mut legacy_server_json = serde_json::to_value(instance).unwrap();
+        legacy_server_json.as_object_mut().unwrap().remove("game");
+        let server: InstanceConfiguration = serde_json::from_value(legacy_server_json).unwrap();
+        assert!(server.is_for(GameId::Minecraft, InstanceKind::DedicatedServer));
+        assert!(!server.is_for(GameId::Minecraft, InstanceKind::Client));
+        assert_eq!(serde_json::to_value(server).unwrap()["game"], "minecraft");
+    }
+
+    #[test]
+    fn explicit_non_minecraft_ids_never_default_to_minecraft() {
+        let mut json = serde_json::to_value(InstanceConfiguration::new("1.21.1".into(), Loader::Vanilla)).unwrap();
+        json["game"] = "hytale".into();
+        let configuration: InstanceConfiguration = serde_json::from_value(json.clone()).unwrap();
+        assert!(configuration.is_for(GameId::Hytale, InstanceKind::Client));
+        json["game"] = "future_game".into();
+        let configuration: InstanceConfiguration = serde_json::from_value(json).unwrap();
+        assert_eq!(configuration.game, GameId::Unsupported);
+    }
 }

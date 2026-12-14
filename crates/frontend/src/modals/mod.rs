@@ -11,6 +11,7 @@ pub mod duplicate_instance;
 pub mod export_instance;
 pub mod drop_install;
 pub mod generic;
+pub mod hytale_sign_in;
 pub mod install_compat;
 pub mod manual_curseforge_downloads;
 pub mod modrinth_install;

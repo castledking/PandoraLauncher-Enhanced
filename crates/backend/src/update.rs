@@ -680,7 +680,8 @@ fn is_pandora_appimage(desktop_entry: &DesktopEntry) -> bool {
         .file_name()
         .is_some_and(|name| name.to_string_lossy().contains("PandoraLauncher"));
 
-    matches_filename || undisambiguated_name(&desktop_entry.name) == "Pandora Launcher"
+    // Older builds were packaged as "Pandora Launcher"
+    matches_filename || matches!(undisambiguated_name(&desktop_entry.name), "Pandora Enhanced" | "Pandora Launcher")
 }
 
 /// `path` with `.<random number>.<extension>` added, picking a name that isn't taken.
@@ -1226,6 +1227,33 @@ mod tests {
 
         assert!(handwritten.exists(), "hand-written entries must never be removed");
         assert!(!generated.exists(), "the generated duplicate should be removed");
+    }
+
+    #[test]
+    fn recognises_renamed_appimage_by_its_name() {
+        let dir = TempDir::new("renamed_appimage");
+
+        let appimage = dir.path().join("Pandora.AppImage");
+        std::fs::write(&appimage, b"appimage").unwrap();
+        let copy = dir.path().join("Pandora-copy.AppImage");
+        std::os::unix::fs::symlink(&appimage, &copy).unwrap();
+
+        let kept = dir.write(
+            "appimagekit_1111-Pandora_Enhanced.desktop",
+            &appimagekit_entry("Pandora Enhanced", &appimage),
+        );
+        let old_name =
+            dir.write("appimagekit_2222-Pandora_Launcher.desktop", &appimagekit_entry("Pandora Launcher", &copy));
+        let gone = dir.write(
+            "appimagekit_3333-Pandora_Enhanced.desktop",
+            &appimagekit_entry("Pandora Enhanced (1)", &dir.path().join("Gone.AppImage")),
+        );
+
+        cleanup_appimage_desktop_entries_in(dir.path(), &appimage);
+
+        assert!(kept.exists());
+        assert!(!old_name.exists(), "entries from before the rename still count as ours");
+        assert!(!gone.exists(), "a file name without PandoraLauncher is still ours by its entry name");
     }
 
     #[test]

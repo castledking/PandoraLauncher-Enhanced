@@ -45,13 +45,13 @@ pub struct RunningServer {
 /// across a restart stays subscribed and simply carries on with the next session, instead of
 /// being left holding a channel that closed with the old process.
 #[derive(Default)]
-struct ServerConsole {
-    history: std::collections::VecDeque<GameOutputMsg>,
-    subscribers: Vec<UnboundedSender<GameOutputMsg>>,
+pub(crate) struct ServerConsole {
+    pub(crate) history: std::collections::VecDeque<GameOutputMsg>,
+    pub(crate) subscribers: Vec<UnboundedSender<GameOutputMsg>>,
 }
 
 impl ServerConsole {
-    fn push(&mut self, message: GameOutputMsg) {
+    pub(crate) fn push(&mut self, message: GameOutputMsg) {
         if self.history.len() >= CONSOLE_HISTORY_LINES {
             self.history.pop_front();
         }
@@ -749,7 +749,7 @@ impl BackendState {
             .load_java_binary_for_server(
                 &self.meta,
                 &self.http_client_provider.client(),
-                configuration,
+                crate::launch::JavaOverrides::of(configuration),
                 final_component,
                 final_major,
                 modal_action,
@@ -1348,7 +1348,7 @@ fn parse_log_level(level: &str) -> Option<bridge::game_output::GameOutputLogLeve
     })
 }
 
-fn write_command(stdin: &mut Option<std::io::PipeWriter>, command: &str) -> bool {
+pub(crate) fn write_command(stdin: &mut Option<std::io::PipeWriter>, command: &str) -> bool {
     let Some(writer) = stdin else {
         return false;
     };

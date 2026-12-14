@@ -42,7 +42,7 @@ modules:
       - install -Dm755 PandoraLauncher-Linux-x86_64-Portable /app/bin/pandora_launcher
       - install -Dm644 io.github.castledking.PandoraLauncher-Enhanced.desktop -t /app/share/applications
       - install -Dm644 io.github.castledking.PandoraLauncher-Enhanced.metainfo.xml -t /app/share/metainfo
-      - install -Dm644 pandora.svg /app/share/icons/hicolor/scalable/apps/io.github.castledking.PandoraLauncher-Enhanced.svg
+      - install -Dm644 pandora-enhanced.svg /app/share/icons/hicolor/scalable/apps/io.github.castledking.PandoraLauncher-Enhanced.svg
     sources:
       - type: file
         path: ../../dist/PandoraLauncher-Linux-x86_64-Portable
@@ -51,4 +51,4 @@ modules:
       - type: file
         path: io.github.castledking.PandoraLauncher-Enhanced.metainfo.xml
       - type: file
-        path: ../../assets/icons/pandora.svg
+        path: ../linux_icons/pandora-enhanced.svg

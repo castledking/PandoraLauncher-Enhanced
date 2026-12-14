@@ -8,15 +8,23 @@ use bridge::{
 use gpui::{App, Entity, Global};
 use parking_lot::RwLock;
 
-use crate::entity::{account::AccountEntries, instance::InstanceEntries, metadata::FrontendMetadata};
+use crate::entity::{
+    account::AccountEntries,
+    hytale::{HytaleAccountEntry, HytaleServerEntries},
+    instance::InstanceEntries,
+    metadata::FrontendMetadata,
+};
 
 pub mod account;
+pub mod hytale;
 pub mod instance;
 pub mod metadata;
 
 #[derive(Clone)]
 pub struct DataEntities {
     pub instances: Entity<InstanceEntries>,
+    pub hytale_servers: Entity<HytaleServerEntries>,
+    pub hytale_account: Entity<HytaleAccountEntry>,
     pub metadata: Entity<FrontendMetadata>,
     pub accounts: Entity<AccountEntries>,
     pub backend_handle: BackendHandle,

@@ -46,3 +46,21 @@ impl Debug for PandoraExitStatus {
         debug.finish()
     }
 }
+
+impl PandoraExitStatus {
+    /// The code the process exited with, or `None` when it was ended by a signal.
+    pub fn code(&self) -> Option<i32> {
+        #[cfg(unix)]
+        {
+            libc::WIFEXITED(self.0).then(|| libc::WEXITSTATUS(self.0))
+        }
+        #[cfg(windows)]
+        {
+            Some(self.0 as i32)
+        }
+    }
+
+    pub fn success(&self) -> bool {
+        self.code() == Some(0)
+    }
+}

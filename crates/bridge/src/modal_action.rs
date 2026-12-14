@@ -28,11 +28,13 @@ impl Deref for ModalAction {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct ModalActionVisitUrl {
     pub message: Arc<str>,
     pub url: Arc<str>,
     pub prevent_auto_finish: bool,
+    /// Optional private code to copy only when the user clicks the visit button.
+    pub copy_on_open: Option<Arc<str>>,
 }
 
 #[derive(Default)]
@@ -136,7 +138,7 @@ impl std::fmt::Debug for ModalActionInner {
         f.debug_struct("ModalActionInner")
             .field("finished_at", &self.finished_at.load(Ordering::Relaxed))
             .field("error", &self.error)
-            .field("visit_url", &self.visit_url)
+            .field("has_visit_url", &self.visit_url.read().is_some())
             .field("trackers", &self.trackers)
             .field("request_cancel", &self.request_cancel)
             .finish()

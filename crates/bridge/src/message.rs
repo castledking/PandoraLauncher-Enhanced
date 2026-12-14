@@ -27,6 +27,12 @@ use uuid::Uuid;
 use crate::{
     account::Account,
     game_output::GameOutputLogLevel,
+    hytale::{
+        HytaleConfigRevision, HytaleContentQuery, HytaleContentResults, HytaleModChange, HytaleModList,
+        HytaleModUpdate, HytalePropertiesPatch, HytaleServerId, HytaleServerPropertiesFile, HytaleServerSettings,
+        HytaleServerSummary,
+    },
+    hytale_character::{HytaleAccountState, HytaleCharacter},
     import::{ImportFromOtherLauncherJob, OtherLauncher},
     install::ContentInstall,
     instance::{
@@ -486,6 +492,120 @@ pub enum MessageToBackend {
         version: Ustr,
         modal_action: ModalAction,
     },
+    /// The game folders of official Hytale installs on this computer that hold server files,
+    /// to offer as a source when adding a Hytale server.
+    FindHytaleInstalls {
+        channel: tokio::sync::oneshot::Sender<Vec<PathBuf>>,
+    },
+    /// Copies the official Hytale server files at `source` into a new server called `name`.
+    /// `source` is a folder holding `Server/HytaleServer.jar` and `Assets.zip`, or the `Server`
+    /// folder itself.
+    ImportHytaleServer {
+        name: Arc<str>,
+        source: PathBuf,
+        modal_action: ModalAction,
+    },
+    HytaleJavaOptions {
+        id: HytaleServerId,
+        channel: tokio::sync::oneshot::Sender<(u32, Vec<(u32, PathBuf)>)>,
+    },
+    ManageHytaleBackup {
+        id: HytaleServerId,
+        operation: crate::hytale::ServerBackup,
+        modal_action: ModalAction,
+    },
+    ProvisionHytaleServer {
+        package: crate::hytale::ServerPackage,
+        modal_action: ModalAction,
+    },
+    StartHytaleServer {
+        id: HytaleServerId,
+        modal_action: ModalAction,
+    },
+    /// Asks the server to save and shut down, and ends it if it hasn't after a while.
+    StopHytaleServer {
+        id: HytaleServerId,
+    },
+    /// Only cancel the indicated countdown. A stale click must never stop a new process.
+    CancelHytaleAutoRestart {
+        id: HytaleServerId,
+        retry_at: std::time::Instant,
+    },
+    RestartHytaleServer {
+        id: HytaleServerId,
+        modal_action: ModalAction,
+    },
+    SendHytaleServerCommand {
+        id: HytaleServerId,
+        command: Arc<str>,
+    },
+    SubscribeHytaleServerConsole {
+        id: HytaleServerId,
+        channel:
+            tokio::sync::oneshot::Sender<(Vec<GameOutputMsg>, tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>)>,
+    },
+    /// Saves a Hytale server's settings, renaming its folder when the name changed. Renaming needs
+    /// the server stopped; the other settings take effect the next time it starts.
+    SaveHytaleServerSettings {
+        id: HytaleServerId,
+        settings: HytaleServerSettings,
+        modal_action: ModalAction,
+    },
+    /// Reads the public details from a Hytale server's own `config.json`, fresh from disk.
+    GetHytaleServerProperties {
+        id: HytaleServerId,
+        channel: tokio::sync::oneshot::Sender<Result<HytaleServerPropertiesFile, Arc<str>>>,
+    },
+    /// Changes some of those details and keeps the rest of the file as it was. Needs the server
+    /// stopped, since it rewrites the file when it stops, and the file as it was at `revision`.
+    /// Answers with the file as saved.
+    SaveHytaleServerProperties {
+        id: HytaleServerId,
+        revision: HytaleConfigRevision,
+        patch: HytalePropertiesPatch,
+        channel: tokio::sync::oneshot::Sender<Result<HytaleServerPropertiesFile, Arc<str>>>,
+    },
+    /// Lists the plugins and asset packs in a Hytale server's `mods` folder, fresh from disk.
+    GetHytaleMods {
+        id: HytaleServerId,
+        channel: tokio::sync::oneshot::Sender<Result<HytaleModList, Arc<str>>>,
+    },
+    /// Changes a stopped Hytale server's mods. Answers with the list as it is afterwards.
+    ChangeHytaleMods {
+        id: HytaleServerId,
+        change: HytaleModChange,
+        channel: tokio::sync::oneshot::Sender<Result<HytaleModList, Arc<str>>>,
+    },
+    /// Searches CurseForge or Modtale for Hytale mods.
+    SearchHytaleContent {
+        query: HytaleContentQuery,
+        channel: tokio::sync::oneshot::Sender<Result<HytaleContentResults, Arc<str>>>,
+    },
+    /// Looks for newer files of a Hytale server's mods that suit its version: on CurseForge by
+    /// fingerprint, and on Modtale for the mods Pandora installed from there.
+    CheckHytaleModUpdates {
+        id: HytaleServerId,
+        channel: tokio::sync::oneshot::Sender<Result<Arc<[HytaleModUpdate]>, Arc<str>>>,
+    },
+    /// Removes a stopped server, with its saves and files.
+    DeleteHytaleServer {
+        id: HytaleServerId,
+    },
+    /// Starts signing in to Hytale, cancelling a sign-in already under way. How it goes arrives
+    /// as [`MessageToFrontend::HytaleAccountUpdated`].
+    StartHytaleSignIn {
+        public_client_id: Option<Arc<str>>,
+    },
+    /// Stops waiting for a sign-in, leaving whoever was signed in before.
+    CancelHytaleSignIn,
+    SignOutHytale,
+    /// The signed-in player's model, or the default player's when nobody is signed in or skins
+    /// are hidden. `None` when there are no Hytale assets to draw one from: no official install
+    /// and no Hytale server.
+    GetHytaleCharacter {
+        default: bool,
+        channel: tokio::sync::oneshot::Sender<Option<Arc<HytaleCharacter>>>,
+    },
     PlanServerSync {
         server_id: InstanceID,
         client_id: InstanceID,
@@ -621,6 +741,14 @@ pub enum MessageToFrontend {
     InstanceServersUpdated {
         id: InstanceID,
         servers: Arc<[InstanceServerSummary]>,
+    },
+    /// Every Hytale server, sent whole whenever one is added, removed, started or stopped.
+    HytaleServersUpdated {
+        servers: Arc<[HytaleServerSummary]>,
+    },
+    /// The Hytale account, sent whole when it or a sign-in changes.
+    HytaleAccountUpdated {
+        state: HytaleAccountState,
     },
     InstanceContentUpdated {
         id: InstanceID,

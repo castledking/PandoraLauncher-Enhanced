@@ -30,7 +30,8 @@ use schema::{
     fabric_launch::FabricLaunch,
     forge::{ForgeInstallProfile, ForgeInstallProfileLegacy, ForgeSide},
     instance::{
-        AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceWrapperCommandConfiguration,
+        AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceJavaRuntimeConfiguration,
+        InstanceJvmBinaryConfiguration, InstanceWrapperCommandConfiguration,
     },
     java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest},
     loader::Loader,
@@ -64,6 +65,27 @@ pub use defaults::apply_global_launch_defaults;
 
 #[cfg(target_os = "linux")]
 mod linux_gpu;
+
+/// A Java chosen in place of the one the game would get: a binary of the user's own, or another
+/// of Mojang's runtimes. Taken apart from any one game's settings so that a Hytale server can
+/// resolve its Java the same way a Minecraft instance does.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct JavaOverrides<'a> {
+    pub jvm_binary: Option<&'a InstanceJvmBinaryConfiguration>,
+    pub java_runtime: Option<&'a InstanceJavaRuntimeConfiguration>,
+    /// Check downloaded runtime files by size only, as an instance can ask to.
+    pub skip_integrity_checks: bool,
+}
+
+impl<'a> JavaOverrides<'a> {
+    pub(crate) fn of(configuration: &'a InstanceConfiguration) -> Self {
+        Self {
+            jvm_binary: configuration.jvm_binary.as_ref(),
+            java_runtime: configuration.java_runtime.as_ref(),
+            skip_integrity_checks: configuration.skip_integrity_checks,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Launcher {
@@ -1094,7 +1116,7 @@ impl Launcher {
         &self,
         meta: &MetadataManager,
         http_client: &reqwest::Client,
-        configuration: &InstanceConfiguration,
+        overrides: JavaOverrides<'_>,
         default_component: Ustr,
         default_major: u32,
         modal_action: Option<&ModalAction>,
@@ -1114,7 +1136,7 @@ impl Launcher {
             .load_mojang_java_binary_for_requirement(
                 meta,
                 http_client,
-                configuration,
+                overrides,
                 default_component,
                 default_major,
                 action,
@@ -1167,7 +1189,7 @@ impl Launcher {
         self.load_mojang_java_binary_for_requirement(
             meta,
             http_client,
-            configuration,
+            JavaOverrides::of(configuration),
             default_component,
             default_major,
             modal_action,
@@ -1180,13 +1202,13 @@ impl Launcher {
         &self,
         meta: &MetadataManager,
         http_client: &reqwest::Client,
-        configuration: &InstanceConfiguration,
+        overrides: JavaOverrides<'_>,
         default_component: Ustr,
         default_major: u32,
         modal_action: &ModalAction,
         launch_tracker: &ProgressTracker,
     ) -> Result<PathBuf, LoadJavaRuntimeError> {
-        if let Some(jvm_binary) = &configuration.jvm_binary {
+        if let Some(jvm_binary) = overrides.jvm_binary {
             if jvm_binary.enabled
                 && let Some(path) = &jvm_binary.path
             {
@@ -1229,9 +1251,8 @@ impl Launcher {
         // An instance can be pinned to a runtime other than the one its version asks for,
         // which is the whole point of the override: the version's choice is only used when
         // the instance hasn't made one of its own
-        let jre_component = configuration
+        let jre_component = overrides
             .java_runtime
-            .as_ref()
             .filter(|java_runtime| java_runtime.enabled)
             .and_then(|java_runtime| java_runtime.component)
             .unwrap_or(default_component);
@@ -1276,7 +1297,11 @@ impl Launcher {
             })
             .await?;
 
-        let file_check = FileCheck::for_instance(configuration);
+        let file_check = if overrides.skip_integrity_checks {
+            FileCheck::Size
+        } else {
+            FileCheck::Hash
+        };
         let initial_title = if fresh_install {
             "Downloading Java Runtime"
         } else {
@@ -1581,6 +1606,22 @@ impl Launcher {
     /// OS JDK directories) for a runtime matching `needed_major` (preferring an exact match, or
     /// the lowest installed version >= `needed_major` for modern Java 17+ servers).
     pub(crate) fn find_system_java_binary(&self, needed_major: u32) -> Option<PathBuf> {
+        let mut best_newer: Option<(u32, PathBuf)> = None;
+        for (major, binary) in self.system_java_binaries() {
+            if major == needed_major {
+                return Some(binary);
+            }
+            if needed_major >= 17 && major > needed_major {
+                if best_newer.as_ref().is_none_or(|(best_major, _)| major < *best_major) {
+                    best_newer = Some((major, binary));
+                }
+            }
+        }
+        best_newer.map(|(_, binary)| binary)
+    }
+
+    /// Probe lazily so a server looking for an exact version can stop at its first match.
+    pub(crate) fn system_java_binaries(&self) -> impl Iterator<Item = (u32, PathBuf)> + '_ {
         let mut candidate_roots: Vec<PathBuf> = Vec::new();
         if let Some(java_home) = std::env::var_os("JAVA_HOME") {
             candidate_roots.push(PathBuf::from(java_home));
@@ -1642,28 +1683,17 @@ impl Launcher {
         }
 
         let mut seen = rustc_hash::FxHashSet::default();
-        let mut best_newer: Option<(u32, PathBuf)> = None;
-        for root in candidate_roots {
-            let Some(binary) = Self::search_for_java_binary(&root) else {
-                continue;
-            };
+        candidate_roots.into_iter().filter_map(move |root| {
+            if !root.is_dir() {
+                return None;
+            }
+            let binary = Self::search_for_java_binary(&root)?;
             let canonical = binary.canonicalize().unwrap_or_else(|_| binary.clone());
             if !seen.insert(canonical) {
-                continue;
+                return None;
             }
-            let Some(major) = self.get_major_java_version(&binary) else {
-                continue;
-            };
-            if major == needed_major {
-                return Some(binary);
-            }
-            if needed_major >= 17 && major > needed_major {
-                if best_newer.as_ref().is_none_or(|(best_major, _)| major < *best_major) {
-                    best_newer = Some((major, binary));
-                }
-            }
-        }
-        best_newer.map(|(_, binary)| binary)
+            Some((self.get_major_java_version(&binary)?, binary))
+        })
     }
 
     pub(crate) fn search_for_java_binary(path: &Path) -> Option<PathBuf> {
@@ -1701,12 +1731,14 @@ impl Launcher {
         None
     }
 
-    fn get_major_java_version(&self, binary: &Path) -> Option<u32> {
+    pub(crate) fn get_major_java_version(&self, binary: &Path) -> Option<u32> {
         let mut command = std::process::Command::new(binary);
         command.arg("-jar");
         command.arg(self.launch_wrapper.as_os_str().to_os_string());
         command.stdin(Stdio::piped());
         command.stdout(Stdio::piped());
+        // Some JVMs echo JAVA_TOOL_OPTIONS (including passwords) to stderr at startup.
+        command.stderr(Stdio::null());
 
         let mut process = command.spawn().ok()?;
 

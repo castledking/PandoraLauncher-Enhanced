@@ -23,6 +23,7 @@ use crate::{
     },
     pages::instance::instance_page::InstanceSubpageType,
     ui::PageType,
+    workspace::WorkspaceNavigation,
 };
 
 struct InterfaceConfigHolder {
@@ -71,6 +72,8 @@ pub struct InterfaceConfig {
     pub page_path: Arc<[PageType]>,
 
     // Sidebar options
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub workspace: WorkspaceNavigation,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub sidebar_width: f32,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
@@ -135,6 +138,11 @@ pub struct InterfaceConfig {
     pub instances_view_mode: ViewMode,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub servers_view_mode: ViewMode,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub hytale_servers_view_mode: ViewMode,
+    /// What a Hytale server's Add button adds from: whichever was used last.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub hytale_add_source: HytaleAddSource,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_group_order: Vec<Arc<str>>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -641,6 +649,15 @@ pub enum PreferredAddContentSource {
     File,
 }
 
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum HytaleAddSource {
+    #[default]
+    File,
+    Curseforge,
+    Modtale,
+}
+
 fn default_zoom() -> i32 {
     100
 }
@@ -666,6 +683,7 @@ impl Default for InterfaceConfig {
             main_page: Default::default(),
             page_path: Default::default(),
             sidebar_width: Default::default(),
+            workspace: Default::default(),
             show_sidebar_icons: true,
             show_quickplay_page: true,
             quick_delete_mods: Default::default(),
@@ -705,6 +723,8 @@ impl Default for InterfaceConfig {
             show_snapshots_in_create_instance: Default::default(),
             instances_view_mode: Default::default(),
             servers_view_mode: Default::default(),
+            hytale_servers_view_mode: Default::default(),
+            hytale_add_source: Default::default(),
             instance_group_order: Vec::new(),
             instance_groups_closed: Default::default(),
             server_group_order: Vec::new(),

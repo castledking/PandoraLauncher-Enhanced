@@ -147,7 +147,10 @@ impl BackendState {
     /// never collides with an instance someone made themselves.
     fn unused_instance_name(&self, base: &str) -> String {
         let state = self.instance_state.read();
-        let taken = |name: &str| state.instances.iter().any(|instance| instance.name.as_str() == name);
+        let taken = |name: &str| {
+            state.instances.iter().any(|instance| instance.name.as_str() == name)
+                || self.directories.instances_dir.join(name).symlink_metadata().is_ok()
+        };
         if !taken(base) {
             return base.to_string();
         }

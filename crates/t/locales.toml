@@ -1823,6 +1823,8 @@ en = "No instances yet"
 en = "All instances"
 [quickplay.skin_animation]
 en = "Skin Animation"
+[quickplay.official_launcher]
+en = "Official Hytale launcher"
 
 [instance.title]
 en = "Instances"
@@ -6189,3 +6191,368 @@ en = "Remove"
 en = "Neither instance has any mods."
 [server.sync.apply]
 en = "Apply sync"
+
+[workspace.discover]
+en = "Discover"
+[workspace.provider]
+en = "Content provider"
+[workspace.hytale_preview]
+en = "Hytale preview"
+[workspace.hytale_quickplay]
+en = "Play using the official Hytale Launcher."
+[workspace.hytale_instances]
+en = "Client instance management is in development."
+[workspace.hytale_servers]
+en = "Dedicated server installation and management are in development."
+[workspace.hytale_discover]
+en = "Browsing and installing Hytale content is in development."
+[workspace.hytale_account]
+en = "Hytale account"
+[workspace.hytale_official_website]
+en = "Official launcher"
+[workspace.no_recent]
+en = "No recent instances"
+[settings.appearance.sidebar.show_hytale]
+en = "Show Hytale preview"
+[settings.appearance.sidebar.show_hytale_desc]
+en = "Show the Hytale workspace in the sidebar and game selector."
+[workspace.expand_section]
+en = "Expand game section"
+[workspace.collapse_section]
+en = "Collapse game section"
+
+[hytale.account.sign_in]
+en = "Sign in to Hytale"
+[hytale.account.signed_in_as]
+en = "Signed in as ${name: &str}"
+[hytale.account.sign_out]
+en = "Sign out"
+[hytale.account.starting]
+en = "Preparing sign-in…"
+[hytale.account.setup]
+en = "Set up Hytale Connect"
+[hytale.account.registration]
+en = "This build has no Hytale app ID. Register a public app with openid and hytale:profile, then use the callback below. Enter only its public client ID. Never enter a password or client secret."
+[hytale.account.client_id]
+en = "Public client ID"
+[hytale.account.invalid_id]
+en = "Use the public client ID of a registered Hytale Connect app."
+[hytale.account.developer_apps]
+en = "Developer apps"
+[hytale.account.continue_setup]
+en = "Continue"
+[hytale.account.browser]
+en = "Continue with Hytale"
+[hytale.account.waiting]
+en = "Waiting for browser approval…"
+[hytale.account.choose_profile]
+en = "Choose your player on Hytale’s website to link it to Quickplay. Launching the game still uses the official launcher."
+[hytale.account.failed]
+en = "Sign-in didn’t finish"
+[hytale.account.try_again]
+en = "Try again"
+[hytale.account.privacy]
+en = "Pandora saves your player name, ID and cached appearance on this device. Quickplay sends the player ID to PlayerDB for your skin unless skins are hidden. Sign-in tokens are discarded."
+
+[hytale.server.add]
+en = "Add Server"
+[hytale.server.add_title]
+en = "Add a Hytale Server"
+[hytale.server.downloader]
+en = "Official Hytale Downloader"
+[hytale.server.download_desc]
+en = "Download the latest server files with your Hytale account. Each download requires approval. Server sign-in is separate."
+[hytale.server.install]
+en = "Download and install"
+[hytale.server.release]
+en = "Release"
+[hytale.server.pre_release]
+en = "Pre-release"
+[hytale.server.packages]
+en = "Update or restore server files"
+[hytale.server.update_title]
+en = "Change server files for ${name: &str}"
+[hytale.server.update_desc]
+en = "Choose a channel to download its latest build. Pandora keeps the previous package. Worlds, mods and settings stay in place. Back up your worlds before switching versions, as older versions may not read newer saves."
+[hytale.server.package_error]
+en = "Could not install server files"
+[hytale.server.downloaded]
+en = "Official download (${channel: &str})"
+[hytale.server.updating]
+en = "Working on server files…"
+[hytale.server.backups]
+en = "Server backups"
+[hytale.server.backups_for]
+en = "Backups for ${name: &str}"
+[hytale.server.backups_desc]
+en = "Local backups include worlds, mod JARs and ZIPs, server name, MOTD and player limit. They stay in this server’s folder and are deleted with it."
+[hytale.server.create_backup]
+en = "Create backup"
+[hytale.server.no_backups]
+en = "No local backups yet."
+[hytale.server.backup_error]
+en = "Could not complete the backup operation"
+[hytale.server.restore_data]
+en = "Restore"
+[hytale.server.restore_backup]
+en = "Restore backup from ${time: &str}?"
+[hytale.server.restore_backup_desc]
+en = "Pandora will back up your current data first, then replace worlds, mod packages and public settings. Your game version, passwords and sign-in stay unchanged."
+[hytale.server.delete_backup]
+en = "Delete backup from ${time: &str}?"
+[hytale.server.delete_backup_desc]
+en = "This permanently deletes this backup. Your current world stays unchanged."
+[hytale.server.restore]
+en = "Restore previous package"
+[hytale.server.add_desc]
+en = "Choose a source for the official server files. Each server gets its own copy."
+[hytale.server.name]
+en = "Name"
+[hytale.server.default_name]
+en = "Hytale Server"
+[hytale.server.name_taken]
+en = "There's already a Hytale server with that name."
+[hytale.server.name_invalid]
+en = "That name can't be used for a folder."
+[hytale.server.source]
+en = "Server files"
+[hytale.server.official_install]
+en = "Hytale install (${patchline: &str})"
+[hytale.server.choose_folder]
+en = "Choose a Folder…"
+[hytale.server.pick_folder]
+en = "Select the folder holding Server/HytaleServer.jar and Assets.zip"
+[hytale.server.no_install]
+en = "No local installation found. A local folder needs Server/HytaleServer.jar and Assets.zip."
+[hytale.server.add_error]
+en = "Unable to add the Hytale server"
+[hytale.server.start_error]
+en = "Unable to start the Hytale server"
+[hytale.server.empty_title]
+en = "Host your own Hytale server"
+[hytale.server.empty_desc]
+en = "Run a dedicated Hytale server for you and your friends from the official server files, managed right here."
+[hytale.server.imported_from]
+en = "From ${path: &str}"
+[hytale.server.official_files]
+en = "Official server files"
+[hytale.server.files_missing]
+en = "The server files are missing"
+[hytale.server.console_offline]
+en = "Start the server to see its console. The last session stays here after it stops."
+[hytale.server.sign_in_hint]
+en = "Use Server account to sign in or check status. Follow the console prompts and keep your code private."
+[hytale.server.account]
+en = "Server account"
+[hytale.server.sign_in]
+en = "Sign in with a device code"
+[hytale.server.check_status]
+en = "Check sign-in status"
+[hytale.server.cancel_login]
+en = "Cancel sign-in"
+[hytale.server.check_storage]
+en = "Check credential storage"
+[hytale.server.encrypted]
+en = "Save encrypted on this server"
+[hytale.server.memory_only]
+en = "Keep in memory only"
+[hytale.server.device_prompt]
+en = "Enter this private code on Hytale's sign-in page to sign the server in."
+[hytale.server.device_page]
+en = "Open Hytale"
+[hytale.server.device_page_tooltip]
+en = "Copy the code and open Hytale's sign-in page"
+[hytale.server.device_copy]
+en = "Click to copy"
+[hytale.server.device_copied]
+en = "Copied!"
+[hytale.server.command_placeholder]
+en = "Type a server command"
+[hytale.server.send]
+en = "Send"
+[hytale.server.delete_title]
+en = "Delete ${name: &str}?"
+[hytale.server.delete_desc]
+en = "This removes the server, its local backups, worlds and settings from this computer. It can't be undone."
+[hytale.server.settings_running]
+en = "Restart on crash takes effect when saved. Other changes apply on the next start."
+[hytale.server.auto_restart_desc]
+en = "While Pandora is open, retry after 5, 15 and 30 seconds. Five minutes of uptime resets the limit. Stops and updates stay offline."
+[hytale.server.cancel_restart]
+en = "Cancel restart (${seconds: &str}s)"
+[hytale.server.rename_stopped]
+en = "Stop the server to rename it."
+[hytale.server.memory_desc]
+en = "How much RAM the server may use. The Hytale server manual asks for at least 4 GB."
+[hytale.server.memory_invalid]
+en = "Enter both limits in MiB."
+[hytale.server.memory_order]
+en = "The minimum can't be more than the maximum."
+[hytale.server.memory_low]
+en = "That's less than the 4096 MiB the server manual asks for."
+[hytale.server.java_desc]
+en = "Automatic uses managed Java 25 or finds a compatible installation for newer server builds."
+[hytale.server.automatic]
+en = "Automatic"
+[hytale.server.java_scanning]
+en = "Checking server requirements and installed Java versions…"
+[hytale.server.java_required]
+en = "This build requires Java ${version: &str} or newer."
+[hytale.server.java_missing]
+en = "Java ${version: &str} or newer is required. Install it or browse to an existing installation."
+[hytale.server.aot]
+en = "Use the startup cache"
+[hytale.server.aot_desc]
+en = "Starts the server faster with the HytaleServer.aot cache its files include. Turn this off if the server jar was replaced without its matching cache."
+[hytale.server.aot_absent]
+en = "These server files don't include a startup cache, so this has no effect."
+[hytale.server.network_title]
+en = "Network"
+[hytale.server.network_desc]
+en = "Players connect over UDP. To let players outside your network join, forward this port on your router."
+[hytale.server.port]
+en = "Port"
+[hytale.server.address]
+en = "Address"
+[hytale.server.address_placeholder]
+en = "Every address"
+[hytale.server.port_invalid]
+en = "Enter a port from 1 to 65535."
+[hytale.server.address_invalid]
+en = "Enter an IP address, like 192.168.1.20, or leave it empty."
+[hytale.server.details_title]
+en = "Public details"
+[hytale.server.details_desc]
+en = "What players see when they find the server. These are kept in the server's own config.json."
+[hytale.server.details_running]
+en = "Stop the server to change these. It writes its config.json again when it stops."
+[hytale.server.public_name]
+en = "Server name"
+[hytale.server.motd]
+en = "Message of the day"
+[hytale.server.max_players]
+en = "Player limit"
+[hytale.server.public_name_empty]
+en = "Enter a name for players to see."
+[hytale.server.max_players_invalid]
+en = "Enter a whole number, 1 or more."
+[hytale.server.details_unavailable]
+en = "Unable to reach the server's config.json."
+[hytale.server.version]
+en = "Hytale ${version: &str}"
+[hytale.server.listens_on]
+en = "UDP ${address: &str}"
+[hytale.server.listens_on_port]
+en = "UDP port ${port: &str}"
+[hytale.server.address_column]
+en = "Address"
+[hytale.server.backups_short]
+en = "Backups"
+[hytale.server.stop_first]
+en = "Stop the server first"
+[hytale.server.settings_saved]
+en = "Saved. Changes apply on the next start."
+[hytale.server.feature_console]
+en = "Live console"
+[hytale.server.feature_console_desc]
+en = "Watch the server log, run commands and sign the server in with a device code."
+[hytale.server.feature_mods]
+en = "Mods and asset packs"
+[hytale.server.feature_mods_desc]
+en = "Drop in plugins and asset packs, and turn each one on or off."
+[hytale.server.feature_backups]
+en = "Backups and updates"
+[hytale.server.feature_backups_desc]
+en = "Back up worlds and settings, and update to the latest release or pre-release."
+[hytale.server.create_first]
+en = "Add your first server"
+
+[hytale.mods.title]
+en = "Mods"
+[hytale.mods.desc]
+en = "Plugins (.jar) and asset packs (.zip or folders) in this server's mods folder. A mod turned on or off here is on or off in every world."
+[hytale.mods.checked_against]
+en = "Checked against server ${version: &str}."
+[hytale.mods.stop_to_change]
+en = "Stop the server to add, remove, or turn mods on and off."
+[hytale.mods.empty]
+en = "No mods yet. Drop .jar plugins or .zip asset packs here, or add them from CurseForge, Modtale or a file."
+[hytale.mods.loading]
+en = "Reading the mods folder…"
+[hytale.mods.unavailable]
+en = "Could not read this server's mods."
+[hytale.mods.add_prompt]
+en = "Add Hytale plugins and asset packs"
+[hytale.mods.open_folder]
+en = "Open mods folder"
+[hytale.mods.plugin]
+en = "Plugin"
+[hytale.mods.plugin_with_assets]
+en = "Plugin + assets"
+[hytale.mods.asset_pack]
+en = "Asset pack"
+[hytale.mods.by]
+en = "by ${authors: &str}"
+[hytale.mods.remove]
+en = "Remove"
+[hytale.mods.remove_confirm]
+en = "Delete ${file: &str}? Data the mod saved stays in the mods folder."
+[hytale.mods.remove_folder]
+en = "Open the mods folder to remove an asset pack folder"
+[hytale.mods.unreadable]
+en = "The server will skip this. ${reason: &str}."
+[hytale.mods.duplicate]
+en = "Another file has the same mod ID (${id: &str}). The server shuts down while both are on. Remove one."
+[hytale.mods.server_version]
+en = "Made for server ${wanted: &str}, not ${version: &str}. The server warns about it but still loads it."
+[hytale.mods.no_server_version]
+en = "Doesn't say which server version it supports. The server warns about it but still loads it."
+[hytale.mods.missing_dependency]
+en = "Needs ${id: &str}, which isn't installed or is turned off. The server will skip this."
+[hytale.mods.dependency_version]
+en = "Needs ${id: &str} ${wanted: &str}, but ${installed: &str} is installed. The server will skip this."
+[hytale.mods.sort_name]
+en = "Name"
+[hytale.mods.sort_kind]
+en = "Type"
+[hytale.mods.summary]
+en = "${total: usize} total · ${enabled: usize} on"
+[hytale.mods.no_match]
+en = "No mods match your search."
+[hytale.mods.from_modtale]
+en = "Add from Modtale"
+[hytale.mods.from_source]
+en = "from ${source: &str}"
+[hytale.mods.update_to]
+en = "Update to ${version: &str} from ${source: &str}"
+[hytale.mods.up_to_date]
+en = "Every mod found on CurseForge or Modtale is up to date."
+[hytale.mods.none_recognised]
+en = "None of these mods were found on CurseForge or Modtale, so there's nothing to update."
+
+[hytale.browse.adding_to]
+en = "Adding to ${server: &str}"
+[hytale.browse.picked_for]
+en = "Installs the newest file made for Hytale ${version: &str}, or a mod's newest file when it has none for that version."
+[hytale.browse.site]
+en = "Site"
+[hytale.browse.kind]
+en = "Type"
+[hytale.browse.kind_mods]
+en = "Mods"
+[hytale.browse.kind_plugins]
+en = "Plugins"
+[hytale.browse.kind_data_packs]
+en = "Data packs"
+[hytale.browse.kind_art_packs]
+en = "Art packs"
+[hytale.browse.installed]
+en = "Installed"
+[hytale.browse.open_page]
+en = "Open on ${site: &str}"
+[hytale.browse.no_results]
+en = "Nothing matches your search."
+[hytale.browse.server_missing]
+en = "This server no longer exists."
+[hytale.browse.install_failed]
+en = "Couldn't install the mod"

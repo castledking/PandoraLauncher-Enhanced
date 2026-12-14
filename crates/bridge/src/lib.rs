@@ -3,6 +3,8 @@ pub mod content_label;
 pub mod dropped;
 pub mod game_output;
 pub mod handle;
+pub mod hytale;
+pub mod hytale_character;
 pub mod import;
 pub mod install;
 pub mod instance;

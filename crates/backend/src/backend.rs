@@ -110,6 +110,10 @@ impl HttpClientProvider {
             }
 
             if let Some(last) = attempt.previous().last() {
+                // Hytale Connect token and profile requests must not be redirected.
+                if last.host_str() == Some("connect.accounts.hytale.com") {
+                    return attempt.error("Unexpected Hytale Connect redirect");
+                }
                 let from = attempt.url().host_str().unwrap_or(attempt.url().as_str());
                 let to = last.host_str().unwrap_or(last.as_str());
                 if from != to {
@@ -243,6 +247,7 @@ pub fn start(
         should_quit: AtomicBool::new(false),
         content_install_semaphore: Semaphore::new(8),
         servers: Default::default(),
+        hytale: Default::default(),
         manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
     };
 
@@ -254,6 +259,8 @@ pub fn start(
             tags: state.content_tags.snapshot(),
         });
         state.load_all_instances().await;
+        state.load_hytale_servers();
+        state.load_hytale_account();
     });
 
     runtime.spawn(state.start(recv, watcher_rx));
@@ -338,6 +345,7 @@ pub struct BackendState {
     pub should_quit: AtomicBool,
     pub content_install_semaphore: Semaphore,
     pub servers: crate::ServerRegistry,
+    pub hytale: crate::hytale::HytaleServers,
     pub manual_curseforge_downloads: ManualCurseforgeDownloadSession,
 }
 
@@ -411,7 +419,7 @@ impl BackendState {
             let info_path = path.join("info_v1.json");
             if let Ok(content) = std::fs::read_to_string(&info_path)
                 && let Ok(config) = serde_json::from_str::<InstanceConfiguration>(&content)
-                && config.server.is_some()
+                && config.is_for(schema::game::GameId::Minecraft, schema::game::InstanceKind::DedicatedServer)
             {
                 let dest = servers_dir.join(file_name);
                 if !dest.exists() {
@@ -638,6 +646,7 @@ impl BackendState {
                     self.check_child_processes();
                 },
                 _ = interval.tick() => {
+                    self.retry_due_hytale_server().await;
                     self.handle_tick();
                 }
             }
@@ -736,7 +745,9 @@ impl BackendState {
         for id in deferred_changes {
             self.apply_deferred_changes(&mut instance_state, id);
         }
+        drop(instance_state);
 
+        any_process_alive |= self.check_hytale_processes();
         self.quit_coordinator.set_can_quit(!any_process_alive);
     }
 
@@ -825,6 +836,7 @@ impl BackendState {
                         message: "Login with Microsoft".into(),
                         url: pending.url.as_str().into(),
                         prevent_auto_finish: false,
+                        copy_on_open: None,
                     });
                     self.send.send(MessageToFrontend::Refresh);
 
@@ -1586,11 +1598,15 @@ impl BackendState {
             },
         );
 
-        if self.instance_state.read().instances.iter().any(|i| i.name == name) {
+        let name_taken = |name: &str| {
+            self.instance_state.read().instances.iter().any(|i| i.name == name)
+                || self.directories.instances_dir.join(name).symlink_metadata().is_ok()
+        };
+        if name_taken(&name) {
             let original_name = name.clone();
             for i in 1..32 {
                 let new_name = format!("{original_name} ({i})");
-                if !self.instance_state.read().instances.iter().any(|i| i.name == new_name) {
+                if !name_taken(&new_name) {
                     name = new_name;
                     break;
                 }
@@ -1665,6 +1681,15 @@ impl BackendState {
             return None;
         }
 
+        let instance_dir = parent_dir.join(name);
+        let info_path = instance_dir.join("info_v1.json");
+        let mut instance_info = InstanceConfiguration::new(version.into(), loader);
+        configure(&mut instance_info);
+        if instance_info.game != schema::game::GameId::Minecraft {
+            self.send.send_error(format!("Unable to create {kind} in the Minecraft registry"));
+            return None;
+        }
+
         let watch_target = if is_server {
             WatchTarget::ServersDir
         } else {
@@ -1674,12 +1699,11 @@ impl BackendState {
             .write()
             .watch_filesystem(parent_dir.to_path_buf().into(), watch_target);
 
-        let instance_dir = parent_dir.join(name);
-
-        _ = std::fs::create_dir_all(&instance_dir);
-
-        let mut instance_info = InstanceConfiguration::new(version.into(), loader);
-        configure(&mut instance_info);
+        // Reserve a new directory even if an existing folder is absent from the live registry.
+        if let Err(error) = std::fs::create_dir_all(parent_dir).and_then(|()| std::fs::create_dir(&instance_dir)) {
+            self.send.send_error(format!("Unable to create {kind} folder for {name}: {error}"));
+            return None;
+        }
 
         match icon {
             Some(EmbeddedOrRaw::Embedded(e)) => {
@@ -1699,7 +1723,6 @@ impl BackendState {
             None => {},
         }
 
-        let info_path = instance_dir.join("info_v1.json");
         crate::fs::write_safe(&info_path, serde_json::to_string(&instance_info).unwrap().as_bytes()).unwrap();
 
         Some(instance_dir.clone())

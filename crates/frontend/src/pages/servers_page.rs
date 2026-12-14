@@ -45,7 +45,7 @@ fn servers_of(entries: &InstanceEntries, cx: &App) -> Vec<InstanceEntry> {
         .entries
         .values()
         .map(|entry| entry.read(cx).clone())
-        .filter(|entry| entry.configuration.server.is_some())
+        .filter(|entry| entry.configuration.is_for(schema::game::GameId::Minecraft, schema::game::InstanceKind::DedicatedServer))
         .collect();
     sort_servers(&mut servers);
     servers
@@ -670,7 +670,7 @@ impl ServerList {
         cx.new(|cx| {
             let _instance_added_subscription =
                 cx.subscribe::<_, InstanceAddedEvent>(&instances, |table: &mut TableState<Self>, _, event, cx| {
-                    if event.instance.configuration.server.is_none() {
+                    if !event.instance.configuration.is_for(schema::game::GameId::Minecraft, schema::game::InstanceKind::DedicatedServer) {
                         return;
                     }
                     let items = &mut table.delegate_mut().items;
@@ -686,7 +686,7 @@ impl ServerList {
                 });
             let _instance_modified_subscription =
                 cx.subscribe::<_, InstanceModifiedEvent>(&instances, |table, _, event, cx| {
-                    let is_server = event.instance.configuration.server.is_some();
+                    let is_server = event.instance.configuration.is_for(schema::game::GameId::Minecraft, schema::game::InstanceKind::DedicatedServer);
                     let items = &mut table.delegate_mut().items;
                     if is_server {
                         if let Some(entry) = items.iter_mut().find(|entry| entry.id == event.instance.id) {

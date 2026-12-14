@@ -8,6 +8,7 @@ use std::{
 
 use auth::{credentials::AccountCredentials, models::MinecraftAccessToken, secret::PlatformSecretStorage};
 use bridge::{
+    hytale::HytaleModChange,
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
     instance::{ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceID},
     keep_alive::KeepAlive,
@@ -1786,6 +1787,112 @@ impl BackendState {
                 // Awaited here like StartServer: provisioning resolves Java, which isn't Send
                 self.set_server_software(id, platform, version, modal_action).await;
             },
+            MessageToBackend::FindHytaleInstalls { channel } => {
+                _ = channel.send(self.find_hytale_installs());
+            },
+            MessageToBackend::ImportHytaleServer {
+                name,
+                source,
+                modal_action,
+            } => {
+                let this = self.clone();
+                tokio::task::spawn(async move {
+                    this.import_hytale_server(name, source, modal_action).await;
+                });
+            },
+            MessageToBackend::HytaleJavaOptions { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    if let Some(options) = this.hytale_java_options(id) {
+                        _ = channel.send(options);
+                    }
+                });
+            },
+            MessageToBackend::ManageHytaleBackup {
+                id,
+                operation,
+                modal_action,
+            } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || this.manage_hytale_backup(id, operation, modal_action));
+            },
+            MessageToBackend::ProvisionHytaleServer { package, modal_action } => {
+                let this = self.clone();
+                tokio::spawn(async move { this.provision_hytale_server(package, modal_action).await });
+            },
+            MessageToBackend::StartHytaleServer { id, modal_action } => {
+                // Awaited here like StartServer: resolving Java isn't Send
+                self.start_hytale_server(id, modal_action, false).await;
+            },
+            MessageToBackend::StopHytaleServer { id } => {
+                self.stop_hytale_server(id);
+            },
+            MessageToBackend::CancelHytaleAutoRestart { id, retry_at } => {
+                self.cancel_hytale_auto_restart(id, retry_at);
+            },
+            MessageToBackend::RestartHytaleServer { id, modal_action } => {
+                self.restart_hytale_server(id, modal_action);
+            },
+            MessageToBackend::SendHytaleServerCommand { id, command } => {
+                self.send_hytale_server_command(id, &command);
+            },
+            MessageToBackend::SubscribeHytaleServerConsole { id, channel } => {
+                self.subscribe_hytale_server_console(id, channel);
+            },
+            MessageToBackend::SaveHytaleServerSettings {
+                id,
+                settings,
+                modal_action,
+            } => {
+                self.save_hytale_server_settings(id, settings, modal_action);
+            },
+            MessageToBackend::GetHytaleServerProperties { id, channel } => {
+                _ = channel.send(self.get_hytale_server_properties(id));
+            },
+            MessageToBackend::SaveHytaleServerProperties {
+                id,
+                revision,
+                patch,
+                channel,
+            } => {
+                _ = channel.send(self.save_hytale_server_properties(id, revision, &patch));
+            },
+            MessageToBackend::GetHytaleMods { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || _ = channel.send(this.get_hytale_mods(id)));
+            },
+            MessageToBackend::ChangeHytaleMods { id, change, channel } => {
+                let this = self.clone();
+                if matches!(change, HytaleModChange::Install { .. } | HytaleModChange::Update { .. }) {
+                    tokio::spawn(async move { _ = channel.send(this.fetch_hytale_mods(id, change).await) });
+                } else {
+                    tokio::task::spawn_blocking(move || _ = channel.send(this.change_hytale_mods(id, change)));
+                }
+            },
+            MessageToBackend::SearchHytaleContent { query, channel } => {
+                let this = self.clone();
+                tokio::spawn(async move { _ = channel.send(this.search_hytale_content(query).await) });
+            },
+            MessageToBackend::CheckHytaleModUpdates { id, channel } => {
+                let this = self.clone();
+                tokio::spawn(async move { _ = channel.send(this.check_hytale_mod_updates(id).await) });
+            },
+            MessageToBackend::DeleteHytaleServer { id } => {
+                self.delete_hytale_server(id);
+            },
+            MessageToBackend::StartHytaleSignIn { public_client_id } => {
+                self.start_hytale_sign_in(public_client_id);
+            },
+            MessageToBackend::CancelHytaleSignIn => self.cancel_hytale_sign_in(),
+            MessageToBackend::SignOutHytale => {
+                self.sign_out_hytale();
+            },
+            MessageToBackend::GetHytaleCharacter { default, channel } => {
+                let this = self.clone();
+                tokio::task::spawn(async move {
+                    _ = channel.send(this.get_hytale_character(default).await);
+                });
+            },
             MessageToBackend::PlanServerSync {
                 server_id,
                 client_id,
@@ -1933,6 +2040,7 @@ impl BackendState {
                             message: format!("Open {}", url).into(),
                             url: url.into(),
                             prevent_auto_finish: true,
+                            copy_on_open: None,
                         });
                         modal_action.set_finished();
                     } else {

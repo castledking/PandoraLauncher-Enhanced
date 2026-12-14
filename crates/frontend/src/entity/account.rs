@@ -31,10 +31,15 @@ static REDACTED: &'static str = "********************************";
 
 impl AccountExt for Account {
     fn username(&self, redacted: bool) -> SharedString {
-        if redacted {
-            SharedString::new_static(&REDACTED[..self.username.len().min(REDACTED.len())])
-        } else {
-            self.username.clone().into()
-        }
+        redact_username(&self.username, redacted)
+    }
+}
+
+/// `username`, or stars as long as it when usernames are hidden.
+pub fn redact_username(username: &str, redacted: bool) -> SharedString {
+    if redacted {
+        SharedString::new_static(&REDACTED[..username.len().min(REDACTED.len())])
+    } else {
+        SharedString::from(username.to_owned())
     }
 }

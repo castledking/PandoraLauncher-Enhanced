@@ -19,6 +19,7 @@ struct ResizePanelStateData {
     last_drag_raw_size: Pixels,
     size: Pixels,
     ratio: Option<f32>,
+    fixed_width: bool,
     min_size: Pixels,
     max_size: Pixels,
     snap_point: Option<Pixels>,
@@ -33,11 +34,22 @@ impl ResizePanelState {
             last_drag_raw_size: initial_size,
             size: initial_size,
             ratio: None,
+            fixed_width: false,
             min_size,
             max_size,
             snap_point: None,
             on_resize: Rc::new(|_, _, _| {}),
         })))
+    }
+
+    pub fn width(&self) -> Pixels {
+        self.0.borrow().size
+    }
+
+    /// Keep the user's chosen width when the enclosing window is resized.
+    pub fn fixed_width(self) -> Self {
+        self.0.borrow_mut().fixed_width = true;
+        self
     }
 
     pub fn snap_point(self, snap_point: Pixels) -> Self {
@@ -115,7 +127,7 @@ impl Element for ResizePanel {
         }
 
         let mut state = self.state.0.borrow_mut();
-        if state.drag_offset.is_none() {
+        if state.drag_offset.is_none() && !state.fixed_width {
             if let Some(ratio) = state.ratio
                 && state.snap_point != Some(state.size)
             {

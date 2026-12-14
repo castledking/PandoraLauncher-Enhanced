@@ -530,14 +530,31 @@ impl ContentCategory {
 pub const OTHER_CONTENT_CATEGORY: &str = "other";
 
 /// The categories every list has, in their first order, with their colour and the tags that file
-/// content under them. They can be recoloured, reordered and given other tags, but not deleted.
-/// When content has tags for more than one category, the one higher in the list wins, so
-/// libraries come first: they're often tagged with what they help with too.
+/// content under them: one for each of Modrinth's common mod and plugin categories. They can be
+/// recoloured, reordered and given other tags, but not deleted.
+///
+/// When content has tags for more than one category, the one higher in the list wins. Libraries
+/// come first, as they're often tagged with what they help with too. The broad categories, Utility
+/// and Game Mechanics, come last, so content tagged with them and with something more specific
+/// goes under the specific one.
 const BUILTIN_CATEGORIES: &[(&str, Option<u32>, &[&str])] = &[
     ("library", Some(0x64748b), &["library"]),
+    ("management", Some(0x0ea5e9), &["management"]),
     ("worldgen", Some(0x22c55e), &["worldgen"]),
     ("combat", Some(0xef4444), &["combat"]),
     ("optimization", Some(0xeab308), &["optimization"]),
+    ("economy", Some(0x84cc16), &["economy"]),
+    ("social", Some(0xec4899), &["social"]),
+    ("minigame", Some(0xf97316), &["minigame"]),
+    ("technology", Some(0x06b6d4), &["technology"]),
+    ("magic", Some(0xd946ef), &["magic"]),
+    ("adventure", Some(0x14b8a6), &["adventure"]),
+    ("storage", Some(0xa16207), &["storage"]),
+    ("transportation", Some(0x6366f1), &["transportation"]),
+    ("mobs", Some(0xf43f5e), &["mobs"]),
+    ("food", Some(0xfb923c), &["food"]),
+    ("decoration", Some(0xf472b6), &["decoration"]),
+    ("equipment", Some(0x7c3aed), &["equipment"]),
     ("utility", Some(0x3b82f6), &["utility"]),
     ("game-mechanics", Some(0xa855f7), &["game-mechanics"]),
     (OTHER_CONTENT_CATEGORY, None, &[]),
@@ -566,7 +583,7 @@ pub fn default_content_categories() -> Vec<ContentCategory> {
 }
 
 /// Drops entries that don't parse instead of every category, keeps the first of any repeated id,
-/// and puts back any built-in category that's missing, at the end.
+/// and puts back any built-in category that's missing.
 fn deserialize_content_categories<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<ContentCategory>, D::Error> {
@@ -580,12 +597,26 @@ fn deserialize_content_categories<'de, D: serde::Deserializer<'de>>(
             categories.push(category);
         }
     }
-    for builtin in default_content_categories() {
-        if !categories.iter().any(|category| category.id == builtin.id) {
-            categories.push(builtin);
-        }
-    }
+    add_missing_builtin_categories(&mut categories);
     Ok(categories)
+}
+
+/// Adds the built-in categories `categories` lacks, such as ones added in a later version. Each goes
+/// before the first category that follows it in the built-in order, so a new, more specific
+/// category still comes before the broad ones and can win over them. A category the user made
+/// with the same name, in any case, stands in for the built-in one.
+fn add_missing_builtin_categories(categories: &mut Vec<ContentCategory>) {
+    let defaults = default_content_categories();
+    for (index, builtin) in defaults.iter().enumerate() {
+        if categories.iter().any(|category| category.id.eq_ignore_ascii_case(&builtin.id)) {
+            continue;
+        }
+        let position = defaults[index + 1..]
+            .iter()
+            .find_map(|later| categories.iter().position(|category| category.id.eq_ignore_ascii_case(&later.id)))
+            .unwrap_or(categories.len());
+        categories.insert(position, builtin.clone());
+    }
 }
 
 fn deserialize_global_content_labels<'de, D: serde::Deserializer<'de>>(
@@ -1003,28 +1034,23 @@ mod tests {
     fn built_in_categories_always_come_back() {
         let ids =
             |config: &InterfaceConfig| config.content_categories.iter().map(|c| c.id.to_string()).collect::<Vec<_>>();
+        let default_ids = || default_content_categories().iter().map(|c| c.id.to_string()).collect::<Vec<_>>();
 
-        // Deleted by an older version: put back after the user's own, in their first order
+        // Deleted by an older version: put back in their places around the user's own. The user's
+        // "Magic" stands in for the built-in one.
         let config: InterfaceConfig = serde_json::from_str(
             r##"{"preferred_add_content_source":"modrinth","content_categories":[
                 {"id":"Magic","color":"#a855f7","tags":["magic"]},{"id":"utility"},{"id":"Magic"}]}"##,
         )
         .unwrap();
-        assert_eq!(
-            ids(&config),
-            [
-                "Magic",
-                "utility",
-                "library",
-                "worldgen",
-                "combat",
-                "optimization",
-                "game-mechanics",
-                "other"
-            ]
-        );
-        assert!(config.content_categories[0].has_tag("magic"));
-        assert_eq!(config.content_categories[1].color, None, "a built-in keeps the colour it was given");
+        let mut expected = default_ids();
+        let magic = expected.iter().position(|id| id == "magic").unwrap();
+        expected[magic] = "Magic".into();
+        assert_eq!(ids(&config), expected);
+        let magic = config.content_categories.iter().position(|c| &*c.id == "Magic").unwrap();
+        let utility = config.content_categories.iter().position(|c| &*c.id == "utility").unwrap();
+        assert!(config.content_categories[magic].has_tag("magic"));
+        assert_eq!(config.content_categories[utility].color, None, "a built-in keeps the colour it was given");
 
         let config: InterfaceConfig =
             serde_json::from_str(r#"{"preferred_add_content_source":"modrinth","content_categories":[]}"#).unwrap();
@@ -1033,6 +1059,39 @@ mod tests {
         let config: InterfaceConfig =
             serde_json::from_str(r#"{"preferred_add_content_source":"modrinth","content_categories":"what"}"#).unwrap();
         assert_eq!(config.content_categories, default_content_categories());
+    }
+
+    #[test]
+    fn new_built_in_categories_go_before_the_broad_ones() {
+        let ids =
+            |config: &InterfaceConfig| config.content_categories.iter().map(|c| c.id.to_string()).collect::<Vec<_>>();
+
+        // The list as saved before there were more: it becomes the new list, keeping its changes
+        let config: InterfaceConfig = serde_json::from_str(
+            r##"{"preferred_add_content_source":"modrinth","content_categories":[
+                {"id":"library","color":"#64748b"},{"id":"worldgen","color":"#22c55e"},
+                {"id":"combat","color":"#ef4444"},{"id":"optimization","color":"#eab308"},
+                {"id":"utility","color":"#000000"},{"id":"game-mechanics","color":"#a855f7"},{"id":"other"},
+                {"id":"QoL"}]}"##,
+        )
+        .unwrap();
+        let mut expected: Vec<_> = default_content_categories().iter().map(|c| c.id.to_string()).collect();
+        expected.push("QoL".into());
+        assert_eq!(ids(&config), expected);
+        let utility = config.content_categories.iter().find(|c| &*c.id == "utility").unwrap();
+        assert_eq!(utility.color, Some(HexColor::new(0)));
+
+        // Moved to the top, a broad category still has the specific ones before it
+        let config: InterfaceConfig = serde_json::from_str(
+            r##"{"preferred_add_content_source":"modrinth","content_categories":[
+                {"id":"utility"},{"id":"library"},{"id":"worldgen"},{"id":"combat"},{"id":"optimization"},
+                {"id":"game-mechanics"},{"id":"other"}]}"##,
+        )
+        .unwrap();
+        let position = |id: &str| config.content_categories.iter().position(|c| &*c.id == id).unwrap();
+        assert!(position("management") < position("worldgen"));
+        assert!(position("decoration") < position("utility") && position("equipment") < position("utility"));
+        assert_eq!(config.content_categories.len(), default_content_categories().len());
     }
 
     #[test]

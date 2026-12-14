@@ -472,7 +472,7 @@ impl LabelMenu {
         let categories = InterfaceConfig::get(cx).content_categories.clone();
 
         let this = self.clone();
-        let mut menu = menu.check_side(Side::Right).item(
+        let mut menu = menu.check_side(Side::Right).scrollable(true).max_h(px(480.)).item(
             PopupMenuItem::new(t::instance::content::label::no_category())
                 .checked(current == Some(None))
                 .on_click(move |_, _, cx| this.send(ContentLabelEdit::SetCategory(None), cx)),
@@ -623,7 +623,7 @@ mod tests {
     use bridge::content_label::ProjectTags;
 
     use super::{
-        LabelSources, TAG_CHOICES, automatic_category, category_color, category_exists, category_name,
+        LabelSources, TAG_CHOICES, automatic_category, category_color, category_exists, category_icon, category_name,
         category_short_name, compare_categories, resolve_color,
     };
     use crate::interface_config::{ContentCategory, OTHER_CONTENT_CATEGORY, default_content_categories};
@@ -669,7 +669,7 @@ mod tests {
         assert!(category_exists("  QUALITY of LIFE ", &categories));
         // Built-in ids are also taken under the name they're shown as
         assert!(category_exists(&category_name("worldgen"), &categories));
-        assert!(!category_exists("Magic", &categories));
+        assert!(!category_exists("Cursed", &categories));
     }
 
     #[test]
@@ -719,23 +719,33 @@ mod tests {
             automatic_category(&tags(&["utility", "library"]), &categories).as_deref(),
             Some("library")
         );
+        // LuckPerms, Grim: a specific tag wins over the broad Utility and Game Mechanics
         assert_eq!(
             automatic_category(&tags(&["management", "utility"]), &categories).as_deref(),
-            Some("utility")
+            Some("management")
         );
-        // VeinMiner: tools are equipment too, so that tag alone doesn't mean combat
+        assert_eq!(
+            automatic_category(&tags(&["game-mechanics", "management", "utility"]), &categories).as_deref(),
+            Some("management")
+        );
+        assert_eq!(
+            automatic_category(&tags(&["decoration", "social"]), &categories).as_deref(),
+            Some("social")
+        );
+        // VeinMiner: tools are equipment, which doesn't mean combat
         let veinminer = tags_with_extra(&["equipment", "game-mechanics", "utility"], &["cursed", "technology"]);
-        assert_eq!(automatic_category(&veinminer, &categories).as_deref(), Some("utility"));
-        assert_eq!(automatic_category(&tags(&["magic"]), &categories), None);
+        assert_eq!(automatic_category(&veinminer, &categories).as_deref(), Some("equipment"));
+        assert_eq!(automatic_category(&tags(&["magic"]), &categories).as_deref(), Some("magic"));
+        assert_eq!(automatic_category(&tags(&["cursed"]), &categories), None);
         assert_eq!(automatic_category(&ProjectTags::default(), &categories), None);
 
         // A plugin that only lists `library` on the side is filed by what it's mainly for
         let multiverse = tags_with_extra(&["management", "transportation", "worldgen"], &["library", "storage"]);
-        assert_eq!(automatic_category(&multiverse, &categories).as_deref(), Some("worldgen"));
-        let only_extra = tags_with_extra(&["magic"], &["library"]);
+        assert_eq!(automatic_category(&multiverse, &categories).as_deref(), Some("management"));
+        let only_extra = tags_with_extra(&["cursed"], &["library"]);
         assert_eq!(automatic_category(&only_extra, &categories).as_deref(), Some("library"));
 
-        // The user's own category, moved above Utility, takes server plugins
+        // The user's own category, moved to the top, takes server plugins
         categories.insert(
             0,
             ContentCategory {
@@ -759,7 +769,7 @@ mod tests {
         let mut sources = LabelSources {
             categories: default_content_categories(),
             automatic: true,
-            tags: Arc::new([(Arc::from("modrinth:gp3d"), tags(&["management", "utility"]))].into()),
+            tags: Arc::new([(Arc::from("modrinth:gp3d"), tags(&["utility"]))].into()),
             ..Default::default()
         };
 
@@ -813,6 +823,17 @@ mod tests {
     fn every_tag_choice_has_a_name() {
         for tag in TAG_CHOICES {
             assert_ne!(category_name(tag), *tag, "{tag} has no translated name");
+        }
+    }
+
+    #[test]
+    fn every_built_in_category_has_a_name_and_icon() {
+        for category in default_content_categories() {
+            assert_ne!(category_name(&category.id), *category.id, "{} has no translated name", category.id);
+            if &*category.id != OTHER_CONTENT_CATEGORY {
+                assert!(category_icon(&category.id).is_some(), "{} has no icon", category.id);
+                assert!(category.has_tag(&category.id), "{} doesn't take its own tag", category.id);
+            }
         }
     }
 

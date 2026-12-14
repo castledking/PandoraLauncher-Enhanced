@@ -152,6 +152,10 @@ impl Default for GameNavigation {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceNavigation {
+    /// Whether the launcher is laid out by game: the sidebar grouped under each game, tabs over a
+    /// game's pages, and Hytale. Without it, it's the Minecraft launcher it always was. Off until
+    /// it's turned on in settings.
+    pub multi_game: bool,
     last_game: GameId,
     /// The game Quickplay was last showing. Quickplay has one sidebar button for every game.
     quickplay_game: GameId,
@@ -163,6 +167,7 @@ pub struct WorkspaceNavigation {
 impl Default for WorkspaceNavigation {
     fn default() -> Self {
         Self {
+            multi_game: false,
             last_game: GameId::Minecraft,
             quickplay_game: GameId::Minecraft,
             minecraft: GameNavigation::default(),
@@ -181,8 +186,9 @@ impl WorkspaceNavigation {
         GameId::WORKSPACES.into_iter().filter(|&game| self.visible(game))
     }
 
-    fn visible(&self, game: GameId) -> bool {
-        game == GameId::Minecraft || (game == GameId::Hytale && self.show_hytale)
+    /// Whether `game` is shown: Minecraft always is, and Hytale only in the multi-game layout.
+    pub fn visible(&self, game: GameId) -> bool {
+        game == GameId::Minecraft || (game == GameId::Hytale && self.multi_game && self.show_hytale)
     }
 
     pub fn pages(&self, game: GameId, show_quickplay: bool, show_skins: bool) -> impl Iterator<Item = WorkspacePage> {
@@ -332,9 +338,45 @@ mod tests {
     use super::*;
     use crate::interface_config::InterfaceConfig;
 
+    fn multi_game() -> WorkspaceNavigation {
+        WorkspaceNavigation {
+            multi_game: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_minecraft_shows_until_the_multi_game_layout_is_turned_on() {
+        // Saved by the multi-game preview before the layout had its own setting
+        let config: InterfaceConfig = serde_json::from_str(
+            r#"{"preferred_add_content_source":"modrinth","main_page":{"hytale":{"page":"servers"}},
+                "workspace":{"last_game":"hytale","quickplay_game":"hytale","show_hytale":true}}"#,
+        )
+        .unwrap();
+        let nav = &config.workspace;
+        assert!(!nav.multi_game);
+        assert!(!nav.visible(GameId::Hytale));
+        assert_eq!(nav.games().collect::<Vec<_>>(), vec![GameId::Minecraft]);
+        assert_eq!(nav.active_game(&config.main_page), GameId::Minecraft);
+        assert_eq!(nav.quickplay_target(true), PageType::Quickplay);
+        assert_eq!(nav.target(GameId::Hytale, Some(WorkspacePage::Servers), true, true), PageType::Instances);
+
+        let mut nav = nav.clone();
+        nav.multi_game = true;
+        assert_eq!(nav.games().collect::<Vec<_>>(), vec![GameId::Minecraft, GameId::Hytale]);
+        assert_eq!(nav.active_game(&config.main_page), GameId::Hytale);
+        let saved: InterfaceConfig = serde_json::from_value(serde_json::json!({
+            "preferred_add_content_source": "modrinth",
+            "workspace": serde_json::to_value(&nav).unwrap(),
+        }))
+        .unwrap();
+        assert!(saved.workspace.multi_game, "the setting is saved");
+    }
+
     #[test]
     fn workspace_config_round_trips_and_global_pages_keep_the_active_game() {
         let mut config = InterfaceConfig::default();
+        config.workspace.multi_game = true;
         config.sidebar_width = 104.0;
         config.workspace.set_expanded(GameId::Minecraft, false);
         config.workspace.set_expanded(GameId::Hytale, true);
@@ -376,7 +418,7 @@ mod tests {
 
     #[test]
     fn transfers_servers_and_filters_unsupported_pages() {
-        let mut nav = WorkspaceNavigation::default();
+        let mut nav = multi_game();
         assert_eq!(
             nav.target(GameId::Hytale, Some(WorkspacePage::Servers), true, true),
             PageType::Hytale {
@@ -404,7 +446,7 @@ mod tests {
 
     #[test]
     fn quickplay_is_one_page_for_every_game() {
-        let mut nav = WorkspaceNavigation::default();
+        let mut nav = multi_game();
         assert_eq!(nav.quickplay_target(true), PageType::Quickplay);
         nav.record_route(&PageType::Servers);
         nav.record_route(&PageType::Hytale {
@@ -459,7 +501,7 @@ mod tests {
 
     #[test]
     fn providers_are_game_scoped_and_contextual_installs_preserve_discover_selection() {
-        let mut nav = WorkspaceNavigation::default();
+        let mut nav = multi_game();
         assert_eq!(
             DiscoverProvider::for_game(GameId::Hytale),
             &[DiscoverProvider::CurseForge, DiscoverProvider::Modtale]

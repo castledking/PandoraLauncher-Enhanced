@@ -212,6 +212,15 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
                         ..Default::default()
                     },
                     SettingItem {
+                        title: t::settings::appearance::sidebar::multi_game,
+                        description: t::settings::appearance::sidebar::multi_game_desc,
+                        widget: SettingItemWidget::Switch(
+                            |cfg| cfg.workspace.multi_game,
+                            |cfg, val| cfg.workspace.multi_game = val,
+                        ),
+                        ..Default::default()
+                    },
+                    SettingItem {
                         title: t::settings::appearance::sidebar::show_hytale,
                         description: t::settings::appearance::sidebar::show_hytale_desc,
                         widget: SettingItemWidget::Switch(

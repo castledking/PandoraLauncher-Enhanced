@@ -31,7 +31,9 @@ impl RenderOnce for PagePath {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let current = self.main_page.title(&self.data, cx);
         let config = InterfaceConfig::get(cx);
-        let title = if self.breadcrumb.is_empty()
+        // The multi-game layout names the game a page is for; the classic one is all Minecraft
+        let title = if config.workspace.multi_game
+            && self.breadcrumb.is_empty()
             && let Some((game, page)) = self.main_page.workspace()
             && matches!(
                 self.main_page,

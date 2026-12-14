@@ -6212,10 +6212,14 @@ en = "Hytale account"
 en = "Official launcher"
 [workspace.no_recent]
 en = "No recent instances"
+[settings.appearance.sidebar.multi_game]
+en = "Multi-game layout (preview)"
+[settings.appearance.sidebar.multi_game_desc]
+en = "Group the sidebar by game, with tabs for each game's pages, and add Hytale servers, mods and Quickplay. Off keeps the Minecraft layout."
 [settings.appearance.sidebar.show_hytale]
 en = "Show Hytale preview"
 [settings.appearance.sidebar.show_hytale_desc]
-en = "Show the Hytale workspace in the sidebar and game selector."
+en = "Show the Hytale workspace in the multi-game layout's sidebar and game selector."
 [workspace.expand_section]
 en = "Expand game section"
 [workspace.collapse_section]

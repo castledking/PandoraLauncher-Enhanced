@@ -45,6 +45,7 @@ use crate::{
     workspace::{AccountProvider, DiscoverProvider, SidebarLayout, WorkspacePage, account_provider},
 };
 
+mod classic_sidebar;
 mod sidebar;
 pub(crate) use sidebar::game_icon_at;
 
@@ -228,9 +229,12 @@ impl LauncherPage {
             data: ui.data.clone(),
         };
 
+        // Tabs over a game's pages and the choice of site to discover from are the multi-game
+        // layout's; without it, the sidebar has the pages and the sites
         let route = &config.main_page;
-        let tabs = sidebar::workspace_tabs(route, cx);
-        let providers = discover_selector(route, cx);
+        let multi_game = config.workspace.multi_game;
+        let tabs = multi_game.then(|| sidebar::workspace_tabs(route, cx)).flatten();
+        let providers = multi_game.then(|| discover_selector(route, cx)).flatten();
 
         v_flex()
             .size_full()
@@ -739,9 +743,14 @@ impl Render for LauncherUI {
         }
         let config = InterfaceConfig::get(cx);
         let game = config.workspace.active_game(&config.main_page);
+        let multi_game = config.workspace.multi_game;
         let layout = SidebarLayout::from_width(self.sidebar_state.width().as_f32());
         let iconized_sidebar = layout != SidebarLayout::Expanded;
-        let sidebar_pages = self.sidebar_navigation(layout, window, cx);
+        let sidebar_pages = if multi_game {
+            self.sidebar_navigation(layout, window, cx)
+        } else {
+            self.classic_sidebar_navigation(iconized_sidebar, window, cx)
+        };
 
         let account_button = match account_provider(game) {
             Some(AccountProvider::Microsoft) => {
@@ -925,9 +934,7 @@ impl Render for LauncherUI {
             .min_w_full()
             .max_w_full()
             .w_full()
-            .pt_1()
-            .border_t_1()
-            .border_color(cx.theme().border)
+            .when(multi_game, |this| this.pt_1().border_t_1().border_color(cx.theme().border))
             .child(footer_buttons)
             .child(account_button);
         let sidebar = v_flex()
@@ -996,10 +1003,10 @@ fn workspace_route(route: &PageType, config: &InterfaceConfig) -> PageType {
         PageType::Quickplay if !config.show_quickplay_page => PageType::Instances,
         PageType::Hytale {
             page: WorkspacePage::Quickplay,
-        } if config.workspace.show_hytale && !config.show_quickplay_page => PageType::Hytale {
+        } if config.workspace.visible(GameId::Hytale) && !config.show_quickplay_page => PageType::Hytale {
             page: WorkspacePage::Instances,
         },
-        PageType::Hytale { page } if !config.workspace.show_hytale => {
+        PageType::Hytale { page } if !config.workspace.visible(GameId::Hytale) => {
             config
                 .workspace
                 .target(GameId::Minecraft, Some(*page), config.show_quickplay_page, !config.hide_skins)
@@ -1007,7 +1014,9 @@ fn workspace_route(route: &PageType, config: &InterfaceConfig) -> PageType {
         PageType::Hytale { page } if !page.supported(GameId::Hytale) => PageType::Hytale {
             page: WorkspacePage::Instances,
         },
-        PageType::HytaleServerPage { .. } | PageType::HytaleBrowse { .. } if !config.workspace.show_hytale => {
+        PageType::HytaleServerPage { .. } | PageType::HytaleBrowse { .. }
+            if !config.workspace.visible(GameId::Hytale) =>
+        {
             config.workspace.target(
                 GameId::Minecraft,
                 Some(WorkspacePage::Servers),
@@ -1220,6 +1229,21 @@ mod workspace_route_tests {
     #[test]
     fn validates_restored_hytale_routes_at_the_launcher_entry_point() {
         let mut config = InterfaceConfig::default();
+        let server_page = PageType::HytaleServerPage { name: "Lobby".into() };
+        // Without the multi-game layout, Hytale's pages are Minecraft's
+        assert_eq!(workspace_route(&server_page, &config), PageType::Servers);
+        assert_eq!(
+            workspace_route(
+                &PageType::Hytale {
+                    page: WorkspacePage::Quickplay
+                },
+                &config
+            ),
+            PageType::Quickplay,
+        );
+
+        config.workspace.multi_game = true;
+        assert_eq!(workspace_route(&server_page, &config), server_page);
         assert_eq!(
             workspace_route(
                 &PageType::Hytale {

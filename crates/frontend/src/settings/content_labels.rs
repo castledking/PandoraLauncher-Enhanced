@@ -37,6 +37,15 @@ pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App
             title: None,
             items: vec![
                 SettingItem {
+                    title: t::settings::content_labels::automatic,
+                    description: t::settings::content_labels::automatic_description,
+                    widget: SettingItemWidget::Switch(
+                        |cfg| cfg.automatic_content_labels,
+                        |cfg, val| cfg.automatic_content_labels = val,
+                    ),
+                    ..Default::default()
+                },
+                SettingItem {
                     title: t::instance::content::categories,
                     description: t::instance::content::label::manage::description,
                     widget: SettingItemWidget::Any(Rc::new(|_, _| {
@@ -185,13 +194,21 @@ impl GlobalLabels {
 
     fn render_row(&self, index: usize, row: &GlobalContentLabel, cx: &App) -> impl IntoElement {
         let config = InterfaceConfig::get(cx);
-        let color = content_label::resolve_color(&row.label, &config.content_categories);
+        // Without a category of its own, the content keeps the one its tags give it
+        let automatic = content_label::automatic_category_for_global_keys(&row.keys, cx);
+        let shown = row.label.resolve(&ContentLabel {
+            category: automatic.clone(),
+            ..ContentLabel::default()
+        });
+        let from_tags = automatic.is_some() && row.label.category.is_none() && !row.label.category_override;
+        let color = content_label::resolve_color(&shown, &config.content_categories);
         let menu = Rc::new(LabelMenu {
             target: LabelTarget::Global {
                 keys: row.keys.clone().into(),
                 name: row.name.clone(),
             },
             labels: vec![row.label.clone()],
+            automatic_category: automatic,
             preview_name: SharedString::from(row.name.clone()),
             backend_handle: self.data.backend_handle.clone(),
         });
@@ -228,10 +245,23 @@ impl GlobalLabels {
                     .child(div().truncate().child(SharedString::from(row.name.clone())))
                     .child(div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(subtitle)),
             )
-            .when_some(row.label.category.as_deref(), |this, category| {
-                this.child(content_label::category_chip(
+            .when(from_tags, |this| {
+                this.child(
+                    div()
+                        .flex_none()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t::settings::content_labels::from_tags()),
+                )
+            })
+            .when_some(shown.category.as_deref(), |this, category| {
+                let target = menu.target.clone();
+                let backend_handle = self.data.backend_handle.clone();
+                this.child(content_label::removable_category_chip(
+                    ("global-label-category", index),
                     category,
                     content_label::category_color(Some(category), &config.content_categories),
+                    move |_, cx| target.send(ContentLabelEdit::SetCategory(None), &backend_handle, cx),
                     cx,
                 ))
             })
@@ -276,18 +306,21 @@ impl GlobalLabels {
 impl Render for GlobalLabels {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        let rows: Rc<[_]> =
-            self.candidates(cx)
-                .into_iter()
-                .filter(|row| {
-                    query.is_empty()
-                        || row.name.to_lowercase().contains(&query)
-                        || row.keys.iter().any(|key| key.to_lowercase().contains(&query))
-                        || row.label.category.as_deref().is_some_and(|category| {
-                            content_label::category_name(category).to_lowercase().contains(&query)
-                        })
-                })
-                .collect();
+        let rows: Rc<[_]> = self
+            .candidates(cx)
+            .into_iter()
+            .filter(|row| {
+                query.is_empty()
+                    || row.name.to_lowercase().contains(&query)
+                    || row.keys.iter().any(|key| key.to_lowercase().contains(&query))
+                    || (if row.label.category.is_some() || row.label.category_override {
+                        row.label.category.clone()
+                    } else {
+                        content_label::automatic_category_for_global_keys(&row.keys, cx)
+                    })
+                    .is_some_and(|category| content_label::category_name(&category).to_lowercase().contains(&query))
+            })
+            .collect();
         let count = rows.len();
         v_flex()
             .w_full()

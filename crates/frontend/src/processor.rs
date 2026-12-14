@@ -208,6 +208,11 @@ impl Processor {
             } => {
                 InstanceEntries::set_content(&self.data.instances, id, content_folder, content, cx);
             },
+            MessageToFrontend::ContentTagsUpdated { tags } => {
+                // Every content list and the global labels page re-work their labels on render
+                cx.set_global(crate::component::content_label::ContentTagsGlobal(tags));
+                cx.refresh_windows();
+            },
             MessageToFrontend::AddNotification { .. } => {
                 self.with_main_window(message, cx, |_, message, window, cx| {
                     let MessageToFrontend::AddNotification {

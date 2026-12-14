@@ -10,7 +10,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme as _, IndexPath, Sizable, WindowExt,
+    ActiveTheme as _, IndexPath, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariants, DropdownButton},
     h_flex,
     input::SelectAll,
@@ -41,6 +41,7 @@ use crate::{
         DataEntities,
         instance::{ContentStates, InstanceEntry},
     },
+    icon::PandoraIcon,
     interface_config::{
         ContentListDisplay, ContentListViewMode, InstanceContentSortKey, InterfaceConfig, PreferredAddContentSource,
     },
@@ -426,7 +427,7 @@ fn calculate_update_count(loader: Loader, version: Ustr, content: &Arc<[Instance
 
 impl Render for InstanceContentSubpage {
     fn render(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        if self.content_list.read(cx).delegate().global_labels_changed(cx) {
+        if self.content_list.read(cx).delegate().labels_changed(cx) {
             let content = combined_content_of(&self.content, self.mods_content.as_ref(), cx);
             self.content_list.update(cx, |list, cx| {
                 list.delegate_mut().set_content(&content, cx);
@@ -563,6 +564,7 @@ impl Render for InstanceContentSubpage {
             .block_mouse_except_scroll()
             .gap_3()
             .items_center()
+            .child(self.render_label_toggles(cx))
             .child(
                 div().child(Select::new(&self.sort_dropdown).small().title_prefix(t::instance::content::sort_prefix())),
             )
@@ -701,6 +703,47 @@ impl Render for InstanceContentSubpage {
 }
 
 impl InstanceContentSubpage {
+    /// Two buttons that show or hide the rows' highlight colours and their category names.
+    fn render_label_toggles(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let display = self.content_type.display(InterfaceConfig::get(cx));
+        let colors = display.show_label_colors;
+        let names = display.show_label_names;
+        h_flex()
+            .gap_1()
+            .child(
+                Button::new("label_colors")
+                    .outline()
+                    .small()
+                    .icon(PandoraIcon::Palette)
+                    .selected(colors)
+                    .toggled(colors)
+                    .tooltip(if colors {
+                        t::instance::content::view::hide_label_colors()
+                    } else {
+                        t::instance::content::view::show_label_colors()
+                    })
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.update_display(|display| display.show_label_colors = !display.show_label_colors, cx);
+                    })),
+            )
+            .child(
+                Button::new("label_names")
+                    .outline()
+                    .small()
+                    .icon(PandoraIcon::Tags)
+                    .selected(names)
+                    .toggled(names)
+                    .tooltip(if names {
+                        t::instance::content::view::hide_label_names()
+                    } else {
+                        t::instance::content::view::show_label_names()
+                    })
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.update_display(|display| display.show_label_names = !display.show_label_names, cx);
+                    })),
+            )
+    }
+
     /// The View menu: standard or compact rows, and whether standard rows show icons.
     fn render_view_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let display = self.content_type.display(InterfaceConfig::get(cx));

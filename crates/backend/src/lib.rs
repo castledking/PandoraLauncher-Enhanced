@@ -10,6 +10,7 @@ mod arcfactory;
 mod backend_filesystem;
 mod backend_handler;
 mod content_links;
+mod content_tags;
 mod curseforge_manual_download;
 mod datapacks;
 mod dropped_files;

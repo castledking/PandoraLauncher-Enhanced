@@ -4247,6 +4247,14 @@ en = "Compact"
 en = "Show icons"
 [instance.content.view.icons_hidden_in_compact]
 en = "Show icons (never in compact rows)"
+[instance.content.view.show_label_colors]
+en = "Show highlight colors"
+[instance.content.view.hide_label_colors]
+en = "Hide highlight colors"
+[instance.content.view.show_label_names]
+en = "Show category names"
+[instance.content.view.hide_label_names]
+en = "Hide category names"
 [instance.content.label.category]
 en = "Category"
 [instance.content.label.no_category]
@@ -4269,6 +4277,8 @@ en = "Remove category and color"
 en = "${count: usize} selected"
 [instance.content.label.other]
 en = "Other"
+[instance.content.label.remove_category]
+en = "Remove category"
 [instance.content.label.color.red]
 en = "Red"
 [instance.content.label.color.orange]
@@ -4299,6 +4309,22 @@ en = "Remove color"
 en = "Apply"
 [instance.content.label.manage.description]
 en = "Categories are shared by every instance and server. A category's color tints the rows in it, unless a row has a highlight color of its own."
+[instance.content.label.manage.tags_description]
+en = "Content from Modrinth or CurseForge goes in a category automatically when it has one of the category's tags. If it fits more than one, the category higher in this list wins."
+[instance.content.label.manage.tags]
+en = "Tags"
+[instance.content.label.manage.no_tags]
+en = "No tags"
+[instance.content.label.manage.more_tags]
+en = "${first: &str} +${count: usize}"
+[instance.content.label.manage.tags_tooltip]
+en = "Tags that put content in this category automatically"
+[instance.content.label.manage.move_up]
+en = "Move up"
+[instance.content.label.manage.move_down]
+en = "Move down"
+[instance.content.label.manage.built_in]
+en = "Built-in categories can't be deleted"
 [instance.content.label.manage.empty]
 en = "There are no categories. Add one, or restore the defaults."
 [instance.content.label.manage.add]
@@ -4716,7 +4742,13 @@ en = "Content Labels"
 [settings.content_labels.global]
 en = "Global categories and colors"
 [settings.content_labels.description]
-en = "Assign categories and highlight colors to mods, plugins, resource packs and shaders across all instances and servers, including future installs. Changes made inside an instance or server stay local and take priority."
+en = "Assign categories and highlight colors to mods, plugins, resource packs and shaders across all instances and servers, including future installs. They replace automatic labels. Changes made inside an instance or server stay local and take priority over both."
+[settings.content_labels.automatic]
+en = "Label content automatically"
+[settings.content_labels.automatic_description]
+en = "Put content from Modrinth or CurseForge in a category by the site's tags for it, such as Library or Utility. Choose which tags go in each category under Manage categories."
+[settings.content_labels.from_tags]
+en = "From tags"
 [settings.content_labels.search]
 en = "Search installed content or saved assignments…"
 [settings.content_labels.fallback_hint]
@@ -4730,7 +4762,7 @@ en = "Remove global assignment"
 [settings.content_labels.local_hint]
 en = "Changes apply only to this instance or server"
 [settings.content_labels.use_global]
-en = "Use global defaults"
+en = "Use global or automatic label"
 [settings.content_labels.name]
 en = "Name"
 [settings.content_labels.filename]

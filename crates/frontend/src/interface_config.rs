@@ -125,6 +125,10 @@ pub struct InterfaceConfig {
     pub content_categories: Vec<ContentCategory>,
     #[serde(default, deserialize_with = "deserialize_global_content_labels")]
     pub global_content_labels: Vec<GlobalContentLabel>,
+    /// Whether content from Modrinth or CurseForge is put in a category by the site's tags for it,
+    /// when neither a global nor a local label says otherwise.
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub automatic_content_labels: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub show_snapshots_in_create_instance: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -448,6 +452,12 @@ pub struct ContentListDisplay {
     pub view_mode: ContentListViewMode,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub show_icons: bool,
+    /// Whether rows are tinted with their label's highlight colour.
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub show_label_colors: bool,
+    /// Whether rows show their category's name.
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub show_label_names: bool,
 }
 
 impl Default for ContentListDisplay {
@@ -455,6 +465,8 @@ impl Default for ContentListDisplay {
         Self {
             view_mode: ContentListViewMode::Standard,
             show_icons: true,
+            show_label_colors: true,
+            show_label_names: true,
         }
     }
 }
@@ -483,31 +495,78 @@ pub struct ContentCategory {
         deserialize_with = "schema::try_deserialize"
     )]
     pub color: Option<HexColor>,
+    /// The Modrinth tags (such as `library`) that put content in this category automatically.
+    /// `None` until the user changes them: a built-in category's own, and none for the user's.
+    #[serde(
+        default,
+        skip_serializing_if = "schema::skip_if_none",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub tags: Option<Arc<[Arc<str>]>>,
+}
+
+impl ContentCategory {
+    pub fn is_builtin(&self) -> bool {
+        is_builtin_category(&self.id)
+    }
+
+    /// Whether content with `tag` goes in this category automatically.
+    pub fn has_tag(&self, tag: &str) -> bool {
+        match &self.tags {
+            Some(tags) => tags.iter().any(|own| &**own == tag),
+            None => builtin_category_tags(&self.id).contains(&tag),
+        }
+    }
+
+    pub fn tag_list(&self) -> Vec<Arc<str>> {
+        match &self.tags {
+            Some(tags) => tags.to_vec(),
+            None => builtin_category_tags(&self.id).iter().map(|tag| Arc::from(*tag)).collect(),
+        }
+    }
 }
 
 /// Not a Modrinth category, but given a translated name all the same.
 pub const OTHER_CONTENT_CATEGORY: &str = "other";
 
-pub fn default_content_categories() -> Vec<ContentCategory> {
-    [
-        ("library", Some(0x64748b)),
-        ("worldgen", Some(0x22c55e)),
-        ("combat", Some(0xef4444)),
-        ("optimization", Some(0xeab308)),
-        ("utility", Some(0x3b82f6)),
-        ("game-mechanics", Some(0xa855f7)),
-        (OTHER_CONTENT_CATEGORY, None),
-    ]
-    .into_iter()
-    .map(|(id, color)| ContentCategory {
-        id: id.into(),
-        color: color.map(HexColor::new),
-    })
-    .collect()
+/// The categories every list has, in their first order, with their colour and the tags that file
+/// content under them. They can be recoloured, reordered and given other tags, but not deleted.
+/// When content has tags for more than one category, the one higher in the list wins, so
+/// libraries come first: they're often tagged with what they help with too.
+const BUILTIN_CATEGORIES: &[(&str, Option<u32>, &[&str])] = &[
+    ("library", Some(0x64748b), &["library"]),
+    ("worldgen", Some(0x22c55e), &["worldgen"]),
+    ("combat", Some(0xef4444), &["combat"]),
+    ("optimization", Some(0xeab308), &["optimization"]),
+    ("utility", Some(0x3b82f6), &["utility"]),
+    ("game-mechanics", Some(0xa855f7), &["game-mechanics"]),
+    (OTHER_CONTENT_CATEGORY, None, &[]),
+];
+
+pub fn is_builtin_category(id: &str) -> bool {
+    BUILTIN_CATEGORIES.iter().any(|(builtin, _, _)| *builtin == id)
 }
 
-/// Drops entries that don't parse instead of every category, and only falls back to the defaults
-/// when there's no list at all, so a user who deleted every category keeps it that way.
+fn builtin_category_tags(id: &str) -> &'static [&'static str] {
+    BUILTIN_CATEGORIES
+        .iter()
+        .find(|(builtin, _, _)| *builtin == id)
+        .map_or(&[], |(_, _, tags)| tags)
+}
+
+pub fn default_content_categories() -> Vec<ContentCategory> {
+    BUILTIN_CATEGORIES
+        .iter()
+        .map(|(id, color, _)| ContentCategory {
+            id: (*id).into(),
+            color: color.map(HexColor::new),
+            tags: None,
+        })
+        .collect()
+}
+
+/// Drops entries that don't parse instead of every category, keeps the first of any repeated id,
+/// and puts back any built-in category that's missing, at the end.
 fn deserialize_content_categories<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<ContentCategory>, D::Error> {
@@ -515,7 +574,18 @@ fn deserialize_content_categories<'de, D: serde::Deserializer<'de>>(
     let Some(entries) = value.as_array() else {
         return Ok(default_content_categories());
     };
-    Ok(entries.iter().filter_map(|entry| ContentCategory::deserialize(entry).ok()).collect())
+    let mut categories: Vec<ContentCategory> = Vec::new();
+    for category in entries.iter().filter_map(|entry| ContentCategory::deserialize(entry).ok()) {
+        if !categories.iter().any(|existing| existing.id == category.id) {
+            categories.push(category);
+        }
+    }
+    for builtin in default_content_categories() {
+        if !categories.iter().any(|category| category.id == builtin.id) {
+            categories.push(builtin);
+        }
+    }
+    Ok(categories)
 }
 
 fn deserialize_global_content_labels<'de, D: serde::Deserializer<'de>>(
@@ -588,6 +658,7 @@ impl Default for InterfaceConfig {
             instance_datapacks_display: Default::default(),
             content_categories: default_content_categories(),
             global_content_labels: Vec::new(),
+            automatic_content_labels: true,
             content_install_latest: true,
             content_filter_instance_version: true,
             modrinth_page_project_type: default_modrinth_project_type(),
@@ -899,6 +970,7 @@ mod tests {
         let display = ContentListDisplay {
             view_mode: ContentListViewMode::Compact,
             show_icons: true,
+            ..Default::default()
         };
         assert!(!display.icons_visible());
     }
@@ -911,28 +983,78 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            config.content_categories,
-            vec![
+            config.content_categories[..2],
+            [
                 ContentCategory {
                     id: "library".into(),
                     color: Some(HexColor::new(0x64748b)),
+                    tags: None,
                 },
                 ContentCategory {
                     id: "QoL".into(),
                     color: None,
+                    tags: None,
                 },
             ]
         );
     }
 
     #[test]
-    fn deleting_every_category_sticks() {
+    fn built_in_categories_always_come_back() {
+        let ids =
+            |config: &InterfaceConfig| config.content_categories.iter().map(|c| c.id.to_string()).collect::<Vec<_>>();
+
+        // Deleted by an older version: put back after the user's own, in their first order
+        let config: InterfaceConfig = serde_json::from_str(
+            r##"{"preferred_add_content_source":"modrinth","content_categories":[
+                {"id":"Magic","color":"#a855f7","tags":["magic"]},{"id":"utility"},{"id":"Magic"}]}"##,
+        )
+        .unwrap();
+        assert_eq!(
+            ids(&config),
+            [
+                "Magic",
+                "utility",
+                "library",
+                "worldgen",
+                "combat",
+                "optimization",
+                "game-mechanics",
+                "other"
+            ]
+        );
+        assert!(config.content_categories[0].has_tag("magic"));
+        assert_eq!(config.content_categories[1].color, None, "a built-in keeps the colour it was given");
+
         let config: InterfaceConfig =
             serde_json::from_str(r#"{"preferred_add_content_source":"modrinth","content_categories":[]}"#).unwrap();
-        assert!(config.content_categories.is_empty());
+        assert_eq!(config.content_categories, default_content_categories());
 
         let config: InterfaceConfig =
             serde_json::from_str(r#"{"preferred_add_content_source":"modrinth","content_categories":"what"}"#).unwrap();
         assert_eq!(config.content_categories, default_content_categories());
+    }
+
+    #[test]
+    fn category_tags_default_until_changed() {
+        let mut library = default_content_categories().remove(0);
+        assert!(library.has_tag("library"));
+        assert!(!library.has_tag("utility"));
+        library.tags = Some(Arc::from([Arc::from("utility")]));
+        assert!(library.has_tag("utility") && !library.has_tag("library"));
+        library.tags = Some(Arc::from([]));
+        assert!(library.tag_list().is_empty());
+
+        let own = ContentCategory {
+            id: "Quality of life".into(),
+            color: None,
+            tags: None,
+        };
+        assert!(own.tag_list().is_empty() && !own.is_builtin());
+
+        let config: InterfaceConfig = serde_json::from_str(r#"{"preferred_add_content_source":"modrinth"}"#).unwrap();
+        assert!(config.automatic_content_labels);
+        let display = config.content_list_display(ContentFolder::Plugins);
+        assert!(display.show_label_colors && display.show_label_names);
     }
 }

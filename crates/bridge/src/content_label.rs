@@ -1,8 +1,11 @@
-//! Stable identities used by the global content-label settings, shared with modpack children.
+//! Stable identities used by the global content-label settings, shared with modpack children,
+//! and the site tags that label content automatically.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use schema::content::ContentSource;
+use serde::{Deserialize, Serialize};
+use ustr::Ustr;
 
 use crate::instance::{ContentFolder, ContentSummary, ContentType, ModpackFile};
 
@@ -47,6 +50,45 @@ pub fn global_content_keys(
     keys
 }
 
+/// The tags Modrinth or CurseForge give each project, keyed by [`project_tag_key`]. A project the
+/// site doesn't know has none.
+pub type ContentTags = HashMap<Arc<str>, ProjectTags>;
+
+/// A project's tags: Modrinth's category ids, such as `library` or `worldgen`, with CurseForge's
+/// categories translated into them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectTags {
+    /// What the project is mainly about: Modrinth's featured categories, or CurseForge's primary
+    /// one.
+    #[serde(default)]
+    pub main: Arc<[Ustr]>,
+    /// The rest. Plugins often list `library` here just for having an API.
+    #[serde(default)]
+    pub extra: Arc<[Ustr]>,
+}
+
+impl ProjectTags {
+    pub fn is_empty(&self) -> bool {
+        self.main.is_empty() && self.extra.is_empty()
+    }
+}
+
+/// The key a project's tags are kept under: `modrinth:<project id>` or `curseforge:<project id>`.
+/// Content that isn't linked to either site has none.
+pub fn project_tag_key(source: &ContentSource) -> Option<Arc<str>> {
+    match source {
+        ContentSource::ModrinthProject { project_id } => Some(format!("modrinth:{project_id}").into()),
+        ContentSource::CurseforgeProject { project_id } => Some(format!("curseforge:{project_id}").into()),
+        _ => None,
+    }
+}
+
+/// The [`project_tag_key`] a global label key such as `mods:modrinth:AANobbMI` was made from.
+pub fn project_tag_key_of_global_key(key: &str) -> Option<Arc<str>> {
+    let (_, rest) = key.split_once(':')?;
+    (rest.starts_with("modrinth:") || rest.starts_with("curseforge:")).then(|| rest.into())
+}
+
 pub fn modpack_file_source(parent: &ContentSummary, file: &ModpackFile) -> ContentSource {
     match (&parent.extra, &file.project_id) {
         (ContentType::ModrinthModpack { .. }, Some(project_id)) => ContentSource::ModrinthProject {
@@ -68,6 +110,23 @@ mod tests {
         instance::{ModpackFilePath, ModpackFileSource, UNKNOWN_CONTENT_SUMMARY},
         safe_path::SafePath,
     };
+
+    #[test]
+    fn tag_keys_name_the_site_and_project() {
+        let modrinth = ContentSource::ModrinthProject {
+            project_id: "AANobbMI".into(),
+        };
+        let curseforge = ContentSource::CurseforgeProject { project_id: 238222 };
+        assert_eq!(project_tag_key(&modrinth).as_deref(), Some("modrinth:AANobbMI"));
+        assert_eq!(project_tag_key(&curseforge).as_deref(), Some("curseforge:238222"));
+        assert_eq!(project_tag_key(&ContentSource::Manual), None);
+
+        // A global label's key leads back to the same project
+        let keys = global_content_keys(ContentFolder::Plugins, &modrinth, None, "plugin.jar");
+        assert_eq!(project_tag_key_of_global_key(&keys[0]).as_deref(), Some("modrinth:AANobbMI"));
+        assert_eq!(project_tag_key_of_global_key("mods:id:sodium"), None);
+        assert_eq!(project_tag_key_of_global_key("mods:file:modrinth:x.jar"), None);
+    }
 
     #[test]
     fn identity_survives_versions_disabled_state_and_manual_installation() {

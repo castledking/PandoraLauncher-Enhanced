@@ -117,7 +117,9 @@ impl ContentLabel {
 }
 
 /// A version-independent default shared by all instances and servers. Keys include the content
-/// folder and identity type, so a plugin, mod and resource pack cannot collide by name.
+/// folder and identity type, so a plugin, mod and resource pack cannot collide by name. It takes
+/// priority over the category content gets automatically from its tags, and like a local label it
+/// can remove that category.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GlobalContentLabel {
     pub keys: Vec<Arc<str>>,
@@ -151,7 +153,7 @@ pub fn edit_global_label(
             rule.keys.push(key.clone());
         }
     }
-    edit.apply(&mut rule.label);
+    edit.apply_global(&mut rule.label);
     if !rule.label.is_empty() {
         labels.insert(index.unwrap_or(labels.len()), rule);
     }
@@ -182,6 +184,19 @@ impl ContentLabelEdit {
             ContentLabelEdit::Clear | ContentLabelEdit::UseGlobal => *label = ContentLabel::default(),
         }
         *label != before
+    }
+
+    /// A global label sits above automatic labels the way a local label sits above global ones, so
+    /// removing a value is kept as an override. Clearing it removes the whole rule.
+    pub fn apply_global(&self, label: &mut ContentLabel) -> bool {
+        match self {
+            Self::Clear | Self::UseGlobal => {
+                let changed = !label.is_empty();
+                *label = ContentLabel::default();
+                changed
+            },
+            Self::SetCategory(_) | Self::SetColor(_) => self.apply_local(label),
+        }
     }
 
     /// Local edits distinguish removing a value from inheriting it. Positive values from older
@@ -483,5 +498,29 @@ mod tests {
         edit_global_label(&mut rules, &keys, "Sodium".into(), &ContentLabelEdit::Clear);
         assert!(rules.is_empty());
         assert_eq!(local.category.as_deref(), Some("combat"));
+    }
+
+    #[test]
+    fn a_global_rule_can_remove_an_automatic_category() {
+        let keys: Vec<Arc<str>> = vec!["plugins:modrinth:gp3d".into()];
+        let automatic = ContentLabel {
+            category: Some("utility".into()),
+            ..Default::default()
+        };
+        let mut rules = Vec::new();
+        edit_global_label(&mut rules, &keys, "GP3D".into(), &ContentLabelEdit::SetCategory(None));
+        let rule = &find_global_label(&rules, &keys).unwrap().label;
+        assert!(rule.category_override);
+        assert_eq!(rule.resolve(&automatic).category, None);
+
+        // Picking a colour only leaves the automatic category in place
+        let mut rules = Vec::new();
+        edit_global_label(&mut rules, &keys, "GP3D".into(), &ContentLabelEdit::SetColor(Some(HexColor::new(1))));
+        let rule = &find_global_label(&rules, &keys).unwrap().label;
+        assert_eq!(rule.resolve(&automatic).category.as_deref(), Some("utility"));
+
+        // and clearing the rule goes back to automatic
+        edit_global_label(&mut rules, &keys, "GP3D".into(), &ContentLabelEdit::Clear);
+        assert!(rules.is_empty());
     }
 }

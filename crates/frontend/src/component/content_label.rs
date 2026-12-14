@@ -1,9 +1,14 @@
 //! Showing and editing the labels the user puts on content in a content list: a category, and a
 //! highlight colour the item's row is tinted with.
+//!
+//! A label is worked out from up to three places, each field on its own: what was set in the
+//! instance or server, then the global label for that content, then (for the category) the
+//! category its Modrinth or CurseForge tags put it in.
 
 use std::{rc::Rc, sync::Arc};
 
 use bridge::{
+    content_label::{ContentTags, ProjectTags, project_tag_key, project_tag_key_of_global_key},
     handle::BackendHandle,
     instance::{InstanceContentID, InstanceID},
     message::MessageToBackend,
@@ -12,8 +17,15 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Icon, Side, h_flex,
     menu::{PopupMenu, PopupMenuItem},
+    tooltip::Tooltip,
 };
-use schema::content_label::{ContentLabel, ContentLabelEdit, HexColor, edit_global_label};
+use schema::{
+    content::ContentSource,
+    content_label::{
+        ContentLabel, ContentLabelEdit, GlobalContentLabel, HexColor, edit_global_label, find_global_label,
+    },
+};
+use ustr::Ustr;
 
 use crate::{
     icon::PandoraIcon,
@@ -69,6 +81,126 @@ fn category_name_inner(id: &str, short: bool) -> SharedString {
 
 pub fn category_icon(id: &str) -> Option<&'static str> {
     icon_for(id)
+}
+
+/// The Modrinth tags a category can be given, roughly most common first: those for mods, plugins
+/// and data packs, then resource pack and shader styles. CurseForge's categories are translated
+/// into these.
+pub const TAG_CHOICES: &[&str] = &[
+    "library",
+    "utility",
+    "optimization",
+    "worldgen",
+    "game-mechanics",
+    "management",
+    "equipment",
+    "combat",
+    "adventure",
+    "magic",
+    "technology",
+    "storage",
+    "transportation",
+    "decoration",
+    "mobs",
+    "food",
+    "economy",
+    "social",
+    "minigame",
+    "cursed",
+    "modded",
+    "tweaks",
+    "realistic",
+    "semi-realistic",
+    "fantasy",
+    "cartoon",
+    "simplistic",
+    "themed",
+    "vanilla-like",
+];
+
+/// Every project's tags known so far, as the backend last sent them.
+#[derive(Default)]
+pub struct ContentTagsGlobal(pub Arc<ContentTags>);
+
+impl Global for ContentTagsGlobal {}
+
+pub fn content_tags(cx: &App) -> Arc<ContentTags> {
+    cx.try_global::<ContentTagsGlobal>().map(|tags| tags.0.clone()).unwrap_or_default()
+}
+
+/// The first category, in list order, that has one of the project's main tags, or failing that
+/// one of its other tags.
+pub fn automatic_category(tags: &ProjectTags, categories: &[ContentCategory]) -> Option<Arc<str>> {
+    let first_with = |tags: &[Ustr]| {
+        categories
+            .iter()
+            .find(|category| tags.iter().any(|tag| category.has_tag(tag)))
+            .map(|category| category.id.clone())
+    };
+    first_with(&tags.main).or_else(|| first_with(&tags.extra))
+}
+
+/// The category the content behind a global label gets from its tags, if any. Its keys hold the
+/// project it comes from.
+pub fn automatic_category_for_global_keys(keys: &[Arc<str>], cx: &App) -> Option<Arc<str>> {
+    let config = InterfaceConfig::get(cx);
+    if !config.automatic_content_labels {
+        return None;
+    }
+    let tags = content_tags(cx);
+    keys.iter()
+        .filter_map(|key| project_tag_key_of_global_key(key))
+        .find_map(|key| automatic_category(tags.get(&key)?, &config.content_categories))
+}
+
+/// What labels are worked out from, besides each item's own. Kept by a content list so it can
+/// tell when any of it changed.
+#[derive(Default)]
+pub struct LabelSources {
+    global: Vec<GlobalContentLabel>,
+    categories: Vec<ContentCategory>,
+    automatic: bool,
+    tags: Arc<ContentTags>,
+}
+
+impl LabelSources {
+    pub fn current(cx: &App) -> Self {
+        let config = InterfaceConfig::get(cx);
+        Self {
+            global: config.global_content_labels.clone(),
+            categories: config.content_categories.clone(),
+            automatic: config.automatic_content_labels,
+            tags: content_tags(cx),
+        }
+    }
+
+    pub fn is_current(&self, cx: &App) -> bool {
+        let config = InterfaceConfig::get(cx);
+        self.global == config.global_content_labels
+            && self.categories == config.content_categories
+            && self.automatic == config.automatic_content_labels
+            && Arc::ptr_eq(&self.tags, &content_tags(cx))
+    }
+
+    /// The category the content from `source` gets from its tags, if any.
+    pub fn automatic_category(&self, source: &ContentSource) -> Option<Arc<str>> {
+        if !self.automatic {
+            return None;
+        }
+        let tags = self.tags.get(&project_tag_key(source)?)?;
+        automatic_category(tags, &self.categories)
+    }
+
+    /// `local`, with whatever it leaves open filled in from the global label filed under one of
+    /// `keys`, and then from the content's tags.
+    pub fn resolve(&self, local: ContentLabel, keys: &[Arc<str>], source: &ContentSource) -> ContentLabel {
+        let automatic = ContentLabel {
+            category: self.automatic_category(source),
+            ..ContentLabel::default()
+        };
+        let global = find_global_label(&self.global, keys).map(|rule| rule.label.resolve(&automatic));
+        local.resolve(&global.unwrap_or(automatic))
+    }
 }
 
 /// Whether `name` would be taken for a new category: it matches an existing category's id or the
@@ -147,6 +279,60 @@ pub fn category_chip(id: &str, color: Option<HexColor>, cx: &App) -> Div {
         .child(category_short_name(id))
 }
 
+/// [`category_chip`], with a small red X beside it while the pointer is over it that takes the
+/// category off.
+///
+/// The X takes no room until it shows. It appears on the chip's left, and everywhere a chip is
+/// shown something to its right holds it in place, so the chip doesn't move from under the
+/// pointer.
+pub fn removable_category_chip(
+    id: impl Into<ElementId>,
+    category: &str,
+    color: Option<HexColor>,
+    on_remove: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Stateful<Div> {
+    const GROUP: &str = "removable-category-chip";
+    // Styled like the chip, in red: some themes' danger foreground is too close to their danger
+    // colour to read on a solid fill this small
+    let danger = cx.theme().danger;
+    h_flex()
+        .id(id)
+        .group(GROUP)
+        .flex_none()
+        .gap_1()
+        .child(
+            div()
+                .id("remove-category")
+                .hidden()
+                .group_hover(GROUP, |style| style.flex())
+                .flex_none()
+                .self_stretch()
+                .items_center()
+                .justify_center()
+                .px_1()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(danger.opacity(0.6))
+                .bg(danger.opacity(0.15))
+                .text_color(danger)
+                .cursor_pointer()
+                .hover(move |style| style.bg(danger.opacity(0.35)))
+                .child(Icon::new(PandoraIcon::Close).size_3())
+                .tooltip(|window, cx| Tooltip::new(t::instance::content::label::remove_category()).build(window, cx))
+                .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                    // Like a button: don't take focus or start selecting text
+                    window.prevent_default();
+                    gpui_component::global_state::GlobalState::suppress_text_selection(cx);
+                })
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_remove(window, cx);
+                }),
+        )
+        .child(category_chip(category, color, cx))
+}
+
 /// The items a label menu or dialog changes.
 #[derive(Clone)]
 pub enum LabelTarget {
@@ -201,6 +387,9 @@ pub struct LabelMenu {
     pub target: LabelTarget,
     /// The current label of each targeted item, used to tick what they already have.
     pub labels: Vec<ContentLabel>,
+    /// For a global label: the category the content's tags give it, shown while the label doesn't
+    /// pick one. Content rows' labels already have it filled in.
+    pub automatic_category: Option<Arc<str>>,
     /// A filename to show in the colour dialog's preview.
     pub preview_name: SharedString,
     pub backend_handle: BackendHandle,
@@ -216,6 +405,15 @@ impl LabelMenu {
         let mut values = self.labels.iter().map(value);
         let first = values.next()?;
         values.all(|other| other == first).then_some(first)
+    }
+
+    /// The category a label shows: its own, or the automatic one when it leaves that open.
+    fn shown_category(&self, label: &ContentLabel) -> Option<Arc<str>> {
+        if label.category.is_none() && !label.category_override {
+            self.automatic_category.clone()
+        } else {
+            label.category.clone()
+        }
     }
 
     /// Builds the right-click menu for a row: a category submenu, a highlight colour submenu and a
@@ -270,7 +468,7 @@ impl LabelMenu {
     }
 
     fn category_menu(self: &Rc<Self>, menu: PopupMenu, cx: &mut Context<PopupMenu>) -> PopupMenu {
-        let current = self.common(|label| label.category.clone());
+        let current = self.common(|label| self.shown_category(label));
         let categories = InterfaceConfig::get(cx).content_categories.clone();
 
         let this = self.clone();
@@ -285,7 +483,7 @@ impl LabelMenu {
         let mut entries: Vec<(Arc<str>, Option<HexColor>)> =
             categories.iter().map(|category| (category.id.clone(), category.color)).collect();
         for label in &self.labels {
-            if let Some(category) = &label.category
+            if let Some(category) = &self.shown_category(label)
                 && !entries.iter().any(|(id, _)| id == category)
             {
                 entries.push((category.clone(), None));
@@ -340,11 +538,13 @@ impl LabelMenu {
 
         // Without a colour of its own a row falls back to its category's, so say so when that's
         // what clearing the colour will actually show
-        let fallback = self.common(|label| category_color(label.category.as_deref(), categories)).flatten();
+        let fallback = self
+            .common(|label| category_color(self.shown_category(label).as_deref(), categories))
+            .flatten();
         let any_fallback = self
             .labels
             .iter()
-            .any(|label| category_color(label.category.as_deref(), categories).is_some());
+            .any(|label| category_color(self.shown_category(label).as_deref(), categories).is_some());
         let none_label = if any_fallback {
             t::instance::content::label::category_color()
         } else {
@@ -415,10 +615,16 @@ mod tests {
     // Not a glob import: that would bring in gpui's `test` attribute in place of the built-in one
     use std::sync::Arc;
 
-    use schema::content_label::{ContentLabel, HexColor};
+    use schema::{
+        content::ContentSource,
+        content_label::{ContentLabel, ContentLabelEdit, GlobalContentLabel, HexColor},
+    };
+
+    use bridge::content_label::ProjectTags;
 
     use super::{
-        category_color, category_exists, category_name, category_short_name, compare_categories, resolve_color,
+        LabelSources, TAG_CHOICES, automatic_category, category_color, category_exists, category_name,
+        category_short_name, compare_categories, resolve_color,
     };
     use crate::interface_config::{ContentCategory, OTHER_CONTENT_CATEGORY, default_content_categories};
 
@@ -456,6 +662,7 @@ mod tests {
         categories.push(ContentCategory {
             id: "Quality of life".into(),
             color: None,
+            tags: None,
         });
 
         assert!(category_exists("library", &categories));
@@ -490,6 +697,123 @@ mod tests {
                 Some("  ")
             ]
         );
+    }
+
+    fn tags(main: &[&str]) -> ProjectTags {
+        tags_with_extra(main, &[])
+    }
+
+    fn tags_with_extra(main: &[&str], extra: &[&str]) -> ProjectTags {
+        let ustrs = |tags: &[&str]| tags.iter().map(|tag| ustr::Ustr::from(*tag)).collect();
+        ProjectTags {
+            main: ustrs(main),
+            extra: ustrs(extra),
+        }
+    }
+
+    #[test]
+    fn the_first_matching_category_wins() {
+        let mut categories = default_content_categories();
+        // A library tagged with what it helps with is still a library
+        assert_eq!(
+            automatic_category(&tags(&["utility", "library"]), &categories).as_deref(),
+            Some("library")
+        );
+        assert_eq!(
+            automatic_category(&tags(&["management", "utility"]), &categories).as_deref(),
+            Some("utility")
+        );
+        // VeinMiner: tools are equipment too, so that tag alone doesn't mean combat
+        let veinminer = tags_with_extra(&["equipment", "game-mechanics", "utility"], &["cursed", "technology"]);
+        assert_eq!(automatic_category(&veinminer, &categories).as_deref(), Some("utility"));
+        assert_eq!(automatic_category(&tags(&["magic"]), &categories), None);
+        assert_eq!(automatic_category(&ProjectTags::default(), &categories), None);
+
+        // A plugin that only lists `library` on the side is filed by what it's mainly for
+        let multiverse = tags_with_extra(&["management", "transportation", "worldgen"], &["library", "storage"]);
+        assert_eq!(automatic_category(&multiverse, &categories).as_deref(), Some("worldgen"));
+        let only_extra = tags_with_extra(&["magic"], &["library"]);
+        assert_eq!(automatic_category(&only_extra, &categories).as_deref(), Some("library"));
+
+        // The user's own category, moved above Utility, takes server plugins
+        categories.insert(
+            0,
+            ContentCategory {
+                id: "Server tools".into(),
+                color: None,
+                tags: Some(Arc::from([Arc::from("management")])),
+            },
+        );
+        assert_eq!(
+            automatic_category(&tags(&["management", "utility"]), &categories).as_deref(),
+            Some("Server tools")
+        );
+    }
+
+    #[test]
+    fn local_beats_global_beats_automatic() {
+        let source = ContentSource::ModrinthProject {
+            project_id: "gp3d".into(),
+        };
+        let keys: Vec<Arc<str>> = vec!["plugins:modrinth:gp3d".into()];
+        let mut sources = LabelSources {
+            categories: default_content_categories(),
+            automatic: true,
+            tags: Arc::new([(Arc::from("modrinth:gp3d"), tags(&["management", "utility"]))].into()),
+            ..Default::default()
+        };
+
+        let resolved = sources.resolve(ContentLabel::default(), &keys, &source);
+        assert_eq!(resolved.category.as_deref(), Some("utility"));
+        assert!(!resolved.category_override, "nothing was picked by hand");
+        assert_eq!(
+            resolve_color(&resolved, &sources.categories),
+            category_color(Some("utility"), &sources.categories)
+        );
+
+        // A global colour keeps the automatic category; a global category replaces it
+        sources.global = vec![GlobalContentLabel {
+            keys: keys.clone(),
+            name: "GriefPrevention3D".into(),
+            label: label(None, Some(0x123456)),
+        }];
+        let resolved = sources.resolve(ContentLabel::default(), &keys, &source);
+        assert_eq!(resolved.category.as_deref(), Some("utility"));
+        assert_eq!(resolved.color, Some(HexColor::new(0x123456)));
+        sources.global[0].label.category = Some("library".into());
+        assert_eq!(
+            sources.resolve(ContentLabel::default(), &keys, &source).category.as_deref(),
+            Some("library")
+        );
+
+        // Globally "no category" hides the automatic one too
+        let mut global = ContentLabel::default();
+        ContentLabelEdit::SetCategory(None).apply_local(&mut global);
+        sources.global[0].label = global;
+        assert_eq!(sources.resolve(ContentLabel::default(), &keys, &source).category, None);
+
+        // A local label beats both, and so does a local "no category"
+        sources.global.clear();
+        assert_eq!(
+            sources.resolve(label(Some("combat"), None), &keys, &source).category.as_deref(),
+            Some("combat")
+        );
+        let mut local = ContentLabel::default();
+        ContentLabelEdit::SetCategory(None).apply_local(&mut local);
+        assert_eq!(sources.resolve(local, &keys, &source).category, None);
+
+        // Switched off, or not from a site: no automatic category
+        sources.automatic = false;
+        assert_eq!(sources.resolve(ContentLabel::default(), &keys, &source).category, None);
+        sources.automatic = true;
+        assert_eq!(sources.resolve(ContentLabel::default(), &keys, &ContentSource::Manual).category, None);
+    }
+
+    #[test]
+    fn every_tag_choice_has_a_name() {
+        for tag in TAG_CHOICES {
+            assert_ne!(category_name(tag), *tag, "{tag} has no translated name");
+        }
     }
 
     #[test]

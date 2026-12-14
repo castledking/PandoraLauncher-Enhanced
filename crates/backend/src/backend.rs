@@ -198,6 +198,7 @@ pub fn start(
 
     let mod_metadata_manager =
         ModMetadataManager::load(directories.content_meta_dir.clone(), directories.content_library_dir.clone());
+    let content_tags = crate::content_tags::ContentTagStore::load(&directories.content_meta_dir);
 
     let state_instances = BackendStateInstances {
         instances: IdSlab::default(),
@@ -230,6 +231,7 @@ pub fn start(
         directories: Arc::clone(&directories),
         launcher: Launcher::new(meta, directories, send),
         mod_metadata_manager: Arc::new(mod_metadata_manager),
+        content_tags: Arc::new(content_tags),
         account_info: Arc::new(RwLock::new(account_info)),
         config: Arc::new(Mutex::new(config)),
         secret_storage,
@@ -248,6 +250,9 @@ pub fn start(
 
     runtime.block_on(async {
         state.send.send(state.account_info.write().get().create_update_message());
+        state.send.send(MessageToFrontend::ContentTagsUpdated {
+            tags: state.content_tags.snapshot(),
+        });
         state.load_all_instances().await;
     });
 
@@ -321,6 +326,7 @@ pub struct BackendState {
     pub directories: Arc<LauncherDirectories>,
     pub launcher: Launcher,
     pub mod_metadata_manager: Arc<ModMetadataManager>,
+    pub content_tags: Arc<crate::content_tags::ContentTagStore>,
     pub account_info: Arc<RwLock<Persistent<BackendAccountInfo>>>,
     pub config: Arc<Mutex<Persistent<BackendConfig>>>,
     pub secret_storage: Arc<OnceCell<Result<PlatformSecretStorage, SecretStorageError>>>,

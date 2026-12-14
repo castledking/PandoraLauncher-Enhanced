@@ -1,15 +1,16 @@
 //! Dialogs for content labels: picking a highlight colour by HEX, adding a category, and managing
-//! the list of categories.
+//! the list of categories, including the tags that put content in each one automatically.
 
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
+    ActiveTheme, Disableable, Icon, Side, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     dialog::Dialog,
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
     switch::Switch,
     tooltip::Tooltip,
     v_flex,
@@ -18,7 +19,8 @@ use schema::content_label::HexColor;
 
 use crate::{
     component::content_label::{
-        category_chip, category_exists, category_icon, category_name, preset_colors, row_tint, swatch, to_hsla,
+        TAG_CHOICES, category_chip, category_exists, category_icon, category_name, preset_colors, row_tint, swatch,
+        to_hsla,
     },
     icon::PandoraIcon,
     interface_config::{ContentCategory, InterfaceConfig, default_content_categories},
@@ -345,6 +347,7 @@ impl NewCategoryDialog {
         InterfaceConfig::get_mut(cx).content_categories.push(ContentCategory {
             id: id.clone(),
             color: self.entry.color(),
+            tags: None,
         });
         if let Some(on_created) = &self.on_created {
             on_created(id, window, cx);
@@ -433,9 +436,81 @@ pub fn open_new_category(
     name_input.update(cx, |input, cx| input.focus(window, cx));
 }
 
-fn render_category_row(index: usize, category: &ContentCategory, cx: &App) -> impl IntoElement {
+/// Adds `tag` to the category's tags, or takes it off.
+fn toggle_tag(id: &str, tag: &str, cx: &mut App) {
+    let config = InterfaceConfig::get_mut(cx);
+    if let Some(category) = config.content_categories.iter_mut().find(|category| &*category.id == id) {
+        let mut tags = category.tag_list();
+        match tags.iter().position(|own| &**own == tag) {
+            Some(index) => _ = tags.remove(index),
+            None => tags.push(tag.into()),
+        }
+        category.tags = Some(tags.into());
+    }
+    cx.refresh_windows();
+}
+
+/// Swaps the category at `index` with the one `offset` away, if there is one.
+fn move_category(index: usize, offset: isize, cx: &mut App) {
+    let categories = &mut InterfaceConfig::get_mut(cx).content_categories;
+    if let Some(other) = index.checked_add_signed(offset)
+        && other < categories.len()
+    {
+        categories.swap(index, other);
+    }
+    cx.refresh_windows();
+}
+
+/// The button that shows a category's tags and opens a menu to change them.
+fn render_tags_button(index: usize, category: &ContentCategory) -> impl IntoElement {
+    let tags = category.tag_list();
+    let summary: SharedString = match tags.as_slice() {
+        [] => t::instance::content::label::manage::no_tags().into(),
+        [only] => category_name(only),
+        [first, rest @ ..] => t::instance::content::label::manage::more_tags(&category_name(first), rest.len()).into(),
+    };
+    let id = category.id.clone();
+    Button::new(("category-tags", index))
+        .small()
+        .outline()
+        .icon(PandoraIcon::Tags)
+        .label(summary)
+        .tooltip(t::instance::content::label::manage::tags_tooltip())
+        .dropdown_menu(move |menu, _, cx| {
+            let config = InterfaceConfig::get(cx);
+            let Some(category) = config.content_categories.iter().find(|category| category.id == id) else {
+                return menu;
+            };
+            // Tags the user can no longer pick from the list (from an older version) still show
+            let mut choices: Vec<Arc<str>> = TAG_CHOICES.iter().map(|tag| Arc::from(*tag)).collect();
+            for tag in category.tag_list() {
+                if !choices.contains(&tag) {
+                    choices.push(tag);
+                }
+            }
+            let checked: Vec<bool> = choices.iter().map(|tag| category.has_tag(tag)).collect();
+            let mut menu = menu
+                .check_side(Side::Right)
+                .scrollable(true)
+                .max_h(px(360.))
+                .label(t::instance::content::label::manage::tags());
+            for (tag, checked) in choices.into_iter().zip(checked) {
+                let id = id.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(category_name(&tag))
+                        .when_some(category_icon(&tag), |item, icon| item.icon(Icon::empty().path(icon)))
+                        .checked(checked)
+                        .on_click(move |_, _, cx| toggle_tag(&id, &tag, cx)),
+                );
+            }
+            menu
+        })
+}
+
+fn render_category_row(index: usize, count: usize, category: &ContentCategory, cx: &App) -> impl IntoElement {
     let id = category.id.clone();
     let name = category_name(&id);
+    let built_in = category.is_builtin();
 
     let set_color = {
         let id = id.clone();
@@ -479,6 +554,7 @@ fn render_category_row(index: usize, category: &ContentCategory, cx: &App) -> im
                 .when_some(category_icon(&category.id), |this, icon| this.child(Icon::empty().path(icon).size_4())),
         )
         .child(div().flex_1().min_w_0().overflow_x_hidden().whitespace_nowrap().child(name))
+        .child(render_tags_button(index, category))
         .child(
             Button::new(("category-color", index))
                 .small()
@@ -488,12 +564,36 @@ fn render_category_row(index: usize, category: &ContentCategory, cx: &App) -> im
                 .on_click(set_color),
         )
         .child(
+            Button::new(("category-up", index))
+                .small()
+                .ghost()
+                .icon(PandoraIcon::ChevronUp)
+                .tooltip(t::instance::content::label::manage::move_up())
+                .disabled(index == 0)
+                .on_click(move |_, _, cx| move_category(index, -1, cx)),
+        )
+        .child(
+            Button::new(("category-down", index))
+                .small()
+                .ghost()
+                .icon(PandoraIcon::ChevronDown)
+                .tooltip(t::instance::content::label::manage::move_down())
+                .disabled(index + 1 >= count)
+                .on_click(move |_, _, cx| move_category(index, 1, cx)),
+        )
+        .child(
             Button::new(("category-delete", index))
                 .small()
                 .danger()
                 .icon(PandoraIcon::Trash2)
-                .tooltip(t::instance::content::label::manage::delete())
-                .on_click(delete),
+                .map(|button| {
+                    if built_in {
+                        // Kept in place, so the rows' buttons stay lined up
+                        button.disabled(true).tooltip(t::instance::content::label::manage::built_in())
+                    } else {
+                        button.tooltip(t::instance::content::label::manage::delete()).on_click(delete)
+                    }
+                }),
         )
 }
 
@@ -519,7 +619,7 @@ pub fn open_manage_categories(window: &mut Window, cx: &mut App) {
                     categories
                         .iter()
                         .enumerate()
-                        .map(|(index, category)| render_category_row(index, category, cx)),
+                        .map(|(index, category)| render_category_row(index, categories.len(), category, cx)),
                 )
                 .into_any_element()
         };
@@ -558,17 +658,28 @@ pub fn open_manage_categories(window: &mut Window, cx: &mut App) {
                     .on_click(|_, window, cx| window.close_dialog(cx)),
             );
 
-        dialog.overlay_closable(true).title(t::instance::content::categories()).child(
-            v_flex()
-                .gap_3()
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(t::instance::content::label::manage::description()),
-                )
-                .child(list)
-                .child(footer),
-        )
+        // Wide enough for each row's name, tags, colour and buttons
+        dialog
+            .overlay_closable(true)
+            .width(px(600.))
+            .title(t::instance::content::categories())
+            .child(
+                v_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t::instance::content::label::manage::description()),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(t::instance::content::label::manage::tags_description()),
+                    )
+                    .child(list)
+                    .child(footer),
+            )
     });
 }

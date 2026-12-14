@@ -627,6 +627,10 @@ pub enum MessageToFrontend {
         content_folder: ContentFolder,
         content: Arc<[InstanceContentSummary]>,
     },
+    /// Every project tag known so far. Sent at start-up and whenever more are looked up.
+    ContentTagsUpdated {
+        tags: Arc<crate::content_label::ContentTags>,
+    },
     AddNotification {
         notification_type: BridgeNotificationType,
         message: Arc<str>,

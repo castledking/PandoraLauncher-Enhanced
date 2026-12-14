@@ -704,6 +704,7 @@ impl Instance {
             });
 
             crate::content_links::after_content_loaded(&backend, id, content_folder, &result);
+            crate::content_tags::after_content_loaded(&backend, &result);
 
             keep_alive.notify();
             if should_load {

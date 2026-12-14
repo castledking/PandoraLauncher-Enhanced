@@ -32,7 +32,7 @@ use parking_lot::Mutex;
 use rustc_hash::FxHashSet;
 use schema::{
     content::ContentSource,
-    content_label::{ContentLabel, GlobalContentLabel, child_label_keys, find_child_label, find_global_label},
+    content_label::{ContentLabel, ContentLabelEdit, child_label_keys, find_child_label},
     loader::Loader,
     text_component::FlatTextComponent,
 };
@@ -41,7 +41,7 @@ use ustr::Ustr;
 
 use crate::{
     component::{
-        content_label::{self, LabelMenu, LabelTarget},
+        content_label::{self, LabelMenu, LabelSources, LabelTarget},
         error_alert::ErrorAlert,
     },
     entity::DataEntities,
@@ -111,7 +111,8 @@ pub struct ContentListDelegate {
     enabled_first: bool,
     loading: bool,
     content: Vec<InstanceContentSummary>,
-    global_labels: Vec<GlobalContentLabel>,
+    /// What the rows' labels were worked out from, besides their own.
+    label_sources: LabelSources,
     searched: Option<Vec<SummaryOrChild>>,
     children: Vec<Vec<ContentEntryChild>>,
     /// Whether any row is a modpack whose files can be expanded below it.
@@ -148,7 +149,7 @@ impl ContentListDelegate {
             enabled_first,
             loading: true,
             content: Vec::new(),
-            global_labels: Vec::new(),
+            label_sources: LabelSources::default(),
             searched: None,
             children: Vec::new(),
             has_expandable_rows: false,
@@ -263,6 +264,7 @@ impl ContentListDelegate {
                 content_ids: targets.iter().map(|summary| summary.id).collect(),
             },
             labels: targets.iter().map(|summary| summary.label.clone()).collect(),
+            automatic_category: None,
             preview_name: SharedString::from(display_filename(&clicked.filename).to_string()),
             backend_handle: self.backend_handle.clone(),
         })
@@ -282,7 +284,7 @@ impl ContentListDelegate {
         let (tint, category_color) = {
             let categories = &InterfaceConfig::get(cx).content_categories;
             (
-                content_label::resolve_color(&summary.label, categories),
+                content_label::resolve_color(&summary.label, categories).filter(|_| display.show_label_colors),
                 content_label::category_color(summary.label.category.as_deref(), categories),
             )
         };
@@ -571,8 +573,22 @@ impl ContentListDelegate {
         };
 
         let mut right_buttons = Vec::new();
-        if let Some(category) = &summary.label.category {
-            right_buttons.push(content_label::category_chip(category, category_color, cx).into_any_element());
+        if let Some(category) = summary.label.category.as_deref().filter(|_| display.show_label_names) {
+            let target = LabelTarget::Content {
+                instance: self.id,
+                content_ids: Arc::from([summary.id]),
+            };
+            let backend_handle = self.backend_handle.clone();
+            right_buttons.push(
+                content_label::removable_category_chip(
+                    ("category", element_id),
+                    category,
+                    category_color,
+                    move |_, cx| target.send(ContentLabelEdit::SetCategory(None), &backend_handle, cx),
+                    cx,
+                )
+                .into_any_element(),
+            );
         }
         if let Some(unzip_button) = unzip_button {
             right_buttons.push(unzip_button.with_size(button_size).into_any_element());
@@ -862,10 +878,11 @@ impl ContentListDelegate {
         let blocked = child.disabled_third_party_downloads && child.is_missing;
         let visually_enabled = enabled && child.parent_enabled && !blocked;
 
+        let display = self.display(cx);
         let (tint, category_color) = {
             let categories = &InterfaceConfig::get(cx).content_categories;
             (
-                content_label::resolve_color(&child.label, categories),
+                content_label::resolve_color(&child.label, categories).filter(|_| display.show_label_colors),
                 content_label::category_color(child.label.category.as_deref(), categories),
             )
         };
@@ -943,11 +960,21 @@ impl ContentListDelegate {
                 .when_some(desc2, |div, desc2| div.child(desc2.when(!visually_enabled, |this| this.line_through())));
         }
 
-        let category_chip = child
-            .label
-            .category
-            .as_deref()
-            .map(|category| content_label::category_chip(category, category_color, cx));
+        let category_chip = child.label.category.as_deref().filter(|_| display.show_label_names).map(|category| {
+            let target = LabelTarget::Child {
+                instance: self.id,
+                content_id: child.parent,
+                child_keys: child.label_keys.clone(),
+            };
+            let backend_handle = self.backend_handle.clone();
+            content_label::removable_category_chip(
+                ("child-category", element_id),
+                category,
+                category_color,
+                move |_, cx| target.send(ContentLabelEdit::SetCategory(None), &backend_handle, cx),
+                cx,
+            )
+        });
 
         if child.disabled_third_party_downloads {
             let download_button = Button::new("download")
@@ -1083,6 +1110,7 @@ impl ContentListDelegate {
                 child_keys: child.label_keys.clone(),
             },
             labels: vec![child.label.clone()],
+            automatic_category: None,
             preview_name: SharedString::from(child.path.clone()),
             backend_handle: self.backend_handle.clone(),
         });
@@ -1099,8 +1127,10 @@ impl ContentListDelegate {
             .child(item_content)
     }
 
-    pub fn global_labels_changed(&self, cx: &App) -> bool {
-        self.global_labels != InterfaceConfig::get(cx).global_content_labels
+    /// Whether the global labels, the categories or the content's tags changed since the rows'
+    /// labels were worked out, so [`Self::set_content`] needs calling again.
+    pub fn labels_changed(&self, cx: &App) -> bool {
+        !self.label_sources.is_current(cx)
     }
 
     /// Highlights any top-level rows matching `filenames` and returns the visual row index of the
@@ -1161,14 +1191,8 @@ impl ContentListDelegate {
 
     pub fn set_content(&mut self, new_content: &[InstanceContentSummary], cx: &App) {
         let last_mods_len = self.content.len();
-        self.global_labels = InterfaceConfig::get(cx).global_content_labels.clone();
-        let resolve = |label: ContentLabel, keys: &[Arc<str>]| {
-            label.resolve(
-                &find_global_label(&self.global_labels, keys)
-                    .map(|rule| rule.label.clone())
-                    .unwrap_or_default(),
-            )
-        };
+        self.label_sources = LabelSources::current(cx);
+        let sources = &self.label_sources;
 
         struct Item {
             modification: InstanceContentSummary,
@@ -1201,15 +1225,11 @@ impl ContentListDelegate {
                             child_label_keys(None, None, &format!("curseforge/{}", unknown_file.file_id)).into();
                         let label =
                             find_child_label(&modification.child_labels, &label_keys).cloned().unwrap_or_default();
-                        let keys = global_content_keys(
-                            self.content_folder,
-                            &ContentSource::CurseforgeProject {
-                                project_id: unknown_file.project_id,
-                            },
-                            None,
-                            &filename,
-                        );
-                        let label = resolve(label, &keys);
+                        let source = ContentSource::CurseforgeProject {
+                            project_id: unknown_file.project_id,
+                        };
+                        let keys = global_content_keys(self.content_folder, &source, None, &filename);
+                        let label = sources.resolve(label, &keys, &source);
 
                         inner_children.push(ContentEntryChild {
                             summary: UNKNOWN_CONTENT_SUMMARY.clone(),
@@ -1273,13 +1293,10 @@ impl ContentListDelegate {
 
                     let label_keys: Arc<[Arc<str>]> = child_label_keys(id, name, file.path.as_str()).into();
                     let label = find_child_label(&modification.child_labels, &label_keys).cloned().unwrap_or_default();
-                    let keys = global_content_keys(
-                        self.content_folder,
-                        &modpack_file_source(&modification.content_summary, file),
-                        summary.as_deref(),
-                        file.path.as_str(),
-                    );
-                    let label = resolve(label, &keys);
+                    let source = modpack_file_source(&modification.content_summary, file);
+                    let keys =
+                        global_content_keys(self.content_folder, &source, summary.as_deref(), file.path.as_str());
+                    let label = sources.resolve(label, &keys, &source);
 
                     let is_missing = summary.is_none();
                     let summary = summary.unwrap_or(UNKNOWN_CONTENT_SUMMARY.clone());
@@ -1334,7 +1351,7 @@ impl ContentListDelegate {
                 Some(&modification.content_summary),
                 &modification.filename,
             );
-            modification.label = resolve(modification.label, &keys);
+            modification.label = sources.resolve(modification.label, &keys, &modification.content_source);
             items.push(Item {
                 modification,
                 children: inner_children,

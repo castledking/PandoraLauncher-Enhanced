@@ -22,6 +22,12 @@ finish-args:
   # Mods and packs downloaded in a browser can be dragged in from Downloads. Anywhere else needs
   # the file picker, which goes through the portal
   - --filesystem=xdg-download:ro
+  # Import auto-detection looks for other launchers' data. When those launchers are Flatpaks
+  # themselves, their data lives in their own sandbox folder on the host; read-only access lets
+  # the sandboxed Pandora see it.
+  - --filesystem=~/.var/app/com.atlauncher.ATLauncher/data:ro
+  - --filesystem=~/.var/app/org.prismlauncher.PrismLauncher/data:ro
+  - --filesystem=~/.var/app/com.modrinth.ModrinthApp/data:ro
 
 modules:
   # Minecraft versions up to 1.12 (LWJGL 2) run xrandr to find the screen modes. Taken from

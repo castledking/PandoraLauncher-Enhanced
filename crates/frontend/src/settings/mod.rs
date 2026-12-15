@@ -179,6 +179,31 @@ impl SettingsRoot {
         cx.notify();
     }
 
+    /// Changes whether mods may be modified while an instance is running, and saves it.
+    pub fn update_allow_modify_while_running(&mut self, cx: &mut Context<Self>, value: bool) {
+        let Some(current) = self.backend_config().map(|config| config.allow_modify_while_running) else {
+            return;
+        };
+        if current == value {
+            return;
+        }
+
+        self.on_receive_backend_config = if self.temp_backend_config.is_some() {
+            OnReceiveBackendConfig::RequestAgainThenClearTemp
+        } else {
+            OnReceiveBackendConfig::ClearTemp
+        };
+        let pending = self
+            .temp_backend_config
+            .get_or_insert_with(|| self.actual_backend_config.clone().unwrap_or_default());
+        pending.allow_modify_while_running = value;
+
+        self.backend_handle.send(MessageToBackend::SetAllowModifyWhileRunning { value });
+
+        self.update_backend_configuration(cx);
+        cx.notify();
+    }
+
     pub fn select_file(
         &mut self,
         message: &'static str,

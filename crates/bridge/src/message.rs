@@ -347,6 +347,11 @@ pub enum MessageToBackend {
     SetServerDefaults {
         defaults: ServerDefaults,
     },
+    /// Whether mods may be added, removed and toggled while an instance is running. Changes made
+    /// outside the launcher (straight into the live mods folder) are still wiped when it stops.
+    SetAllowModifyWhileRunning {
+        value: bool,
+    },
     /// The Java runtimes Mojang publishes for this platform, for the runtime override
     /// picker. Answers with every runtime rather than an error, since having none is not
     /// a failure worth reporting.

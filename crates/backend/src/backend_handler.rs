@@ -1534,6 +1534,11 @@ impl BackendState {
             MessageToBackend::SetServerDefaults { defaults } => {
                 self.set_server_defaults(defaults);
             },
+            MessageToBackend::SetAllowModifyWhileRunning { value } => {
+                self.config.lock().modify(|backend_config| {
+                    backend_config.allow_modify_while_running = value;
+                });
+            },
             MessageToBackend::GetJavaRuntimes { channel } => {
                 let runtimes = self.launcher.list_java_runtimes(&self.meta).await;
                 _ = channel.send(runtimes);

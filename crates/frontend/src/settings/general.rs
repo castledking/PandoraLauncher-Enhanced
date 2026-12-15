@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::*;
-use gpui_component::select::{Select, SelectEvent};
+use gpui_component::{select::{Select, SelectEvent}, switch::Switch};
 
 use crate::{
     component::named_dropdown::{DropdownName, NamedDropdownItem, SearchableNamedDropdown},
@@ -47,6 +47,20 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
                             |cfg| cfg.quick_delete_skins,
                             |cfg, val| cfg.quick_delete_skins = val,
                         ),
+                        ..Default::default()
+                    },
+                    SettingItem {
+                        title: t::settings::general::general::allow_modify_while_running,
+                        description: t::settings::general::general::allow_modify_while_running_desc,
+                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                            Switch::new("allow-modify-while-running")
+                                .checked(backend.allow_modify_while_running)
+                                .on_click(cx.listener(|root, value: &bool, _, cx| {
+                                    let value = *value;
+                                    root.update_allow_modify_while_running(cx, value);
+                                }))
+                                .into_any_element()
+                        })),
                         ..Default::default()
                     },
                 ]

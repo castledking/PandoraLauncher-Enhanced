@@ -25,6 +25,7 @@ use crate::{
     component::{
         generic_title_bar::TitleBar,
         resize_panel::{ResizePanel, ResizePanelState},
+        setting_component::SettingComponent,
     },
     entity::DataEntities,
     icon::PandoraIcon,
@@ -34,6 +35,7 @@ use crate::{
 
 mod appearance;
 mod content_labels;
+mod files;
 mod general;
 mod java;
 mod network;
@@ -594,16 +596,14 @@ impl SettingsRoot {
                     let item_element = h_flex()
                         .justify_between()
                         .items_center()
+                        .min_w_full()
+                        .max_w_full()
                         .w_full()
-                        .child(
-                            v_flex()
-                                .text_sm()
-                                .flex_1()
-                                .max_w_3_5()
-                                .child((item.title)())
-                                .child(div().text_color(cx.theme().muted_foreground).child((item.description)())),
-                        )
-                        .child(h_flex().max_w_2_5().min_w_0().overflow_x_hidden().justify_end().child(widget));
+                        .child(SettingComponent::new(
+                            (item.title)().into(),
+                            ((item.description)()).into(),
+                            widget
+                        ));
 
                     item_elements.push(item_element);
                 }
@@ -978,7 +978,8 @@ fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Se
     Settings {
         pages: vec![
             general::create_page(window, cx),
-            appearance::create_page(data, window, cx),
+            files::create_page(window, cx),
+            appearance::create_page(window, cx),
             content_labels::create_page(data, window, cx),
             java::create_page(),
             servers::create_page(data),

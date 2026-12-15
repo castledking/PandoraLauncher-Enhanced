@@ -24,6 +24,7 @@ pub mod reorderable;
 pub mod resize_panel;
 pub mod responsive_grid;
 pub mod search_helper;
+pub mod setting_component;
 pub mod shrinking_text;
 pub mod skin_renderer;
 pub mod version_filter;

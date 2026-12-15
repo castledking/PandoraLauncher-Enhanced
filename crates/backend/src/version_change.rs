@@ -190,11 +190,19 @@ impl BackendState {
             }
         }
 
+        let directories = {
+            let state = self.instance_state.read();
+            state.instances.get(id).map(|instance| instance.get_active_content_directories())
+        };
         for summary in &turned_off {
-            let mut disabled = summary.path.to_path_buf();
+            let Some(directories) = &directories else {
+                continue;
+            };
+            let path = directories.resolve(summary.instance_path());
+            let mut disabled = path.clone();
             disabled.add_extension("disabled");
-            if let Err(err) = std::fs::rename(&summary.path, &disabled) {
-                log::error!("Unable to disable {:?}: {err}", summary.path);
+            if let Err(err) = std::fs::rename(&path, &disabled) {
+                log::error!("Unable to disable {path:?}: {err}");
             }
         }
 
@@ -398,14 +406,18 @@ fn replacement(
         return Retarget::Missing;
     }
 
-    let mut path = summary.path.with_file_name(filename);
+    let mut filename_owned = filename.to_owned();
     if !summary.enabled {
-        path.add_extension("disabled");
+        filename_owned.push_str(".disabled");
     }
+    let Some(safe_path) = bridge::safe_path::SafePath::new(&filename_owned) else {
+        log::error!("Not replacing {}, the new file has an invalid name: {filename}", summary.filename);
+        return Retarget::Missing;
+    };
 
     Retarget::Replace(ContentInstallFile {
-        replace_old: Some(summary.path.clone()),
-        path: ContentInstallPath::Raw(path.into()),
+        replace_old: Some(summary.instance_path()),
+        path: ContentInstallPath::InContentFolder { folder: Some(summary.content_folder), path: Some(safe_path) },
         download,
         content_source,
         reason: ContentInstallReason::Update,

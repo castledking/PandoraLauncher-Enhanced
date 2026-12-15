@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
 use bridge::{
     content_label::{global_content_keys, modpack_file_source},
-    instance::{ContentFolder, ContentSummary, ContentType, InstanceID},
+    instance::{ContentFolder, ContentSummary, ContentType, InstanceID, ModpackFilePath},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -173,9 +173,11 @@ impl GlobalLabels {
                         },
                     };
                     for file in files.iter() {
-                        let path = file.path();
-                        let folder = match path.as_ref().map(|path| path.as_str().split('/').next().unwrap_or_default())
-                        {
+                        let path = match &file.path {
+                            ModpackFilePath::Path(safe_path) => Some(safe_path.as_str()),
+                            ModpackFilePath::Filename(_) => None,
+                        };
+                        let folder = match path.map(|path| path.split('/').next().unwrap_or_default()) {
                             Some("mods") | None => ContentFolder::Mods,
                             Some("resourcepacks") => ContentFolder::ResourcePacks,
                             Some("shaderpacks") => ContentFolder::Shaders,

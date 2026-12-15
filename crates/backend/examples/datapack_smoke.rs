@@ -54,7 +54,7 @@ fn main() {
 
     let (backend_recv, backend_handle, mut frontend_recv, frontend_handle) = bridge::handle::create_pair();
     let quit = QuitCoordinator::new(Box::new(|| {}));
-    backend::start(runtime, launcher_dir.clone(), frontend_handle, backend_handle.clone(), backend_recv, quit);
+    backend::start(runtime, launcher_dir.clone().into(), frontend_handle, backend_handle.clone(), backend_recv, quit);
 
     let seen = Arc::new(Mutex::new(Seen::default()));
     {
@@ -129,7 +129,7 @@ fn main() {
                 minecraft_version: version.as_str().into(),
                 files: [ContentInstallFile {
                     replace_old: None,
-                    path: ContentInstallPath::Automatic,
+                    path: ContentInstallPath::automatic(),
                     download: ContentDownload::Modrinth {
                         project_id: project.into(),
                         version_id: None,
@@ -225,7 +225,7 @@ fn main() {
     std::fs::write(world.join("level.dat"), b"").unwrap();
     backend_handle.send(MessageToBackend::AddDatapackToWorld {
         id: client,
-        datapack: arboria.path.clone(),
+        datapack: arboria.relative_path.to_path(&client_dir.join("datapacks")).into(),
         world: world.clone().into(),
     });
     wait_for("copied into the world", Duration::from_secs(10), {

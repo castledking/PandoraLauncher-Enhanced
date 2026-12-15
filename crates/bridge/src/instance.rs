@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
 use indexmap::IndexMap;
 use once_cell::sync::Lazy;
@@ -14,7 +14,7 @@ use schema::{
     unique_bytes::UniqueBytes,
 };
 
-use crate::safe_path::SafePath;
+use crate::{install::ContentInstallPath, safe_path::SafePath};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub struct InstanceID {
@@ -65,9 +65,15 @@ pub struct InstancePlaytime {
 pub struct InstanceWorldSummary {
     pub title: Arc<str>,
     pub subtitle: Arc<str>,
-    pub level_path: Arc<Path>,
+    pub relative_path: SafePath,
     pub last_played: i64,
     pub png_icon: Option<UniqueBytes>,
+}
+
+impl InstanceWorldSummary {
+    pub fn path(&self, saves_folder: &Path) -> PathBuf {
+        self.relative_path.to_path(saves_folder)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -88,7 +94,8 @@ pub struct InstanceContentSummary {
     pub lowercase_search_keys: Arc<[Arc<str>]>,
     pub filename_hash: u64,
     pub modified_unix_ms: u64,
-    pub path: Arc<Path>,
+    pub content_folder: ContentFolder,
+    pub relative_path: SafePath,
     pub can_toggle: bool,
     pub enabled: bool,
     pub content_source: ContentSource,
@@ -97,6 +104,15 @@ pub struct InstanceContentSummary {
     pub label: ContentLabel,
     /// Labels for a modpack's own files, keyed by [`schema::content_label::child_label_keys`].
     pub child_labels: Arc<BTreeMap<Arc<str>, ContentLabel>>,
+}
+
+impl InstanceContentSummary {
+    pub fn instance_path(&self) -> InstancePath {
+        InstancePath::InContentFolder {
+            folder: self.content_folder,
+            path: self.relative_path.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +143,15 @@ pub enum ContentFolder {
 }
 
 impl ContentFolder {
+    pub fn from_folder_name(name: &str) -> Option<Self> {
+        match name {
+            "mods" => Some(ContentFolder::Mods),
+            "resourcepacks" => Some(ContentFolder::ResourcePacks),
+            "shaderpacks" => Some(ContentFolder::Shaders),
+            _ => None
+        }
+    }
+
     pub fn folder_name(self) -> &'static str {
         match self {
             ContentFolder::Mods => "mods",
@@ -134,6 +159,51 @@ impl ContentFolder {
             ContentFolder::Shaders => "shaderpacks",
             ContentFolder::Plugins => "plugins",
             ContentFolder::Datapacks => "datapacks",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
+pub enum InstancePath {
+    InDotMinecraft(SafePath),
+    InContentFolder {
+        folder: ContentFolder,
+        path: SafePath,
+    }
+}
+
+impl InstancePath {
+    pub fn file_name(&self) -> Option<&str> {
+        match self {
+            InstancePath::InDotMinecraft(path) => path.file_name(),
+            InstancePath::InContentFolder { path, .. } => path.file_name(),
+        }
+    }
+
+    pub fn extension(&self) -> Option<&str> {
+        match self {
+            InstancePath::InDotMinecraft(path) => path.extension(),
+            InstancePath::InContentFolder { path, .. } => path.extension(),
+        }
+    }
+
+    pub fn with_file_name(&self, filename: &str) -> Option<Self> {
+        Some(match self {
+            InstancePath::InDotMinecraft(path) => Self::InDotMinecraft(path.with_file_name(filename)?),
+            InstancePath::InContentFolder { folder, path } => InstancePath::InContentFolder {
+                folder: *folder,
+                path: path.with_file_name(filename)?
+            },
+        })
+    }
+
+    pub fn with_added_extension(&self, extension: &str) -> Self {
+        match self {
+            InstancePath::InDotMinecraft(path) => Self::InDotMinecraft(path.with_added_extension(extension)),
+            InstancePath::InContentFolder { folder, path } => InstancePath::InContentFolder {
+                folder: *folder,
+                path: path.with_added_extension(extension)
+            },
         }
     }
 }
@@ -172,12 +242,38 @@ impl ModpackFilePath {
         }
     }
 
-    pub fn to_path(&self, summary: Option<&ContentSummary>) -> Option<SafePath> {
+    pub fn as_instance_path(&self, summary: Option<&ContentSummary>) -> Option<InstancePath> {
         match self {
-            ModpackFilePath::Path(safe_path) => Some(safe_path.clone()),
+            ModpackFilePath::Path(path) => {
+                if let Some(first_folder) = path.first_folder() {
+                    if let Some(folder) = ContentFolder::from_folder_name(first_folder) {
+                        return Some(InstancePath::InContentFolder { folder, path: path.clone() })
+                    }
+                }
+                Some(InstancePath::InDotMinecraft(path.clone()))
+            },
             ModpackFilePath::Filename(filename) => {
                 let folder = summary?.extra.content_folder()?;
-                Some(SafePath::new(folder)?.join(&filename))
+                Some(InstancePath::InContentFolder {
+                    folder,
+                    path: filename.clone()
+                })
+            },
+        }
+    }
+
+    pub fn as_content_install_path(&self) -> ContentInstallPath {
+        match self {
+            ModpackFilePath::Path(path) => {
+                if let Some(first_folder) = path.first_folder() {
+                    if let Some(folder) = ContentFolder::from_folder_name(first_folder) {
+                        return ContentInstallPath::InContentFolder { folder: Some(folder), path: Some(path.clone()) }
+                    }
+                }
+                ContentInstallPath::InDotMinecraft(path.clone())
+            },
+            ModpackFilePath::Filename(path) => {
+                ContentInstallPath::InContentFolder { folder: None, path: Some(path.clone()) }
             },
         }
     }
@@ -209,8 +305,8 @@ pub struct ModpackFile {
 }
 
 impl ModpackFile {
-    pub fn path(&self) -> Option<SafePath> {
-        self.path.to_path(self.summary.as_deref())
+    pub fn instance_path(&self) -> Option<InstancePath> {
+        self.path.as_instance_path(self.summary.as_deref())
     }
 }
 
@@ -268,22 +364,28 @@ impl ContentType {
         }
     }
 
-    pub fn content_folder(&self) -> Option<&'static str> {
+    pub fn content_folder(&self) -> Option<ContentFolder> {
         match self {
-            Self::Fabric
-            | Self::Forge
-            | Self::LegacyForge
-            | Self::NeoForge
-            | Self::JavaModule
-            | Self::ModrinthModpack { .. }
-            | Self::CurseforgeModpack { .. } => Some("mods"),
-            ContentType::ResourcePack => Some("resourcepacks"),
-            ContentType::ShaderPack => Some("shaderpacks"),
-            ContentType::Datapack => Some("datapacks"),
+            Self::Fabric | Self::Forge | Self::LegacyForge | Self::NeoForge | Self::JavaModule | Self::ModrinthModpack { .. } | Self::CurseforgeModpack { .. } => {
+                Some(ContentFolder::Mods)
+            },
+            ContentType::ResourcePack => {
+                Some(ContentFolder::ResourcePacks)
+            },
+            ContentType::ShaderPack => {
+                Some(ContentFolder::Shaders)
+            },
+            ContentType::Datapack => {
+                Some(ContentFolder::Datapacks)
+            },
             // Only reached for non-server installs, since a plugin fetched for a client instance
             // is a mod. `plugins_folder_for` overrides this to `plugins` for plugin servers.
-            ContentType::BukkitPlugin | ContentType::PaperPlugin => Some("plugins"),
-            ContentType::Unknown => None,
+            ContentType::BukkitPlugin | ContentType::PaperPlugin => {
+                Some(ContentFolder::Plugins)
+            },
+            ContentType::Unknown => {
+                None
+            }
         }
     }
 

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, io::Cursor, path::Path, sync::Arc, time::SystemTime};
 
-use bridge::message::{AccountSkinResult, BridgeDataLoadState, MessageToFrontend, SkinLibrary};
+use bridge::{message::{AccountSkinResult, BridgeDataLoadState, MessageToFrontend, SkinLibrary}, safe_path::SafePath};
 use image::{DynamicImage, RgbaImage};
 use parking_lot::RwLock;
 use rustc_hash::FxHashMap;
@@ -14,10 +14,10 @@ pub struct SkinManager {
     skin_cache: HashMap<RgbaImage, UniqueBytes>,
     skins_download: FxHashMap<Arc<str>, SkinEntry>,
     pub skin_library_state: BridgeDataLoadState,
-    skin_library_last: Vec<(SystemTime, Arc<Path>, UniqueBytes)>,
+    skin_library_last: Vec<(SystemTime, SafePath, UniqueBytes)>,
     skin_library: Arc<[UniqueBytes]>,
     skin_library_changes: FolderChanges,
-    skin_path_map: HashMap<UniqueBytes, Arc<Path>>,
+    skin_path_map: HashMap<UniqueBytes, SafePath>
 }
 
 impl Default for SkinManager {
@@ -63,7 +63,8 @@ impl SkinManager {
             log::warn!("Unable to find skin for deletion");
             return;
         };
-        let Ok(_) = std::fs::remove_file(skin_path) else {
+        let skin_path = skin_path.to_path(&backend.directories.skin_library_dir);
+        let Ok(_) = std::fs::remove_file(&skin_path) else {
             log::warn!("Unable to delete skin at {}", skin_path.display());
             return;
         };
@@ -73,7 +74,7 @@ impl SkinManager {
         backend: &BackendState,
         skin_url: Arc<str>,
         skin_variant: SkinVariant,
-        send: Sender<AccountSkinResult>,
+        send: Sender<AccountSkinResult>
     ) {
         {
             let mut skin_manager = backend.skin_manager.write();
@@ -90,17 +91,14 @@ impl SkinManager {
                             variant: skin_variant,
                         });
                     },
-                    SkinEntry::Failed => {},
+                    SkinEntry::Failed => {}
                 }
                 return;
             }
-            skin_manager.skins_download.insert(
-                skin_url.clone(),
-                SkinEntry::Loading {
-                    accounts: Vec::new(),
-                    frontend_requests: vec![(skin_variant, send)],
-                },
-            );
+            skin_manager.skins_download.insert(skin_url.clone(), SkinEntry::Loading {
+                accounts: Vec::new(),
+                frontend_requests: vec![(skin_variant, send)]
+            });
         }
 
         Self::download_skin(backend, skin_url);
@@ -123,17 +121,11 @@ impl SkinManager {
                             }
                         });
                     },
-                    SkinEntry::Failed => {},
+                    SkinEntry::Failed => {}
                 }
                 return;
             }
-            skin_manager.skins_download.insert(
-                skin_url.clone(),
-                SkinEntry::Loading {
-                    accounts: vec![account],
-                    frontend_requests: Vec::new(),
-                },
-            );
+            skin_manager.skins_download.insert(skin_url.clone(), SkinEntry::Loading { accounts: vec![account], frontend_requests: Vec::new() });
         }
 
         Self::download_skin(backend, skin_url);
@@ -196,7 +188,7 @@ impl SkinManager {
             let encoder = image::codecs::png::PngEncoder::new_with_quality(
                 &mut cursor,
                 image::codecs::png::CompressionType::Best,
-                Default::default(),
+                Default::default()
             );
             if head.write_with_encoder(encoder).is_err() {
                 log::warn!("Error creating head for {}", skin_url);
@@ -208,21 +200,14 @@ impl SkinManager {
             let head_png = UniqueBytes::new(&head_bytes);
             let skin = skin_manager_guard.create_skin(image.into_rgba8(), &*bytes);
 
-            let previous = skin_manager_guard.skins_download.insert(
-                skin_url.clone(),
-                SkinEntry::Loaded {
-                    skin: skin.clone(),
-                    head: head_png.clone(),
-                },
-            );
+            let previous = skin_manager_guard.skins_download.insert(skin_url.clone(), SkinEntry::Loaded {
+                skin: skin.clone(),
+                head: head_png.clone()
+            });
 
             drop(skin_manager_guard);
 
-            let Some(SkinEntry::Loading {
-                accounts,
-                frontend_requests,
-            }) = previous
-            else {
+            let Some(SkinEntry::Loading { accounts, frontend_requests }) = previous else {
                 return;
             };
 
@@ -278,15 +263,13 @@ impl SkinManager {
             skin_manager.skin_library_changes.take()
         };
 
+        let skin_library_dir = backend.directories.skin_library_dir.clone();
         let backend = backend.clone();
-        backend
-            .file_watching
-            .write()
-            .watch_filesystem(backend.directories.skin_library_dir.clone(), crate::WatchTarget::SkinLibraryDir);
+        backend.file_watching.write().watch_filesystem(skin_library_dir.clone(), crate::WatchTarget::SkinLibraryDir);
 
         if all_dirty {
             tokio::task::spawn_blocking(move || {
-                let Ok(read_dir) = std::fs::read_dir(&backend.directories.skin_library_dir) else {
+                let Ok(read_dir) = std::fs::read_dir(&skin_library_dir) else {
                     let mut skin_manager = backend.skin_manager.write();
                     skin_manager.skin_library_last = Default::default();
                     skin_manager.skin_library = Default::default();
@@ -295,8 +278,8 @@ impl SkinManager {
                         skin_library: SkinLibrary {
                             state: skin_manager.skin_library_state.clone(),
                             skins: skin_manager.skin_library.clone(),
-                            folder: backend.directories.skin_library_dir.clone(),
-                        },
+                            folder: skin_library_dir.clone(),
+                        }
                     });
                     skin_manager.skin_library_state.load_finished();
                     if skin_manager.skin_library_state.should_load() {
@@ -312,6 +295,9 @@ impl SkinManager {
                     };
 
                     let path = entry.path();
+                    let Some(safe_path) = SafePath::from_std_path(Path::new(&entry.file_name())) else {
+                        continue;
+                    };
 
                     let Ok(bytes) = std::fs::read(&path) else {
                         continue;
@@ -333,28 +319,24 @@ impl SkinManager {
                         }
                     }
 
-                    let path: Arc<Path> = path.into();
-
-                    skins.push((time, path, image, bytes));
+                    skins.push((time, safe_path, image, bytes));
                 }
 
                 skins.sort_by_key(|(time, _, _, _)| *time);
 
                 let mut skin_manager = backend.skin_manager.write();
-                let skins = skins
-                    .into_iter()
-                    .map(|(time, path, image, bytes)| (time, path, skin_manager.create_skin(image.to_rgba8(), &bytes)))
-                    .collect::<Vec<_>>();
+                let skins = skins.into_iter().map(|(time, path, image, bytes)| {
+                    (time, path, skin_manager.create_skin(image.to_rgba8(), &bytes))
+                }).collect::<Vec<_>>();
                 skin_manager.skin_library = skins.iter().map(|(_, _, bytes)| bytes.clone()).collect();
-                skin_manager.skin_path_map =
-                    skins.iter().map(|(_, path, bytes)| (bytes.clone(), path.clone())).collect();
+                skin_manager.skin_path_map = skins.iter().map(|(_, path, bytes)| (bytes.clone(), path.clone())).collect();
                 skin_manager.skin_library_last = skins;
                 backend.send.send(MessageToFrontend::SkinLibraryUpdated {
                     skin_library: SkinLibrary {
                         state: skin_manager.skin_library_state.clone(),
                         skins: skin_manager.skin_library.clone(),
-                        folder: backend.directories.skin_library_dir.clone(),
-                    },
+                        folder: skin_library_dir.clone(),
+                    }
                 });
                 skin_manager.skin_library_state.load_finished();
                 if skin_manager.skin_library_state.should_load() {
@@ -362,9 +344,12 @@ impl SkinManager {
                 }
             });
         } else {
+            let skin_library_dir = skin_library_dir.clone();
             tokio::task::spawn_blocking(move || {
                 let mut skins = Vec::new();
-                for path in &dirty_paths {
+                for relative_path in &dirty_paths {
+                    let path = relative_path.to_path(&skin_library_dir);
+
                     let mut time = SystemTime::UNIX_EPOCH;
                     if let Ok(metadata) = path.metadata() {
                         if let Ok(created) = metadata.created() {
@@ -385,15 +370,14 @@ impl SkinManager {
                         continue;
                     }
 
-                    skins.push((time, path.clone(), image, bytes));
+                    skins.push((time, relative_path.clone(), image, bytes));
                 }
 
                 let mut skin_manager = backend.skin_manager.write();
 
-                let mut skins = skins
-                    .into_iter()
-                    .map(|(time, path, image, bytes)| (time, path, skin_manager.create_skin(image.to_rgba8(), &bytes)))
-                    .collect::<Vec<_>>();
+                let mut skins = skins.into_iter().map(|(time, path, image, bytes)| {
+                    (time, path, skin_manager.create_skin(image.to_rgba8(), &bytes))
+                }).collect::<Vec<_>>();
 
                 for existing in std::mem::take(&mut skin_manager.skin_library_last) {
                     if !dirty_paths.contains(&existing.1) {
@@ -404,15 +388,14 @@ impl SkinManager {
                 skins.sort_by_key(|(time, _, _)| *time);
 
                 skin_manager.skin_library = skins.iter().map(|(_, _, bytes)| bytes.clone()).collect();
-                skin_manager.skin_path_map =
-                    skins.iter().map(|(_, path, bytes)| (bytes.clone(), path.clone())).collect();
+                skin_manager.skin_path_map = skins.iter().map(|(_, path, bytes)| (bytes.clone(), path.clone())).collect();
                 skin_manager.skin_library_last = skins;
                 backend.send.send(MessageToFrontend::SkinLibraryUpdated {
                     skin_library: SkinLibrary {
                         state: skin_manager.skin_library_state.clone(),
                         skins: skin_manager.skin_library.clone(),
                         folder: backend.directories.skin_library_dir.clone(),
-                    },
+                    }
                 });
                 skin_manager.skin_library_state.load_finished();
                 if skin_manager.skin_library_state.should_load() {

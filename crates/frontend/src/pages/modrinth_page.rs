@@ -1015,7 +1015,7 @@ impl ModrinthSearchPage {
                         {
                             let dropdown_id = dropdown_id.clone();
                             let page_entity = cx.entity().clone();
-                            Rc::new(move |window, cx| {
+                            Rc::new(move |_window, cx| {
                                 let dropdown_id = dropdown_id.clone();
                                 page_entity.update(cx, |page, cx| {
                                     page.open_dropdown_id =
@@ -1259,7 +1259,7 @@ impl PrimaryAction {
                                 minecraft_version,
                                 files: [ContentInstallFile {
                                     replace_old: None,
-                                    path: bridge::install::ContentInstallPath::Automatic,
+                                    path: bridge::install::ContentInstallPath::automatic(),
                                     download: ContentDownload::Modrinth {
                                         project_id: project_id.clone(),
                                         version_id: None,
@@ -1288,7 +1288,7 @@ impl PrimaryAction {
                     minecraft_version,
                     files: [ContentInstallFile {
                         replace_old: None,
-                        path: bridge::install::ContentInstallPath::Automatic,
+                        path: bridge::install::ContentInstallPath::automatic(),
                         download: ContentDownload::Modrinth {
                             project_id: project_id.clone(),
                             version_id: None,

@@ -15,7 +15,7 @@ use std::{
 use bridge::{
     dropped::{DropTarget, DroppedFile, DroppedFileInfo, ResolvedProject},
     handle::BackendHandle,
-    instance::{ContentFolder, InstanceID},
+    instance::{ContentFolder, InstanceID, InstancePath},
     message::MessageToBackend,
     meta::MetadataRequest,
     modal_action::ModalAction,
@@ -62,7 +62,7 @@ pub struct DropRequest {
 pub struct ExistingMatch {
     pub folder: ContentFolder,
     pub filename: SharedString,
-    pub path: Arc<Path>,
+    pub path: InstancePath,
     pub source: ContentSource,
 }
 
@@ -129,7 +129,7 @@ pub fn find_matching_installed_file(
             return Some(ExistingMatch {
                 folder,
                 filename: SharedString::from(dropped_name.into_owned()),
-                path: summary.path.clone(),
+                path: summary.instance_path(),
                 source,
             });
         }

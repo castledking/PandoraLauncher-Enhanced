@@ -6,13 +6,10 @@ use std::{
 };
 
 use bridge::{
-    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
-    instance::{ContentFolder, ContentSummary, ContentType, ModpackFileSource},
-    manual_download::ManualCurseforgeDownload,
-    modal_action::{ModalAction, ProgressTrackerFinishType},
-    safe_path::SafePath,
+    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget}, instance::{ContentFolder, ContentSummary, ContentType, InstancePath, ModpackFileSource}, manual_download::ManualCurseforgeDownload, modal_action::{ModalAction, ProgressTrackerFinishType}, safe_path::SafePath
 };
 use enumset::EnumSet;
+use enum_map::EnumMap;
 use parking_lot::Mutex;
 use reqwest::StatusCode;
 use rustc_hash::FxHashSet;
@@ -31,17 +28,7 @@ use sha1::{Digest, Sha1};
 use strum::IntoEnumIterator;
 use ustr::Ustr;
 
-use crate::{
-    BackendState,
-    instance::Instance,
-    metadata::{
-        items::{
-            CurseforgeGetFilesMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeProjectItem,
-            ModrinthProjectVersionsMetadataItem, ModrinthVersionMetadataItem,
-        },
-        manager::MetaLoadError,
-    },
-};
+use crate::{BackendState, fs::FolderChanges, instance::{Instance, InstanceContentDirectories}, metadata::{items::{CurseforgeGetFilesMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeProjectItem, ModrinthProjectVersionsMetadataItem, ModrinthVersionMetadataItem}, manager::MetaLoadError}};
 
 #[derive(thiserror::Error, Debug)]
 pub enum ContentInstallError {
@@ -49,6 +36,8 @@ pub enum ContentInstallError {
     UnableToFindVersion,
     #[error("Invalid filename: {0}")]
     InvalidFilename(Arc<str>),
+    #[error("Unable to determine content type")]
+    UnableToDetermineContentType,
     #[error("Failed to download remote content")]
     Reqwest(#[from] reqwest::Error),
     #[error("Remote server returned non-200 status code: {0}")]
@@ -78,10 +67,9 @@ pub enum ContentInstallError {
 }
 
 struct InstallFromContentLibrary {
-    filename: Arc<str>,
     from: Arc<Path>,
-    replace: Option<Arc<Path>>,
-    install_path: Option<Arc<Path>>,
+    replace: Option<InstancePath>,
+    install_path: InstancePath,
     mod_summary: Arc<ContentSummary>,
     dependencies: Vec<ContentInstallFile>,
 }
@@ -254,15 +242,30 @@ impl BackendState {
             }
         }
 
-        let mut dot_minecraft_dir = None;
         let mut instance_running = false;
-        let mut original_mods_dir = None;
-        let mut is_server = false;
-
         let loader = content.loader;
         let minecraft_version = content.minecraft_version;
 
-        if let bridge::install::InstallTarget::NewInstance { name } = &content.target {
+        let mut instance_lock_guard = None;
+
+        let content_directories = if let bridge::install::InstallTarget::Instance(instance_id) = content.target {
+            let mut instance_state = self.instance_state.write();
+            if let Some(instance) = instance_state.instances.get_mut(instance_id) {
+                if instance.configuration.get().loader == Loader::Vanilla {
+                    instance.configuration.modify(|config| {
+                        config.loader = loader;
+                    });
+                }
+
+                instance_running = !instance.processes.is_empty();
+                let content_directories = instance.get_active_content_directories();
+                instance_lock_guard = Some(instance_state);
+                Some(content_directories)
+            } else {
+                instance_lock_guard = Some(instance_state);
+                None
+            }
+        } else if let bridge::install::InstallTarget::NewInstance { name } = &content.target {
             let mut name = name.clone();
             if name.is_none() {
                 // todo: remove this
@@ -271,89 +274,56 @@ impl BackendState {
             let name = name.as_deref().unwrap_or("New Instance");
 
             // todo: use icon of mod/modpack/etc. for icon of instance
-            dot_minecraft_dir = self
-                .create_instance_sanitized(&name, &minecraft_version, loader, None, None)
-                .map(|v| v.join(".minecraft").into());
-        }
+            let dot_minecraft_dir = self.create_instance_sanitized(&name, &minecraft_version, loader, None, None)
+                .map(|v| v.join(".minecraft"));
 
-        let mut instance_lock_guard = None;
-
-        if let bridge::install::InstallTarget::Instance(instance_id) = content.target {
-            let mut instance_state = self.instance_state.write();
-            if let Some(instance) = instance_state.instances.get_mut(instance_id) {
-                instance_running = !instance.processes.is_empty();
-                original_mods_dir = instance.frozen_mods_folder.then(|| instance.root_path.join("original_mods"));
-                is_server = instance.configuration.get().server.is_some();
-
-                if instance.configuration.get().loader == Loader::Vanilla {
-                    instance.configuration.modify(|config| {
-                        config.loader = loader;
-                    });
+            dot_minecraft_dir.map(|dot_minecraft_dir| {
+                InstanceContentDirectories {
+                    content_folders: EnumMap::from_fn(|folder: ContentFolder| {
+                        dot_minecraft_dir.join(folder.folder_name()).into()
+                    }),
+                    dot_minecraft: dot_minecraft_dir.into(),
                 }
+            })
+        } else {
+            None
+        };
 
-                dot_minecraft_dir = Some(instance.dot_minecraft_path.clone());
-            }
-            instance_lock_guard = Some(instance_state);
-        } else if dot_minecraft_dir.is_some() {
-            instance_lock_guard = Some(self.instance_state.write());
-        }
-
-        if let Some(dot_minecraft_dir) = dot_minecraft_dir {
-            let mods_dir = dot_minecraft_dir.join("mods");
+        if let Some(content_directories) = content_directories {
             let mut cannot_modify_while_running = false;
-            let mut installed_into_frozen_backup = false;
-
-            // While the instance is running the live mods folder is a throwaway copy that gets
-            // restored from `original_mods/` on stop, so installs into it must be mirrored to the
-            // backup to persist.
+            let mut instance_state = instance_lock_guard.unwrap_or_else(|| {
+                self.instance_state.write()
+            });
 
             for install in files {
-                let Some(install_path) = install.install_path else {
-                    self.send
-                        .send_warning(format!("Unable to determine install path for {}", install.filename));
-                    continue;
-                };
+                let target_path = content_directories.resolve(install.install_path.clone());
 
-                // A server reads datapacks from inside its world
-                let install_path: Arc<Path> = match install_path.strip_prefix("datapacks") {
-                    Ok(rest) if is_server => Path::new(&crate::instance::server_level_name(&dot_minecraft_dir))
-                        .join("datapacks")
-                        .join(rest)
-                        .into(),
-                    _ => install_path,
-                };
-                let target_path = dot_minecraft_dir.join(&install_path);
+                _ = std::fs::create_dir_all(target_path.parent().unwrap());
 
                 if instance_running
-                    && target_path.starts_with(&mods_dir)
+                    && matches!(install.install_path, InstancePath::InContentFolder { folder: ContentFolder::Mods, .. })
                     && !self.config.lock().get().allow_modify_while_running
                 {
                     cannot_modify_while_running = true;
                     continue;
                 }
 
-                let _ = std::fs::create_dir_all(target_path.parent().unwrap());
+                if let Some(parent) = target_path.parent()
+                    && let bridge::install::InstallTarget::Instance(instance_id) = content.target
+                    && let InstancePath::InContentFolder { folder, path } = install.install_path
+                    && let Some(instance) = instance_state.instances.get_mut(instance_id)
+                    && self.file_watching.read().get_target(parent).is_none()
+                {
+                    // Not watching, maybe in frozen (original_mods) mod directory, manually mark as dirty
+                    instance.mark_content_dirty(self, folder, FolderChanges::single(path), false);
+                }
 
                 let is_reinstall = target_path.exists();
-
                 match crate::fs::fastcopy(&install.from, &target_path, true, true) {
                     Ok(()) => {
-                        // Mirror the install into the backup mods folder so it persists past stop.
-                        if let Some(original_mods_dir) = &original_mods_dir
-                            && let Ok(relative) = target_path.strip_prefix(&mods_dir)
-                        {
-                            let backup_target = original_mods_dir.join(relative);
-                            if let Some(parent) = backup_target.parent() {
-                                let _ = std::fs::create_dir_all(parent);
-                            }
-                            if let Err(err) = crate::fs::fastcopy(&install.from, &backup_target, true, true) {
-                                log::error!("Failed to mirror install into {:?}: {err}", backup_target);
-                            } else {
-                                installed_into_frozen_backup = true;
-                            }
-                        }
-
                         if let Some(replace) = install.replace {
+                            let replace = content_directories.resolve(replace);
+
                             self.replace_aux_path(&replace, &install.mod_summary, &target_path);
                             if matches!(install.mod_summary.extra, ContentType::ShaderPack) {
                                 Self::replace_shaderpack_settings_path(&replace, &target_path);
@@ -361,12 +331,6 @@ impl BackendState {
                             let replace_path: &Path = &replace;
                             if replace_path != target_path.as_path() {
                                 let _ = std::fs::remove_file(&replace);
-                                // Mirror the replacement removal into the backup folder too.
-                                if let Some(original_mods_dir) = &original_mods_dir
-                                    && let Ok(relative) = replace_path.strip_prefix(&mods_dir)
-                                {
-                                    let _ = std::fs::remove_file(original_mods_dir.join(relative));
-                                }
                             }
                         } else if is_reinstall && install.mod_summary.extra.is_modpack() {
                             // Reinstall case: clear aux file to restore deleted mods
@@ -381,19 +345,10 @@ impl BackendState {
                 }
             }
 
-            // The frozen mods list isn't re-read from disk while running, so rebuild it from the
-            // backup we just mirrored into, making the newly installed mod appear immediately.
-            if installed_into_frozen_backup
-                && let bridge::install::InstallTarget::Instance(instance_id) = content.target
-                && let Some(guard) = instance_lock_guard.as_mut()
-                && let Some(instance) = guard.instances.get_mut(instance_id)
-            {
-                instance.reload_frozen_mods_from_backup(self);
-            }
-
             if cannot_modify_while_running {
                 self.send.send_warning("Cannot modify mods folder while instance is running");
             }
+            instance_lock_guard = Some(instance_state);
         }
 
         drop(instance_lock_guard);
@@ -618,64 +573,6 @@ impl BackendState {
                     return Err(ContentInstallError::UnableToFindVersion);
                 }
 
-                // A build Modrinth files under the datapack loader is a datapack, even when its zip
-                // also carries assets and so reads as a resource pack. One that's a mod jar (the same
-                // project's Fabric build, say) is still a mod.
-                let datapack_build = version
-                    .loaders
-                    .as_ref()
-                    .is_some_and(|loaders| loaders.contains(&ModrinthLoader::Datapack))
-                    && matches!(
-                        mod_summary.extra,
-                        ContentType::Datapack | ContentType::ResourcePack | ContentType::Unknown
-                    );
-                let content_folder_base = if datapack_build {
-                    Some(Path::new("datapacks"))
-                } else if let Some(plugins) = plugins_folder_for(content.loader, &mod_summary) {
-                    Some(plugins)
-                } else if let Some(content_folder) = mod_summary.extra.content_folder() {
-                    Some(Path::new(content_folder))
-                } else if let Some(loaders) = &version.loaders {
-                    let mut base = None;
-                    for loader in loaders.iter() {
-                        base = loader.install_directory();
-                        if base.is_some() {
-                            break;
-                        }
-                    }
-                    if let Some(base) = base {
-                        Some(Path::new(base))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-
-                let install_path = match &content_file.path {
-                    ContentInstallPath::Raw(path) => Some(path.clone()),
-                    ContentInstallPath::Safe(safe_path) => Some(safe_path.to_path(Path::new("")).into()),
-                    ContentInstallPath::ModpackFilePath(modpack_file_path) => match modpack_file_path {
-                        bridge::instance::ModpackFilePath::Path(safe_path) => {
-                            Some(safe_path.to_path(Path::new("")).into())
-                        },
-                        bridge::instance::ModpackFilePath::Filename(filename) => {
-                            if let Some(base) = content_folder_base {
-                                Some(filename.to_path(base).into())
-                            } else {
-                                None
-                            }
-                        },
-                    },
-                    ContentInstallPath::Automatic => {
-                        if let Some(base) = content_folder_base {
-                            Some(safe_filename.to_path(base).into())
-                        } else {
-                            None
-                        }
-                    },
-                };
-
                 let dependencies = if install_dependencies {
                     if let Some(dependencies) = &version.dependencies {
                         dependencies
@@ -697,7 +594,7 @@ impl BackendState {
                                     };
                                     Some(ContentInstallFile {
                                         replace_old: None,
-                                        path: ContentInstallPath::Automatic,
+                                        path: ContentInstallPath::automatic(),
                                         download: ContentDownload::Modrinth {
                                             project_id: project_id.clone(),
                                             version_id,
@@ -721,8 +618,67 @@ impl BackendState {
                     Default::default()
                 };
 
+                // A build Modrinth files under the datapack loader is a datapack, even when its zip
+                // also carries assets and so reads as a resource pack. One that's a mod jar (the same
+                // project's Fabric build, say) is still a mod.
+                let datapack_build = version
+                    .loaders
+                    .as_ref()
+                    .is_some_and(|loaders| loaders.contains(&ModrinthLoader::Datapack))
+                    && matches!(
+                        mod_summary.extra,
+                        ContentType::Datapack | ContentType::ResourcePack | ContentType::Unknown
+                    );
+
+                let mut install_path = content_file.path.clone();
+                if let ContentInstallPath::InContentFolder { folder, .. } = &mut install_path {
+                    if folder.is_none() && mod_summary.extra.content_folder().is_none() && let Some(loaders) = &version.loaders {
+                        for loader in loaders.iter() {
+                            let folder_from_loader = match loader {
+                                ModrinthLoader::Fabric | ModrinthLoader::Forge | ModrinthLoader::NeoForge => Some(ContentFolder::Mods),
+                                ModrinthLoader::Minecraft => Some(ContentFolder::ResourcePacks),
+                                ModrinthLoader::Iris | ModrinthLoader::Optifine => Some(ContentFolder::Shaders),
+                                ModrinthLoader::Canvas => Some(ContentFolder::ResourcePacks),
+                                ModrinthLoader::Datapack => Some(ContentFolder::Datapacks),
+                                ModrinthLoader::Paper
+                                | ModrinthLoader::Spigot
+                                | ModrinthLoader::Bukkit
+                                | ModrinthLoader::Purpur
+                                | ModrinthLoader::Folia => Some(ContentFolder::Plugins),
+                                ModrinthLoader::Unknown => None,
+                            };
+
+                            if let Some(folder_from_loader) = folder_from_loader {
+                                *folder = Some(folder_from_loader);
+                                break;
+                            }
+                        }
+                    }
+                }
+                let install_path = resolve_install_path(install_path, &mod_summary, move || {
+                    Ok(safe_filename)
+                })?;
+
+                // Vanilla/Paper placement overrides, as the old folder-base selection did: a
+                // datapack build stays a datapack, and a non-pack file installed onto a Paper
+                // server (a universal jar with a plugin descriptor, say) goes to its plugins.
+                let install_path = match install_path {
+                    InstancePath::InContentFolder { path, .. } if datapack_build => {
+                        InstancePath::InContentFolder { folder: ContentFolder::Datapacks, path }
+                    },
+                    InstancePath::InContentFolder { path, .. }
+                        if content.loader == Loader::Paper
+                            && !matches!(
+                                mod_summary.extra,
+                                ContentType::ResourcePack | ContentType::ShaderPack | ContentType::Datapack
+                            ) =>
+                    {
+                        InstancePath::InContentFolder { folder: ContentFolder::Plugins, path }
+                    },
+                    other => other,
+                };
+
                 InstallFromContentLibrary {
-                    filename: install_file.filename.clone(),
                     from: path,
                     replace: content_file.replace_old.clone(),
                     install_path,
@@ -894,32 +850,6 @@ impl BackendState {
                     return Err(ContentInstallError::UnableToFindVersion);
                 }
 
-                let install_path = match &content_file.path {
-                    ContentInstallPath::Raw(path) => Some(path.clone()),
-                    ContentInstallPath::Safe(safe_path) => Some(safe_path.to_path(Path::new("")).into()),
-                    ContentInstallPath::ModpackFilePath(modpack_file_path) => match modpack_file_path {
-                        bridge::instance::ModpackFilePath::Path(safe_path) => {
-                            Some(safe_path.to_path(Path::new("")).into())
-                        },
-                        bridge::instance::ModpackFilePath::Filename(filename) => {
-                            if let Some(base) = mod_summary.extra.content_folder() {
-                                Some(filename.to_path(Path::new(base)).into())
-                            } else {
-                                None
-                            }
-                        },
-                    },
-                    ContentInstallPath::Automatic => {
-                        if let Some(base) = plugins_folder_for(content.loader, &mod_summary) {
-                            Some(safe_filename.to_path(base).into())
-                        } else if let Some(base) = mod_summary.extra.content_folder() {
-                            Some(safe_filename.to_path(Path::new(base)).into())
-                        } else {
-                            None
-                        }
-                    },
-                };
-
                 let dependencies = if install_dependencies {
                     file.dependencies
                         .iter()
@@ -932,7 +862,7 @@ impl BackendState {
                                         .unwrap_or(dep.mod_id);
                                 Some(ContentInstallFile {
                                     replace_old: None,
-                                    path: ContentInstallPath::Automatic,
+                                    path: ContentInstallPath::automatic(),
                                     download: ContentDownload::Curseforge {
                                         project_id: dependency,
                                         install_dependencies: true,
@@ -949,8 +879,25 @@ impl BackendState {
                     Default::default()
                 };
 
+                let install_path = resolve_install_path(content_file.path.clone(), &mod_summary, move || {
+                    Ok(safe_filename)
+                })?;
+
+                // A non-pack file installed onto a Paper server goes to its plugins folder.
+                let install_path = match install_path {
+                    InstancePath::InContentFolder { path, .. }
+                        if content.loader == Loader::Paper
+                            && !matches!(
+                                mod_summary.extra,
+                                ContentType::ResourcePack | ContentType::ShaderPack | ContentType::Datapack
+                            ) =>
+                    {
+                        InstancePath::InContentFolder { folder: ContentFolder::Plugins, path }
+                    },
+                    other => other,
+                };
+
                 InstallFromContentLibrary {
-                    filename: file.file_name.clone(),
                     from: path,
                     replace: content_file.replace_old.clone(),
                     install_path,
@@ -958,26 +905,21 @@ impl BackendState {
                     dependencies,
                 }
             },
-            ContentDownload::Url {
-                ref url,
-                ref sha1,
-                size,
-            } => {
-                let mut url_filename = None;
+            ContentDownload::Url { ref url, ref sha1, size } => {
+                let url_filename;
                 let name: FilenameAndExtension = match &content_file.path {
-                    ContentInstallPath::Raw(path) => (&**path).into(),
-                    ContentInstallPath::Safe(safe_path) => safe_path.into(),
-                    ContentInstallPath::ModpackFilePath(modpack_file_path) => match modpack_file_path {
-                        bridge::instance::ModpackFilePath::Path(safe_path) => safe_path.into(),
-                        bridge::instance::ModpackFilePath::Filename(filename) => filename.into(),
+                    ContentInstallPath::InDotMinecraft(safe_path) => {
+                        safe_path.into()
                     },
-                    ContentInstallPath::Automatic => {
-                        url_filename = Some(url_to_filename(url)?);
-                        url_filename.as_ref().unwrap().into()
+                    ContentInstallPath::InContentFolder { path, .. } => {
+                        if let Some(path) = path {
+                            path.into()
+                        } else {
+                            url_filename = Some(url_to_filename(url)?);
+                            url_filename.as_ref().unwrap().into()
+                        }
                     },
                 };
-
-                let filename = name.filename.as_ref().map(|s| s.to_string_lossy()).unwrap_or_default().into();
 
                 let mut source = content_file.content_source.clone();
                 if source.can_be_replaced() {
@@ -991,32 +933,12 @@ impl BackendState {
                     .download_file_into_library(&modal_action, name, url, *sha1, size, Some(source), download_meta)
                     .await?;
 
-                let install_path = match &content_file.path {
-                    ContentInstallPath::Raw(path) => Some(path.clone()),
-                    ContentInstallPath::Safe(safe_path) => Some(safe_path.to_path(Path::new("")).into()),
-                    ContentInstallPath::ModpackFilePath(modpack_file_path) => match modpack_file_path {
-                        bridge::instance::ModpackFilePath::Path(safe_path) => {
-                            Some(safe_path.to_path(Path::new("")).into())
-                        },
-                        bridge::instance::ModpackFilePath::Filename(filename) => {
-                            if let Some(base) = mod_summary.extra.content_folder() {
-                                Some(filename.to_path(Path::new(base)).into())
-                            } else {
-                                None
-                            }
-                        },
-                    },
-                    ContentInstallPath::Automatic => {
-                        if let Some(base) = mod_summary.extra.content_folder() {
-                            Some(url_filename.as_ref().unwrap().to_path(Path::new(base)).into())
-                        } else {
-                            None
-                        }
-                    },
-                };
+                let url = url.clone();
+                let install_path = resolve_install_path(content_file.path.clone(), &mod_summary, move || {
+                    url_to_filename(&*url)
+                })?;
 
                 InstallFromContentLibrary {
-                    filename,
                     from: path,
                     replace: content_file.replace_old.clone(),
                     install_path,
@@ -1051,12 +973,14 @@ impl BackendState {
                 let mut path = hash_folder.join(hash_as_str);
 
                 let extension = match &content_file.path {
-                    ContentInstallPath::Raw(path) => path.extension(),
-                    ContentInstallPath::Safe(safe_path) => safe_path.extension().map(OsStr::new),
-                    ContentInstallPath::ModpackFilePath(modpack_file_path) => {
-                        modpack_file_path.extension().map(OsStr::new)
+                    ContentInstallPath::InDotMinecraft(safe_path) => safe_path.extension().map(OsStr::new),
+                    ContentInstallPath::InContentFolder { path, .. } => {
+                        if let Some(path) = path {
+                            path.extension().map(OsStr::new)
+                        } else {
+                            copy_path.extension()
+                        }
                     },
-                    ContentInstallPath::Automatic => copy_path.extension(),
                 };
 
                 if let Some(extension) = extension {
@@ -1087,36 +1011,17 @@ impl BackendState {
 
                 tracker.set_count(3);
 
-                let install_path = match &content_file.path {
-                    ContentInstallPath::Raw(path) => Some(path.clone()),
-                    ContentInstallPath::Safe(safe_path) => Some(safe_path.to_path(Path::new("")).into()),
-                    ContentInstallPath::ModpackFilePath(modpack_file_path) => match modpack_file_path {
-                        bridge::instance::ModpackFilePath::Path(safe_path) => {
-                            Some(safe_path.to_path(Path::new("")).into())
-                        },
-                        bridge::instance::ModpackFilePath::Filename(filename) => {
-                            if let Some(base) = mod_summary.extra.content_folder() {
-                                Some(filename.to_path(Path::new(base)).into())
-                            } else {
-                                None
-                            }
-                        },
-                    },
-                    ContentInstallPath::Automatic => {
-                        let Some(file_name) = copy_path.file_name() else {
-                            return Err(ContentInstallError::NoFilename);
-                        };
-
-                        if let Some(base) = mod_summary.extra.content_folder() {
-                            Some(Path::new(base).join(file_name).into())
-                        } else {
-                            None
-                        }
-                    },
-                };
+                let install_path = resolve_install_path(content_file.path.clone(), &mod_summary, || {
+                    let Some(file_name) = copy_path.file_name() else {
+                        return Err(ContentInstallError::NoFilename);
+                    };
+                    let Some(safe) = SafePath::from_std_path(Path::new(file_name)) else {
+                        return Err(ContentInstallError::InvalidFilename(file_name.to_string_lossy().into()));
+                    };
+                    Ok(safe)
+                })?;
 
                 InstallFromContentLibrary {
-                    filename: path.file_name().map(|s| s.to_string_lossy()).unwrap_or_default().into(),
                     from: path,
                     replace: content_file.replace_old.clone(),
                     install_path,
@@ -1561,13 +1466,6 @@ fn url_to_filename(url: &str) -> Result<SafePath, ContentInstallError> {
     Ok(filename)
 }
 
-/// Plugin jars look like plain Java modules to the metadata reader, which would otherwise send
-/// them to `mods/`. On a Paper server every jar fetched for it is a plugin.
-fn plugins_folder_for(loader: Loader, summary: &ContentSummary) -> Option<&'static Path> {
-    let is_pack = matches!(summary.extra, ContentType::ResourcePack | ContentType::ShaderPack | ContentType::Datapack);
-    (loader == Loader::Paper && !is_pack).then(|| Path::new("plugins"))
-}
-
 fn content_source_from_url(url: &str) -> Option<ContentSource> {
     if let Some(remainder) = url.strip_prefix("https://cdn.modrinth.com/data/") {
         let (project_id, _) = remainder.split_once('/')?;
@@ -1576,4 +1474,29 @@ fn content_source_from_url(url: &str) -> Option<ContentSource> {
         });
     }
     None
+}
+
+fn resolve_install_path(
+    install_path: ContentInstallPath,
+    summary: &ContentSummary,
+    fallback_path: impl FnOnce() -> Result<SafePath, ContentInstallError>
+) -> Result<InstancePath, ContentInstallError> {
+    match install_path {
+        ContentInstallPath::InDotMinecraft(safe_path) => {
+            Ok(InstancePath::InDotMinecraft(safe_path))
+        },
+        ContentInstallPath::InContentFolder { folder, path } => {
+            let Some(folder) = folder.or_else(|| summary.extra.content_folder()) else {
+                return Err(ContentInstallError::UnableToDetermineContentType);
+            };
+
+            let path = if let Some(path) = path {
+                path
+            } else {
+                (fallback_path)()?
+            };
+
+            Ok(InstancePath::InContentFolder { folder, path })
+        },
+    }
 }

@@ -701,6 +701,7 @@ pub enum MessageToBackend {
         instance_id: InstanceID,
         group: Arc<str>,
     },
+    SetLauncherRootFolder(std::path::PathBuf),
 }
 
 #[derive(Debug)]
@@ -801,6 +802,9 @@ pub enum MessageToFrontend {
         id: InstanceID,
         content_folder: ContentFolder,
         filenames: Arc<[Arc<str>]>,
+    },
+    RootFolderChanged {
+        new_path: Arc<Path>,
     },
 }
 

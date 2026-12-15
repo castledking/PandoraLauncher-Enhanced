@@ -55,7 +55,7 @@ fn main() {
 
     let (backend_recv, backend_handle, mut frontend_recv, frontend_handle) = bridge::handle::create_pair();
     let quit = QuitCoordinator::new(Box::new(|| {}));
-    backend::start(runtime, launcher_dir.clone(), frontend_handle, backend_handle.clone(), backend_recv, quit);
+    backend::start(runtime, launcher_dir.clone().into(), frontend_handle, backend_handle.clone(), backend_recv, quit);
 
     let seen = Arc::new(Mutex::new(Seen::default()));
     {
@@ -134,7 +134,7 @@ fn main() {
         .iter()
         .map(|(_, project_id)| ContentInstallFile {
             replace_old: None,
-            path: ContentInstallPath::Automatic,
+            path: ContentInstallPath::automatic(),
             download: ContentDownload::Modrinth {
                 project_id: (*project_id).into(),
                 version_id: None,
@@ -149,7 +149,7 @@ fn main() {
         .collect();
     files.push(ContentInstallFile {
         replace_old: None,
-        path: ContentInstallPath::Automatic,
+        path: ContentInstallPath::automatic(),
         download: ContentDownload::Curseforge {
             project_id: CURSEFORGE_PROJECT,
             install_dependencies: false,

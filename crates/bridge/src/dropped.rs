@@ -6,7 +6,7 @@ use std::{path::Path, sync::Arc};
 use schema::{content::ContentSource, loader::Loader, server::ServerPlatform};
 use ustr::Ustr;
 
-use crate::instance::{ContentFolder, ContentSummary, InstanceID};
+use crate::instance::{ContentFolder, ContentSummary, InstanceID, InstancePath};
 
 /// A Modrinth or CurseForge project, as far as showing it goes.
 #[derive(Debug, Clone)]
@@ -62,5 +62,5 @@ pub struct DroppedFile {
     /// Where it goes if its type can't be told from its contents, such as the tab it was dropped on.
     pub fallback_folder: Option<ContentFolder>,
     /// Existing installed file being replaced in place (same filename), if any.
-    pub replace_old: Option<Arc<Path>>,
+    pub replace_old: Option<InstancePath>,
 }

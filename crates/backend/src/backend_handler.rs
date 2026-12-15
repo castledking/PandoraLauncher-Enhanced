@@ -1,7 +1,7 @@
 use std::{
     borrow::Cow,
     io::{BufRead, Read},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant, SystemTime},
 };
@@ -10,7 +10,7 @@ use auth::{credentials::AccountCredentials, models::MinecraftAccessToken, secret
 use bridge::{
     hytale::HytaleModChange,
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
-    instance::{ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceID},
+    instance::{ContentFolder, ContentSummary, ContentType, InstanceID},
     keep_alive::KeepAlive,
     message::{
         AccountCapesResult, AccountSkinResult, EmbeddedOrRaw, GameOutputMsg, LogFiles, MessageToBackend,
@@ -22,7 +22,7 @@ use bridge::{
 };
 use futures::TryFutureExt;
 use rand::RngCore;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 use schema::{
     auxiliary::AuxiliaryContentMeta,
     content::{ContentInstallReason, ContentSource},
@@ -488,7 +488,8 @@ impl BackendState {
                 };
 
                 let mut cannot_modify_while_running = false;
-                let mut frozen_toggles: FxHashMap<InstanceContentID, (bool, Arc<Path>)> = FxHashMap::default();
+                let original_mods_dir = instance.frozen_mods_folder.then(|| instance.root_path.join("original_mods"));
+                let mut original_mod_changes = instance.frozen_mods_folder.then(|| FolderChanges::no_changes());
 
                 for mod_id in mod_ids {
                     if let Some((instance_mod, folder)) = instance.try_get_content(mod_id) {
@@ -504,47 +505,32 @@ impl BackendState {
                             continue;
                         }
 
-                        let was_enabled = instance_mod.enabled;
-                        let live_path = instance_mod.path.clone();
-                        let mut new_path = live_path.to_path_buf();
-                        if was_enabled {
-                            new_path.add_extension("disabled");
+                        let relative_path = &instance_mod.relative_path;
+                        let new_relative_path = relative_path.with_toggled_extension("disabled");
+
+                        let folder_path = if folder == ContentFolder::Mods && let Some(ref orig) = original_mods_dir {
+                            orig
                         } else {
-                            new_path.set_extension("");
+                            &*instance.content_state[folder].path
                         };
 
-                        // Mirror the toggle into the `original_mods/` backup so it survives the
-                        // restore performed when the instance stops.
-                        let backup_rename = (folder == ContentFolder::Mods)
-                            .then(|| instance.frozen_mods_backup_path(&live_path))
-                            .flatten()
-                            .map(|backup_old| {
-                                let mut backup_new = backup_old.clone();
-                                if was_enabled {
-                                    backup_new.add_extension("disabled");
-                                } else {
-                                    backup_new.set_extension("");
-                                }
-                                (backup_old, backup_new)
-                            });
+                        let current_path = relative_path.to_path(folder_path);
+                        let new_path = new_relative_path.to_path(folder_path);
 
-                        let _ = std::fs::rename(&live_path, &new_path);
-                        let new_path: Arc<Path> = Arc::from(new_path);
-                        if let Some((backup_old, backup_new)) = backup_rename {
-                            let _ = std::fs::rename(&backup_old, &backup_new);
-                            frozen_toggles.insert(mod_id, (enabled, new_path));
+                        if std::fs::rename(&current_path, &new_path).is_ok() {
+                            if folder == ContentFolder::Mods && let Some(changes) = &mut original_mod_changes {
+                                changes.dirty_path(relative_path.clone());
+                                changes.dirty_path(new_relative_path);
+                            }
                         }
                     }
                 }
 
-                // The frozen mods list isn't re-read from disk while running, so update the
-                // cached summaries directly to reflect the toggles in the UI.
-                if !frozen_toggles.is_empty() {
-                    instance.apply_frozen_mod_toggles(self, &frozen_toggles);
-                }
-
                 if cannot_modify_while_running {
                     self.send.send_warning("Cannot modify mods folder while instance is running");
+                }
+                if let Some(original_mod_changes) = original_mod_changes {
+                    instance.mark_content_dirty(self, ContentFolder::Mods, original_mod_changes, false);
                 }
                 self.send.send(MessageToFrontend::Refresh);
             },
@@ -561,7 +547,10 @@ impl BackendState {
                 if let Some(instance) = instance_state.instances.get_mut(id)
                     && let Some((instance_mod, folder)) = instance.try_get_content(mod_id)
                 {
-                    let Some(aux_path) = crate::fs::pandora_aux_path_for_content(instance_mod) else {
+                    let directories = instance.get_active_content_directories();
+
+                    let aux_path = crate::fs::pandora_aux_path_for_content(&directories, instance_mod);
+                    let Some(aux_path) = aux_path else {
                         return;
                     };
 
@@ -572,14 +561,6 @@ impl BackendState {
                         self.send.send_warning("Cannot modify mods folder while instance is running");
                         return;
                     }
-
-                    // While running, the aux file lives in the throwaway live mods folder and is
-                    // wiped on stop; mirror it into `original_mods/` so the change persists.
-                    let backup_aux_path = if folder == ContentFolder::Mods {
-                        instance.frozen_mods_backup_path(&aux_path)
-                    } else {
-                        None
-                    };
 
                     let mut aux: AuxiliaryContentMeta = crate::fs::read_json(&aux_path).unwrap_or_default();
 
@@ -636,10 +617,10 @@ impl BackendState {
                             log::error!("Unable to save aux meta: {err:?}");
                             self.send.send_error("Unable to save aux meta");
                         }
-                        if let Some(backup_aux_path) = &backup_aux_path {
-                            if let Err(err) = crate::fs::write_safe(backup_aux_path, &bytes) {
-                                log::error!("Unable to save aux meta backup: {err:?}");
-                            }
+                        if instance.frozen_mods_folder {
+                            let mut changes = FolderChanges::no_changes();
+                            changes.dirty_path(instance_mod.relative_path.clone());
+                            instance.mark_content_dirty(self, ContentFolder::Mods, changes, false);
                         }
                     }
 
@@ -669,7 +650,7 @@ impl BackendState {
                     this.download_modpack_children(&summary, loader, minecraft_version, &modal_action).await;
                     if let Some(instance) = this.instance_state.write().instances.get_mut(id) {
                         let mut changes = FolderChanges::no_changes();
-                        changes.dirty_path(summary.path);
+                        changes.dirty_path(summary.relative_path.clone());
                         instance.mark_content_dirty(&this, ContentFolder::Mods, changes, true);
                     }
                     modal_action.set_finished();
@@ -732,13 +713,15 @@ impl BackendState {
                     target: InstallTarget::NewInstance { name: Some(name) },
                     loader,
                     minecraft_version: minecraft_version.into(),
-                    files: Arc::from([ContentInstallFile {
-                        replace_old: None,
-                        path: ContentInstallPath::Automatic,
-                        download: ContentDownload::File { path: file },
-                        content_source: ContentSource::Manual,
-                        reason: ContentInstallReason::Standalone,
-                    }]),
+                    files: Arc::from([
+                        ContentInstallFile {
+                            replace_old: None,
+                            path: ContentInstallPath::automatic(),
+                            download: ContentDownload::File { path: file },
+                            content_source: ContentSource::Manual,
+                            reason: ContentInstallReason::Standalone,
+                        }
+                    ]),
                 };
 
                 let this = self.clone();
@@ -760,7 +743,8 @@ impl BackendState {
                 };
 
                 let mut cannot_modify_while_running = false;
-                let mut frozen_removed: FxHashSet<InstanceContentID> = FxHashSet::default();
+                let directories = instance.get_active_content_directories();
+                let mut original_mod_changes = instance.frozen_mods_folder.then(|| FolderChanges::no_changes());
 
                 for mod_id in mod_ids {
                     let Some((instance_mod, folder)) = instance.try_get_content(mod_id) else {
@@ -776,40 +760,25 @@ impl BackendState {
                         continue;
                     }
 
-                    let live_path = instance_mod.path.clone();
-                    let aux_path = crate::fs::pandora_aux_path_for_content(instance_mod);
-                    // While the instance is running the live mods folder is a throwaway copy
-                    // that gets restored from `original_mods/` on stop, so mirror the delete
-                    // into the backup folder to make it persist.
-                    let backup_path = (folder == ContentFolder::Mods)
-                        .then(|| instance.frozen_mods_backup_path(&live_path))
-                        .flatten();
-                    let backup_aux_path = match (folder, &aux_path) {
-                        (ContentFolder::Mods, Some(aux_path)) => instance.frozen_mods_backup_path(aux_path),
-                        _ => None,
-                    };
+                    let content_path = directories.resolve(instance_mod.instance_path());
+                    _ = std::fs::remove_file(&content_path);
 
-                    _ = std::fs::remove_file(&live_path);
-                    if let Some(aux_path) = &aux_path {
+                    let aux_path = crate::fs::pandora_aux_path_for_content(&directories, instance_mod);
+                    if let Some(aux_path) = aux_path {
                         _ = std::fs::remove_file(aux_path);
                     }
-                    if let Some(backup_path) = backup_path {
-                        _ = std::fs::remove_file(&backup_path);
-                        frozen_removed.insert(mod_id);
-                    }
-                    if let Some(backup_aux_path) = backup_aux_path {
-                        _ = std::fs::remove_file(&backup_aux_path);
-                    }
-                }
 
-                // The frozen mods list isn't re-read from disk while running, so update the
-                // cached summaries directly to reflect the deletions in the UI.
-                if !frozen_removed.is_empty() {
-                    instance.remove_frozen_mods_summaries(self, &frozen_removed);
+                    if folder == ContentFolder::Mods && let Some(changes) = &mut original_mod_changes {
+                        changes.dirty_path(instance_mod.relative_path.clone());
+                    }
                 }
 
                 if cannot_modify_while_running {
                     self.send.send_warning("Cannot modify mods folder while instance is running");
+                }
+
+                if let Some(original_mod_changes) = original_mod_changes {
+                    instance.mark_content_dirty(self, ContentFolder::Mods, original_mod_changes, false);
                 }
             },
             MessageToBackend::SetContentLabel { id, content_ids, edit } => {
@@ -821,12 +790,13 @@ impl BackendState {
                 // Two builds of the same mod share an auxiliary file, so each file is edited once
                 let mut edited: FxHashSet<PathBuf> = FxHashSet::default();
                 let mut frozen_edited: FxHashSet<PathBuf> = FxHashSet::default();
+                let directories = instance.get_active_content_directories();
 
                 for content_id in content_ids {
                     let Some((summary, folder)) = instance.try_get_content(content_id) else {
                         continue;
                     };
-                    let Some(aux_path) = crate::fs::pandora_aux_path_for_content(summary) else {
+                    let Some(aux_path) = crate::fs::pandora_aux_path_for_content(&directories, summary) else {
                         continue;
                     };
                     if !edited.insert(aux_path.clone()) {
@@ -834,23 +804,17 @@ impl BackendState {
                     }
 
                     // A label only changes how the list looks, so unlike toggling or deleting it's
-                    // allowed while the instance runs. The live mods folder is then a throwaway copy
-                    // without any auxiliary files, so the edit goes to the `original_mods/` backup
-                    // that is put back when the instance stops.
+                    // allowed while the instance runs. While frozen the active mods folder is the
+                    // `original_mods/` backup, so the edit lands where it survives the restore.
                     let frozen = folder == ContentFolder::Mods && instance.frozen_mods_folder;
-                    let target = if frozen {
-                        instance.frozen_mods_backup_path(&aux_path).unwrap_or_else(|| aux_path.clone())
-                    } else {
-                        aux_path.clone()
-                    };
 
-                    match crate::fs::edit_aux_file(&target, |aux| edit.apply_local(&mut aux.label)) {
+                    match crate::fs::edit_aux_file(&aux_path, |aux| edit.apply_local(&mut aux.label)) {
                         Ok(true) if frozen => {
                             frozen_edited.insert(aux_path);
                         },
                         Ok(_) => {},
                         Err(err) => {
-                            log::error!("Unable to save content label to {target:?}: {err:?}");
+                            log::error!("Unable to save content label to {aux_path:?}: {err:?}");
                             self.send.send_error("Unable to save content label");
                         },
                     }
@@ -875,18 +839,14 @@ impl BackendState {
                 let Some((summary, folder)) = instance.try_get_content(content_id) else {
                     return;
                 };
-                let Some(aux_path) = crate::fs::pandora_aux_path_for_content(summary) else {
+                let directories = instance.get_active_content_directories();
+                let Some(aux_path) = crate::fs::pandora_aux_path_for_content(&directories, summary) else {
                     return;
                 };
 
                 let frozen = folder == ContentFolder::Mods && instance.frozen_mods_folder;
-                let target = if frozen {
-                    instance.frozen_mods_backup_path(&aux_path).unwrap_or_else(|| aux_path.clone())
-                } else {
-                    aux_path.clone()
-                };
 
-                let result = crate::fs::edit_aux_file(&target, |aux| {
+                let result = crate::fs::edit_aux_file(&aux_path, |aux| {
                     schema::content_label::edit_child_label(&mut aux.child_labels, &child_keys, &edit)
                 });
 
@@ -896,7 +856,7 @@ impl BackendState {
                     },
                     Ok(_) => {},
                     Err(err) => {
-                        log::error!("Unable to save content label to {target:?}: {err:?}");
+                        log::error!("Unable to save content label to {aux_path:?}: {err:?}");
                         self.send.send_error("Unable to save content label");
                     },
                 }
@@ -1197,9 +1157,11 @@ impl BackendState {
                                 continue;
                             },
                             ContentUpdateAction::Modrinth { file, project_id } => {
-                                let mut path = mod_summary.path.with_file_name(&*file.filename);
+                                let Some(mut new_path) = mod_summary.relative_path.with_file_name(&*file.filename) else {
+                                    continue;
+                                };
                                 if !mod_summary.enabled {
-                                    path.add_extension("disabled");
+                                    new_path = new_path.with_added_extension("disabled");
                                 }
 
                                 let mut hash = [0u8; 20];
@@ -1208,14 +1170,16 @@ impl BackendState {
                                     continue;
                                 };
 
-                                debug_assert!(path.is_absolute());
                                 content_installs.push(ContentInstall {
                                     target: InstallTarget::Instance(id),
                                     loader,
                                     minecraft_version,
                                     files: [ContentInstallFile {
-                                        replace_old: Some(mod_summary.path.clone()),
-                                        path: ContentInstallPath::Raw(path.into()),
+                                        replace_old: Some(mod_summary.instance_path()),
+                                        path: ContentInstallPath::InContentFolder {
+                                            folder: Some(mod_summary.content_folder),
+                                            path: Some(new_path),
+                                        },
                                         download: ContentDownload::Url {
                                             url: file.url.clone(),
                                             sha1: hash,
@@ -1228,11 +1192,12 @@ impl BackendState {
                                 });
                             },
                             ContentUpdateAction::Curseforge { file, project_id } => {
-                                let mut path = mod_summary.path.with_file_name(&*file.file_name);
+                                let Some(mut new_path) = mod_summary.relative_path.with_file_name(&file.file_name) else {
+                                    continue;
+                                };
                                 if !mod_summary.enabled {
-                                    path.add_extension("disabled");
+                                    new_path = new_path.with_added_extension("disabled");
                                 }
-                                debug_assert!(path.is_absolute());
 
                                 let sha1 = file.hashes.iter().find(|hash| hash.algo == 1).map(|hash| &hash.value);
                                 let Some(sha1) = sha1 else {
@@ -1258,8 +1223,11 @@ impl BackendState {
                                     loader,
                                     minecraft_version,
                                     files: [ContentInstallFile {
-                                        replace_old: Some(mod_summary.path.clone()),
-                                        path: ContentInstallPath::Raw(path.into()),
+                                        replace_old: Some(mod_summary.instance_path()),
+                                        path: ContentInstallPath::InContentFolder {
+                                            folder: Some(mod_summary.content_folder),
+                                            path: Some(new_path),
+                                        },
                                         download: ContentDownload::Url {
                                             url,
                                             sha1: hash,
@@ -1287,45 +1255,26 @@ impl BackendState {
                 modal_action.set_finished();
                 self.send.send(MessageToFrontend::Refresh);
             },
-            MessageToBackend::UnzipModpack {
-                id,
-                content_id,
-                modal_action,
-            } => {
-                let (summary, loader, minecraft_version, dot_minecraft_dir, mods_dir) =
-                    if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                        let Some((summary, _)) = instance.try_get_content(content_id) else {
-                            return;
-                        };
-                        let summary = summary.clone();
-
-                        let cfg = instance.configuration.get();
-                        (
-                            summary,
-                            cfg.loader,
-                            cfg.minecraft_version,
-                            instance.dot_minecraft_path.clone(),
-                            instance.content_state[ContentFolder::Mods].path.clone(),
-                        )
-                    } else {
+            MessageToBackend::UnzipModpack { id, content_id, modal_action } => {
+                let (summary, loader, minecraft_version, directories) = if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    let Some((summary, _)) = instance.try_get_content(content_id) else {
                         return;
                     };
+                    let summary = summary.clone();
 
-                let modpack_path = summary.path.clone();
+                    let cfg = instance.configuration.get();
+                    (summary, cfg.loader, cfg.minecraft_version, instance.get_active_content_directories())
+                } else {
+                    return;
+                };
 
-                let mod_copies = self
-                    .apply_modpack_and_collect_mods(
-                        loader,
-                        minecraft_version,
-                        &[summary],
-                        &dot_minecraft_dir,
-                        &mods_dir,
-                        &modal_action,
-                    )
-                    .await;
+                let modpack_path = directories.resolve(summary.instance_path());
+
+                let mod_copies = self.apply_modpack_and_collect_mods(loader, minecraft_version,
+                    &[summary], &directories, &modal_action).await;
 
                 let copy_tracker = modal_action.push_tracker("Copying mod files".into());
-                self.apply_copies_to_mods_dir(mod_copies, &mods_dir, &copy_tracker);
+                self.apply_copies_to_mods_dir(mod_copies, &directories.content_folders[ContentFolder::Mods], &copy_tracker);
                 copy_tracker.set_finished(ProgressTrackerFinishType::Normal);
 
                 if let Err(err) = std::fs::remove_file(modpack_path) {
@@ -2752,6 +2701,12 @@ impl BackendState {
                     self.send.send(instance.create_modify_message());
                 }
             },
+            MessageToBackend::SetLauncherRootFolder(folder) => {
+                self.relocate_folder(&*self.directories.root_launcher_dir, &folder);
+                self.send.send(MessageToFrontend::RootFolderChanged {
+                    new_path: self.directories.root_launcher_dir.clone()
+                });
+            }
         }
     }
 

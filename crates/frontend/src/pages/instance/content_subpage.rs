@@ -5,8 +5,9 @@ use std::{
 
 use bridge::{
     handle::BackendHandle,
-    install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget},
+    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
     instance::{ContentFolder, InstanceContentSummary, InstanceID},
+    safe_path::SafePath,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -381,8 +382,6 @@ impl InstanceContentSubpage {
     }
 
     fn install_paths(&self, paths: &[PathBuf], window: &mut Window, cx: &mut App) {
-        let content_folder = self.content_type.content_folder().folder_name();
-
         let content_install = ContentInstall {
             target: InstallTarget::Instance(self.instance),
             loader: self.instance_loader,
@@ -392,9 +391,10 @@ impl InstanceContentSubpage {
                 .filter_map(|path| {
                     Some(ContentInstallFile {
                         replace_old: None,
-                        path: bridge::install::ContentInstallPath::Raw(
-                            Path::new(content_folder).join(path.file_name()?).into(),
-                        ),
+                        path: ContentInstallPath::InContentFolder {
+                            folder: Some(self.content_type.content_folder()),
+                            path: Some(SafePath::from_std_path(Path::new(path.file_name()?))?),
+                        },
                         download: ContentDownload::File { path: path.clone() },
                         content_source: ContentSource::Manual,
                         reason: ContentInstallReason::Standalone,

@@ -66,8 +66,14 @@ fn main() {
         base_dirs.data_dir().into()
     };
 
-    let launcher_dir = data_dir.join("PandoraLauncher");
+    let launcher_dir: Arc<Path> = data_dir.join("PandoraLauncher").into();
     _ = std::fs::create_dir_all(&launcher_dir);
+
+    if !launcher_dir.is_dir() {
+        show_error("Launcher root folder doesn't exist and couldn't be created".into());
+        return;
+    }
+
     _ = std::env::set_current_dir(&launcher_dir);
 
     let endpoint = Endpoint::new(&launcher_dir);
@@ -126,7 +132,7 @@ fn main() {
 
 fn run_launcher(
     cli: Cli,
-    launcher_dir: PathBuf,
+    launcher_dir: Arc<Path>,
     endpoint: Endpoint,
     lockfile: File,
     locking_unsupported: Option<std::io::Error>,

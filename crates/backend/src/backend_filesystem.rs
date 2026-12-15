@@ -1,9 +1,6 @@
 use std::{ffi::OsStr, path::Path, sync::Arc};
 
-use bridge::{
-    instance::{ContentFolder, InstanceID},
-    message::MessageToFrontend,
-};
+use bridge::{instance::{ContentFolder, InstanceID}, message::MessageToFrontend, safe_path::SafePath};
 use notify::{
     EventKind,
     event::{DataChange, ModifyKind, RenameMode},
@@ -88,9 +85,7 @@ impl BackendState {
                 }
             },
             Err(_) => {
-                log::error!(
-                    "An error occurred while watching the filesystem! The launcher might be out-of-sync with your files!"
-                );
+                log::error!("An error occurred while watching the filesystem! The launcher might be out-of-sync with your files!");
                 self.send.send_error("An error occurred while watching the filesystem! The launcher might be out-of-sync with your files!");
             },
         }
@@ -102,9 +97,7 @@ impl BackendState {
         after_debounce_effects: &mut AfterDebounceEffects,
     ) {
         let target = self.file_watching.read().get_target(&path).copied();
-        if let Some(target) = target
-            && self.filesystem_handle_change(target, &path, after_debounce_effects).await
-        {
+        if let Some(target) = target && self.filesystem_handle_change(target, &path, after_debounce_effects).await {
             return;
         }
         let Some(parent_path) = path.parent() else {
@@ -112,8 +105,7 @@ impl BackendState {
         };
         let parent = self.file_watching.read().get_target(parent_path).copied();
         if let Some(parent) = parent {
-            self.filesystem_handle_child_change(parent, parent_path, &path, after_debounce_effects)
-                .await;
+            self.filesystem_handle_child_change(parent, parent_path, &path, after_debounce_effects).await;
         }
     }
 
@@ -133,8 +125,7 @@ impl BackendState {
         };
         let parent = self.file_watching.write().get_target(parent_path).copied();
         if let Some(parent) = parent {
-            self.filesystem_handle_child_removed(parent, parent_path, &path, after_debounce_effects)
-                .await;
+            self.filesystem_handle_child_removed(parent, parent_path, &path, after_debounce_effects).await;
         }
     }
 
@@ -158,10 +149,7 @@ impl BackendState {
                 }
             },
             FilesystemEvent::Rename(from, to) => {
-                if let Some(from_parent) = from.parent()
-                    && to.parent() == Some(from_parent)
-                    && let Some(to_name) = to.file_name()
-                {
+                if let Some(from_parent) = from.parent() && to.parent() == Some(from_parent) && let Some(to_name) = to.file_name() {
                     let from_paths = self.file_watching.write().all_paths(from.clone());
                     for from in from_paths {
                         let to = from_parent.join(to_name).into();
@@ -187,6 +175,7 @@ impl BackendState {
                         self.handle_filesystem_change_event(to, after_debounce_effects).await;
                     }
                 }
+
             },
         }
     }
@@ -233,27 +222,26 @@ impl BackendState {
                 self.remove_instance(id);
                 true
             },
-            WatchTarget::InvalidInstanceDir => true,
+            WatchTarget::InvalidInstanceDir => {
+                true
+            },
             WatchTarget::InstanceWorldDir { id } => {
-                after_debounce_effects
-                    .world_changes
-                    .entry(id)
+                let Some(safe) = path.file_name().map(Path::new).and_then(SafePath::from_std_path) else {
+                    return true;
+                };
+                after_debounce_effects.world_changes.entry(id)
                     .or_insert_with(FolderChanges::no_changes)
-                    .dirty_path(path.clone());
+                    .dirty_path(safe);
                 true
             },
             WatchTarget::InstanceSavesDir { id } => {
-                after_debounce_effects
-                    .world_changes
-                    .entry(id)
+                after_debounce_effects.world_changes.entry(id)
                     .or_insert_with(FolderChanges::no_changes)
                     .dirty_all();
                 true
             },
             WatchTarget::InstanceContentDir { id, folder } => {
-                after_debounce_effects
-                    .content_changes
-                    .entry((id, folder))
+                after_debounce_effects.content_changes.entry((id, folder))
                     .or_insert_with(FolderChanges::no_changes)
                     .dirty_all();
                 true
@@ -271,7 +259,7 @@ impl BackendState {
             WatchTarget::ManualCurseForgeDownloadDirectory { .. } => {
                 self.send.send_error("Download directory has been deleted!");
                 true
-            },
+            }
         }
     }
 
@@ -284,26 +272,19 @@ impl BackendState {
     ) -> bool {
         match from_target {
             WatchTarget::InstanceDir { id } => {
-                let mut instance_state = self.instance_state.write();
-                if let Some(instance) = instance_state.instances.get_mut(id)
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id)
                     && from.parent() == to.parent()
                 {
                     let old_name = instance.name;
                     instance.on_root_renamed(self, to);
-                    let new_name = instance.name;
 
                     let mut file_watching = self.file_watching.write();
                     instance.rewatch_directories(&mut *file_watching);
                     file_watching.watch_filesystem(to.clone(), WatchTarget::InstanceDir { id });
                     drop(file_watching);
 
-                    // The old quickplay instance being carried over is the launcher's own doing,
-                    // and a rename that waited for the instance to stop already showed its name
-                    if old_name != schema::quickplay::INSTANCE_NAME && old_name != new_name {
-                        self.send.send_info(format!("Instance '{}' renamed to '{}'", old_name, new_name));
-                    }
+                    self.send.send_info(format!("Instance '{}' renamed to '{}'", old_name, instance.name));
                     self.send.send(instance.create_modify_message());
-                    self.follow_instance_rename(&mut instance_state, id, &old_name, &new_name);
 
                     true
                 } else {
@@ -341,7 +322,7 @@ impl BackendState {
                         after_debounce_effects.skin_manager_changes.dirty_all();
                     }
                 }
-            },
+            }
             WatchTarget::InstancesDir | WatchTarget::ServersDir => {
                 if path.is_dir() {
                     let Some(file_name) = path.file_name() else {
@@ -403,15 +384,11 @@ impl BackendState {
                     };
                     match name {
                         "saves" => {
-                            after_debounce_effects
-                                .world_changes
-                                .entry(id)
+                            after_debounce_effects.world_changes.entry(id)
                                 .or_insert_with(FolderChanges::no_changes)
                                 .dirty_all();
                             if instance.worlds_state.is_not_unloaded() {
-                                self.file_watching
-                                    .write()
-                                    .watch_filesystem(path.clone(), WatchTarget::InstanceSavesDir { id });
+                                self.file_watching.write().watch_filesystem(path.clone(), WatchTarget::InstanceSavesDir { id });
                             }
                             return;
                         },
@@ -422,27 +399,12 @@ impl BackendState {
                         _ => {},
                     }
                     for folder in ContentFolder::iter() {
-                        // A server's datapacks are a level down, inside its world, so the world
-                        // folder appearing is what has to be noticed
-                        let top_level = instance.content_state[folder]
-                            .path
-                            .strip_prefix(&*instance.dot_minecraft_path)
-                            .ok()
-                            .and_then(|relative| relative.components().next())
-                            .and_then(|component| component.as_os_str().to_str());
-                        if top_level == Some(name) {
-                            after_debounce_effects
-                                .content_changes
-                                .entry((id, folder))
+                        if name == folder.folder_name() {
+                            after_debounce_effects.content_changes.entry((id, folder))
                                 .or_insert_with(FolderChanges::no_changes)
                                 .dirty_all();
-                            // The folder itself, which for a server's datapacks isn't the world
-                            // folder this event is about: watching that would report every save
-                            let folder_path = instance.content_state[folder].path.clone();
-                            if instance.content_state[folder].load_state.is_not_unloaded() && folder_path.is_dir() {
-                                self.file_watching
-                                    .write()
-                                    .watch_filesystem(folder_path, WatchTarget::InstanceContentDir { id, folder });
+                            if instance.content_state[folder].load_state.is_not_unloaded() {
+                                self.file_watching.write().watch_filesystem(path.clone(), WatchTarget::InstanceContentDir { id, folder });
                             }
                             return;
                         }
@@ -463,30 +425,36 @@ impl BackendState {
                     return;
                 };
                 if file_name == "level.dat" || file_name == "icon.png" {
-                    after_debounce_effects
-                        .world_changes
-                        .entry(id)
+                    let Some(safe) = parent_path.file_name().map(Path::new).and_then(SafePath::from_std_path) else {
+                        return;
+                    };
+                    after_debounce_effects.world_changes.entry(id)
                         .or_insert_with(FolderChanges::no_changes)
-                        .dirty_path(parent_path.into());
+                        .dirty_path(safe);
                 }
             },
             WatchTarget::InstanceSavesDir { id } => {
                 // If a world folder is added to the saves directory, mark the world (path) as dirty
-                after_debounce_effects
-                    .world_changes
-                    .entry(id)
+                let Some(safe) = path.file_name().map(Path::new).and_then(SafePath::from_std_path) else {
+                    return;
+                };
+                after_debounce_effects.world_changes.entry(id)
                     .or_insert_with(FolderChanges::no_changes)
-                    .dirty_path(path.clone());
+                    .dirty_path(safe);
             },
             WatchTarget::InstanceContentDir { id, folder } => {
-                after_debounce_effects
-                    .content_changes
-                    .entry((id, folder))
+                let Some(safe) = path.file_name().map(Path::new).and_then(SafePath::from_std_path) else {
+                    return;
+                };
+                after_debounce_effects.content_changes.entry((id, folder))
                     .or_insert_with(FolderChanges::no_changes)
-                    .dirty_path(path.clone());
+                    .dirty_path(safe);
             },
             WatchTarget::SkinLibraryDir => {
-                after_debounce_effects.skin_manager_changes.dirty_path(path.clone());
+                let Some(safe) = path.file_name().map(Path::new).and_then(SafePath::from_std_path) else {
+                    return;
+                };
+                after_debounce_effects.skin_manager_changes.dirty_path(safe);
             },
             WatchTarget::ManualCurseForgeDownloadDirectory { session_id } => {
                 if let Ok(metadata) = std::fs::symlink_metadata(&path) {
@@ -496,7 +464,7 @@ impl BackendState {
                         manual.process_candidate(&path, metadata, session_id, true);
                     });
                 }
-            },
+            }
         }
     }
 
@@ -514,9 +482,7 @@ impl BackendState {
                 };
                 if file_name == "info_v1.json" {
                     self.remove_instance(id);
-                    self.file_watching
-                        .write()
-                        .watch_filesystem(parent_path.into(), WatchTarget::InvalidInstanceDir);
+                    self.file_watching.write().watch_filesystem(parent_path.into(), WatchTarget::InvalidInstanceDir);
                 }
             },
             WatchTarget::InstanceDotMinecraftDir { id } => {
@@ -526,35 +492,41 @@ impl BackendState {
                 if file_name == "servers.dat" {
                     after_debounce_effects.server_dat_changes.insert(id);
                 }
-            },
+            }
             WatchTarget::InstanceWorldDir { id } => {
                 let Some(file_name) = path.file_name() else {
                     return;
                 };
                 if file_name == "level.dat" || file_name == "icon.png" {
-                    after_debounce_effects
-                        .world_changes
-                        .entry(id)
+                    let Some(safe) = parent_path.file_name().map(Path::new).and_then(SafePath::from_std_path) else {
+                        return;
+                    };
+                    after_debounce_effects.world_changes.entry(id)
                         .or_insert_with(FolderChanges::no_changes)
-                        .dirty_path(parent_path.into());
+                        .dirty_path(safe);
                 }
             },
             WatchTarget::InstanceSavesDir { id } => {
-                after_debounce_effects
-                    .world_changes
-                    .entry(id)
+                let Some(safe) = path.file_name().map(Path::new).and_then(SafePath::from_std_path) else {
+                    return;
+                };
+                after_debounce_effects.world_changes.entry(id)
                     .or_insert_with(FolderChanges::no_changes)
-                    .dirty_path(path.clone());
+                    .dirty_path(safe);
             },
             WatchTarget::InstanceContentDir { id, folder } => {
-                after_debounce_effects
-                    .content_changes
-                    .entry((id, folder))
+                let Some(safe) = path.file_name().map(Path::new).and_then(SafePath::from_std_path) else {
+                    return;
+                };
+                after_debounce_effects.content_changes.entry((id, folder))
                     .or_insert_with(FolderChanges::no_changes)
-                    .dirty_path(path.clone());
+                    .dirty_path(safe);
             },
             WatchTarget::SkinLibraryDir => {
-                after_debounce_effects.skin_manager_changes.dirty_path(path.clone());
+                let Some(safe) = path.file_name().map(Path::new).and_then(SafePath::from_std_path) else {
+                    return;
+                };
+                after_debounce_effects.skin_manager_changes.dirty_path(safe);
             },
             _ => {},
         }

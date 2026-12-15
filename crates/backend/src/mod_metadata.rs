@@ -839,9 +839,9 @@ impl ModMetadataManager {
                 continue;
             };
 
-            let (prioritize, path) = if let Some(path) = path.strip_prefix("overrides") {
+            let (prioritize, path) = if let Some(path) = path.with_striped_prefix("overrides") {
                 (false, path)
-            } else if let Some(path) = path.strip_prefix("client-overrides") {
+            } else if let Some(path) = path.with_striped_prefix("client-overrides") {
                 (true, path)
             } else {
                 continue;
@@ -859,7 +859,7 @@ impl ModMetadataManager {
 
         let mut modpack_files = Vec::new();
         for (mut path, bytes) in overrides {
-            let default_disabled = if let Some(stripped) = path.strip_extension("disabled") {
+            let default_disabled = if let Some(stripped) = path.with_stripped_extension("disabled") {
                 path = stripped;
                 true
             } else {
@@ -902,7 +902,7 @@ impl ModMetadataManager {
                 return None;
             };
 
-            let default_disabled = if let Some(stripped) = path.strip_extension("disabled") {
+            let default_disabled = if let Some(stripped) = path.with_stripped_extension("disabled") {
                 path = stripped;
                 true
             } else {
@@ -1024,7 +1024,7 @@ impl ModMetadataManager {
                 continue;
             };
 
-            let Some(path) = path.strip_prefix(overrides_prefix) else {
+            let Some(path) = path.with_striped_prefix(overrides_prefix) else {
                 continue;
             };
 
@@ -1036,7 +1036,7 @@ impl ModMetadataManager {
 
         let mut modpack_files = Vec::new();
         for (mut path, bytes) in overrides {
-            let default_disabled = if let Some(stripped) = path.strip_extension("disabled") {
+            let default_disabled = if let Some(stripped) = path.with_stripped_extension("disabled") {
                 path = stripped;
                 true
             } else {
@@ -1078,7 +1078,7 @@ impl ModMetadataManager {
                 return None;
             };
 
-            let default_disabled = if let Some(stripped) = filename.strip_extension("disabled") {
+            let default_disabled = if let Some(stripped) = filename.with_stripped_extension("disabled") {
                 filename = stripped;
                 true
             } else {

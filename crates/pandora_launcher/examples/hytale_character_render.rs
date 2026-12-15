@@ -37,7 +37,7 @@ fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let (backend_recv, backend_handle, _frontend_recv, frontend_handle) = bridge::handle::create_pair();
     let quit = QuitCoordinator::new(Box::new(|| {}));
-    backend::start(runtime, launcher_dir, frontend_handle, backend_handle.clone(), backend_recv, quit);
+    backend::start(runtime, launcher_dir.into(), frontend_handle, backend_handle.clone(), backend_recv, quit);
 
     let started = Instant::now();
     let (send, recv) = tokio::sync::oneshot::channel();

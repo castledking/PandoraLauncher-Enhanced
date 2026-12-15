@@ -325,7 +325,6 @@ impl Processor {
                 self.main_window_handle = Some(crate::open_main_window(&self.data, cx));
                 self.main_window_hidden.store(false, std::sync::atomic::Ordering::SeqCst);
                 self.process_messages_waiting_for_window(cx);
-
                 crate::sync_quit_state(&self.quit_coordinator, &self.main_window_hidden, cx);
                 self.offer_restart_if_replaced(cx);
             },
@@ -384,6 +383,10 @@ impl Processor {
                     window.refresh();
                 });
             },
+            MessageToFrontend::RootFolderChanged { new_path } => {
+                crate::init_launcher_dir(cx, new_path);
+                cx.refresh_windows();
+            }
         }
     }
 }

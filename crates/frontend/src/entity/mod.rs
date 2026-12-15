@@ -1,4 +1,4 @@
-use std::{path::Path, sync::Arc};
+use std::sync::Arc;
 
 use bridge::{
     handle::BackendHandle,
@@ -28,7 +28,6 @@ pub struct DataEntities {
     pub metadata: Entity<FrontendMetadata>,
     pub accounts: Entity<AccountEntries>,
     pub backend_handle: BackendHandle,
-    pub theme_folder: Arc<Path>,
     pub panic_messages: Arc<PanicMessages>,
 }
 

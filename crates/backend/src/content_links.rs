@@ -8,7 +8,10 @@
 
 use std::{path::Path, sync::Arc};
 
-use bridge::instance::{ContentFolder, ContentSummary, InstanceContentSummary, InstanceID};
+use bridge::{
+    instance::{ContentFolder, ContentSummary, InstanceContentSummary, InstanceID},
+    safe_path::SafePath,
+};
 use futures::StreamExt;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schema::{
@@ -27,18 +30,21 @@ use crate::{
     mod_metadata::remote_icon_key,
 };
 
-/// A file that isn't linked to a project yet. Copies of the same file share one entry.
+/// A file that isn't linked to a project yet. Copies of the same file share one entry. Paths are
+/// relative to their content folder (for dirty-marking); `read_path` is one absolute copy, for
+/// reading the file's bytes during fingerprinting.
 struct Unlinked {
     hash: [u8; 20],
     source: ContentSource,
     has_icon: bool,
-    paths: Vec<Arc<Path>>,
+    paths: Vec<SafePath>,
+    read_path: Arc<Path>,
 }
 
 /// A project whose icon is missing or stale, with the files that should show it
 struct MissingIcon {
     source: ContentSource,
-    paths: Vec<Arc<Path>>,
+    paths: Vec<SafePath>,
     force_reload: bool,
 }
 
@@ -51,6 +57,10 @@ pub(crate) fn after_content_loaded(
     content: &[InstanceContentSummary],
 ) {
     let manager = &backend.mod_metadata_manager;
+    let directories = {
+        let state = backend.instance_state.read();
+        state.instances.get(id).map(|instance| instance.get_active_content_directories())
+    };
 
     let mut unlinked: FxHashMap<[u8; 20], Unlinked> = FxHashMap::default();
     let mut missing_icons: FxHashMap<Arc<str>, MissingIcon> = FxHashMap::default();
@@ -65,15 +75,19 @@ pub(crate) fn after_content_loaded(
         match &summary.content_source {
             ContentSource::Manual | ContentSource::ModrinthUnknown => {
                 if let Some(entry) = unlinked.get_mut(&hash) {
-                    entry.paths.push(summary.path.clone());
+                    entry.paths.push(summary.relative_path.clone());
                 } else if manager.claim_identify_attempt(hash) {
+                    let Some(directories) = &directories else {
+                        continue;
+                    };
                     unlinked.insert(
                         hash,
                         Unlinked {
                             hash,
                             source: summary.content_source.clone(),
                             has_icon: has_embedded_icon,
-                            paths: vec![summary.path.clone()],
+                            paths: vec![summary.relative_path.clone()],
+                            read_path: directories.resolve(summary.instance_path()).into(),
                         },
                     );
                 }
@@ -86,13 +100,13 @@ pub(crate) fn after_content_loaded(
                     continue;
                 };
                 if let Some(entry) = missing_icons.get_mut(&key) {
-                    entry.paths.push(summary.path.clone());
+                    entry.paths.push(summary.relative_path.clone());
                 } else if let Some(force_reload) = manager.claim_remote_icon_attempt(&key) {
                     missing_icons.insert(
                         key,
                         MissingIcon {
                             source: source.clone(),
-                            paths: vec![summary.path.clone()],
+                            paths: vec![summary.relative_path.clone()],
                             force_reload,
                         },
                     );
@@ -188,7 +202,7 @@ async fn link_content(
                         if remote_icon_key(&summary.content_source)
                             .is_some_and(|key| updated_icon_keys.contains(&key))
                         {
-                            other_changes.dirty_path(summary.path.clone());
+                            other_changes.dirty_path(summary.relative_path.clone());
                         }
                     }
                     (!other_changes.is_empty()).then_some((other_folder, other_changes))
@@ -240,7 +254,7 @@ async fn identify(backend: &BackendState, unlinked: Vec<Unlinked>) -> Vec<(Unlin
         return linked;
     }
 
-    let paths: Vec<Arc<Path>> = remaining.iter().map(|file| file.paths[0].clone()).collect();
+    let paths: Vec<Arc<Path>> = remaining.iter().map(|file| file.read_path.clone()).collect();
     let fingerprints = tokio::task::spawn_blocking(move || {
         paths
             .iter()
@@ -285,7 +299,7 @@ async fn identify(backend: &BackendState, unlinked: Vec<Unlinked>) -> Vec<(Unlin
 async fn fetch_icons(
     backend: &BackendState,
     missing_icons: FxHashMap<Arc<str>, MissingIcon>,
-) -> Vec<(Arc<str>, Vec<Arc<Path>>)> {
+) -> Vec<(Arc<str>, Vec<SafePath>)> {
     if missing_icons.is_empty() {
         return Vec::new();
     }

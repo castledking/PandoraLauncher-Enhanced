@@ -121,7 +121,7 @@ fn main() {
     let helper = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
     let (backend_recv, backend_handle, mut frontend_recv, frontend_handle) = bridge::handle::create_pair();
     let quit = QuitCoordinator::new(Box::new(|| {}));
-    backend::start(runtime, launcher_dir.clone(), frontend_handle, backend_handle.clone(), backend_recv, quit);
+    backend::start(runtime, launcher_dir.clone().into(), frontend_handle, backend_handle.clone(), backend_recv, quit);
 
     let seen = Arc::new(Mutex::new(Seen::default()));
     {

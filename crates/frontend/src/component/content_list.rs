@@ -12,7 +12,7 @@ use bridge::{
     handle::BackendHandle,
     instance::{
         ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceContentSummary, InstanceID,
-        UNKNOWN_CONTENT_SUMMARY,
+        ModpackFilePath, UNKNOWN_CONTENT_SUMMARY,
     },
     message::MessageToBackend,
     modal_action::ModalAction,
@@ -202,7 +202,7 @@ impl ContentListDelegate {
         &self,
         element_id: u64,
         cx: &App,
-    ) -> Option<(Vec<Arc<std::path::Path>>, Arc<[bridge::instance::InstanceWorldSummary]>)> {
+    ) -> Option<(Vec<Arc<std::path::Path>>, Vec<(Arc<str>, Arc<std::path::Path>)>)> {
         if self.content_folder != ContentFolder::Datapacks {
             return None;
         }
@@ -210,18 +210,32 @@ impl ContentListDelegate {
         if entry.configuration.server.is_some() {
             return None;
         }
-        let worlds = entry.worlds.read(cx).clone().unwrap_or_default();
+        let saves_folder = entry.dot_minecraft_folder.join("saves");
+        let worlds: Vec<(Arc<str>, Arc<std::path::Path>)> = entry
+            .worlds
+            .read(cx)
+            .clone()
+            .unwrap_or_default()
+            .iter()
+            .map(|world| (world.title.clone(), world.path(&saves_folder).into()))
+            .collect();
+        // Client datapacks live in `<instance>/datapacks/`; summaries carry the path
+        // relative to that folder.
+        let folder_path = entry.dot_minecraft_folder.join(ContentFolder::Datapacks.folder_name());
+        let absolute_path = |summary: &InstanceContentSummary| {
+            Arc::<std::path::Path>::from(summary.relative_path.to_path(&folder_path))
+        };
         let paths = if self.is_selected(element_id) {
             self.content
                 .iter()
                 .filter(|summary| self.is_selected(summary.filename_hash))
-                .map(|summary| summary.path.clone())
+                .map(|summary| absolute_path(summary))
                 .collect()
         } else {
             self.content
                 .iter()
                 .find(|summary| summary.filename_hash == element_id)
-                .map(|summary| vec![summary.path.clone()])?
+                .map(|summary| vec![absolute_path(summary)])?
         };
         Some((paths, worlds))
     }
@@ -731,12 +745,12 @@ impl ContentListDelegate {
                                                 .disabled(true),
                                         );
                                     }
-                                    for world in worlds.iter() {
+                                    for (world_title, world_path) in worlds.iter() {
                                         let datapacks = datapacks.clone();
-                                        let world_path = world.level_path.clone();
+                                        let world_path = world_path.clone();
                                         let backend_handle = backend_handle.clone();
                                         menu = menu.item(
-                                            PopupMenuItem::new(SharedString::new(world.title.clone())).on_click(
+                                            PopupMenuItem::new(SharedString::new(world_title.clone())).on_click(
                                                 move |_, _, _| {
                                                     for datapack in &datapacks {
                                                         backend_handle.send(MessageToBackend::AddDatapackToWorld {
@@ -1273,19 +1287,33 @@ impl ContentListDelegate {
                     if modification.disabled_children.deleted_filenames.contains(file.path.as_str()) {
                         continue;
                     }
+                    if let ModpackFilePath::Path(path) = &file.path
+                        && !path.starts_with("mods")
+                        && !path.starts_with("resourcepacks")
+                        && !path.starts_with("shaderpacks")
+                        && !path.starts_with("plugins")
+                        && !path.starts_with("datapacks")
+                    {
+                        continue;
+                    }
 
                     // Only show a modpack's children under the tab matching their destination
-                    // folder (mods → Mods, resourcepacks → Resourcepacks, shaderpacks → Shaders).
-                    match file.path() {
-                        Some(path) => {
-                            if !path.starts_with(self.content_folder.folder_name()) {
+                    // folder (mods → Mods, resourcepacks → Resourcepacks, shaderpacks → Shaders,
+                    // plugins → Plugins, datapacks → Datapacks).
+                    match &file.path {
+                        ModpackFilePath::Path(path) => {
+                            if path.first_folder() != Some(self.content_folder.folder_name()) {
                                 continue;
                             }
                         },
-                        None => {
-                            // Destination unknown (not downloaded yet) — only under Mods.
-                            if self.content_folder != ContentFolder::Mods {
-                                continue;
+                        ModpackFilePath::Filename(_) => {
+                            // Destination comes from the file summary's type; unknown
+                            // destination (not downloaded yet) — only under Mods.
+                            match file.summary.as_ref().and_then(|summary| summary.extra.content_folder()) {
+                                Some(folder) if folder == self.content_folder => {},
+                                Some(_) => continue,
+                                None if self.content_folder != ContentFolder::Mods => continue,
+                                None => {},
                             }
                         },
                     }

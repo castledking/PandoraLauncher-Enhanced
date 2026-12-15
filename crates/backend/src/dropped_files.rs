@@ -11,8 +11,9 @@ use std::{
 use bridge::{
     dropped::{DropTarget, DroppedFile, DroppedFileInfo, ResolvedProject},
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
-    instance::{ContentFolder, ContentType, InstanceID},
+    instance::{ContentFolder, ContentType, InstanceID, InstancePath},
     modal_action::ModalAction,
+    safe_path::SafePath,
 };
 use rc_zip_sync::ReadZip;
 use schema::{
@@ -530,8 +531,11 @@ impl BackendState {
         .or(file.fallback_folder);
 
         let path = match folder {
-            Some(folder) => ContentInstallPath::Raw(Path::new(folder.folder_name()).join(name).into()),
-            None => ContentInstallPath::Automatic,
+            Some(folder) => match SafePath::from_std_path(Path::new(name)) {
+                Some(safe_path) => ContentInstallPath::InContentFolder { folder: Some(folder), path: Some(safe_path) },
+                None => ContentInstallPath::automatic(),
+            },
+            None => ContentInstallPath::automatic(),
         };
         Ok((path, folder, filename))
     }
@@ -543,7 +547,7 @@ impl BackendState {
         id: InstanceID,
         folder: ContentFolder,
         filename: &str,
-    ) -> Option<(Arc<Path>, Option<ContentSource>)> {
+    ) -> Option<(InstancePath, Option<ContentSource>)> {
         let folder_dir = {
             let guard = self.instance_state.read();
             guard.instances.get(id)?.content_state[folder].path.clone()
@@ -553,10 +557,10 @@ impl BackendState {
         tokio::task::spawn_blocking(move || {
             let direct = folder_dir.join(&filename_owned);
             let disabled = folder_dir.join(format!("{filename_owned}.disabled"));
-            let existing = if direct.is_file() {
-                direct
+            let (existing, relative_name) = if direct.is_file() {
+                (direct, filename_owned.clone())
             } else if disabled.is_file() {
-                disabled
+                (disabled, format!("{filename_owned}.disabled"))
             } else {
                 return None;
             };
@@ -567,7 +571,8 @@ impl BackendState {
                     _ => None,
                 }
             });
-            Some((existing.into(), source))
+            let relative_path = SafePath::new(&relative_name)?;
+            Some((InstancePath::InContentFolder { folder, path: relative_path }, source))
         })
         .await
         .ok()
@@ -624,14 +629,7 @@ fn dropped_file_folder(
 }
 
 fn content_folder_of(content_type: &ContentType) -> Option<ContentFolder> {
-    Some(match content_type.content_folder()? {
-        "mods" => ContentFolder::Mods,
-        "resourcepacks" => ContentFolder::ResourcePacks,
-        "shaderpacks" => ContentFolder::Shaders,
-        "plugins" => ContentFolder::Plugins,
-        "datapacks" => ContentFolder::Datapacks,
-        _ => return None,
-    })
+    content_type.content_folder()
 }
 
 #[derive(Debug, PartialEq, Eq)]

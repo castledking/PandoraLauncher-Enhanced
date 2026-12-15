@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use bridge::{
     install::{ContentDownload, ContentInstall, ContentInstallFile, InstallTarget},
-    instance::InstanceID,
+    instance::{InstanceID, InstancePath},
     meta::MetadataRequest,
     safe_path::SafePath,
 };
@@ -19,7 +19,6 @@ use gpui_component::{
     spinner::Spinner,
     v_flex,
 };
-use relative_path::RelativePath;
 use rustc_hash::{FxHashMap, FxHashSet};
 use schema::{
     content::{ContentInstallReason, ContentSource},
@@ -553,18 +552,16 @@ impl InstallDialog {
                         ModrinthProjectType::Datapack => ModrinthProjectType::Mod,
                         project_type => project_type,
                     };
-                    let path = match project_type {
+                    let content_folder = match project_type {
                         ModrinthProjectType::Mod | ModrinthProjectType::Plugin if onto_plugin_server => {
-                            RelativePath::new("plugins").join(&*install_file.filename)
+                            bridge::instance::ContentFolder::Plugins
                         },
-                        ModrinthProjectType::Mod => RelativePath::new("mods").join(&*install_file.filename),
-                        ModrinthProjectType::Plugin => RelativePath::new("mods").join(&*install_file.filename),
-                        ModrinthProjectType::Modpack => RelativePath::new("mods").join(&*install_file.filename),
-                        ModrinthProjectType::Resourcepack => {
-                            RelativePath::new("resourcepacks").join(&*install_file.filename)
-                        },
-                        ModrinthProjectType::Shader => RelativePath::new("shaderpacks").join(&*install_file.filename),
-                        ModrinthProjectType::Datapack => RelativePath::new("datapacks").join(&*install_file.filename),
+                        ModrinthProjectType::Mod => bridge::instance::ContentFolder::Mods,
+                        ModrinthProjectType::Plugin => bridge::instance::ContentFolder::Mods,
+                        ModrinthProjectType::Modpack => bridge::instance::ContentFolder::Mods,
+                        ModrinthProjectType::Resourcepack => bridge::instance::ContentFolder::ResourcePacks,
+                        ModrinthProjectType::Shader => bridge::instance::ContentFolder::Shaders,
+                        ModrinthProjectType::Datapack => bridge::instance::ContentFolder::Datapacks,
                         ModrinthProjectType::Other => {
                             window.push_notification(
                                 (NotificationType::Error, t::instance::content::install::unable_install_other()),
@@ -574,12 +571,16 @@ impl InstallDialog {
                         },
                     };
 
-                    let Some(path) = SafePath::from_relative_path(&path) else {
+                    let Some(relative_path_in_content_folder) = SafePath::new(&*install_file.filename) else {
                         window.push_notification(
                             (NotificationType::Error, t::instance::content::install::invalid_filename()),
                             cx,
                         );
                         return;
+                    };
+                    let path = InstancePath::InContentFolder {
+                        folder: content_folder,
+                        path: relative_path_in_content_folder
                     };
 
                     let loader = if let Some(loader) = this.target_loader {
@@ -604,7 +605,7 @@ impl InstallDialog {
                         for dep in required_dependencies.iter() {
                             files.push(ContentInstallFile {
                                 replace_old: None,
-                                path: bridge::install::ContentInstallPath::Automatic,
+                                path: bridge::install::ContentInstallPath::automatic(),
                                 download: ContentDownload::Modrinth {
                                     project_id: dep.project_id.clone().unwrap(),
                                     version_id: dep.version_id.clone(),
@@ -631,7 +632,7 @@ impl InstallDialog {
 
                     files.push(ContentInstallFile {
                         replace_old: None,
-                        path: bridge::install::ContentInstallPath::Safe(path),
+                        path: path.into(),
                         download: ContentDownload::Url {
                             url: install_file.url.clone(),
                             sha1: hash,

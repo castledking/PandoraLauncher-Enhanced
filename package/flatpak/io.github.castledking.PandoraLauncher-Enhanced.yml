@@ -24,10 +24,12 @@ finish-args:
   - --filesystem=xdg-download:ro
   # Import auto-detection looks for other launchers' data. When those launchers are Flatpaks
   # themselves, their data lives in their own sandbox folder on the host; read-only access lets
-  # the sandboxed Pandora see it.
-  - --filesystem=~/.var/app/com.atlauncher.ATLauncher/data:ro
-  - --filesystem=~/.var/app/org.prismlauncher.PrismLauncher/data:ro
-  - --filesystem=~/.var/app/com.modrinth.ModrinthApp/data:ro
+  # the sandboxed Pandora see it. The whole app folder is granted rather than only its data
+  # folder, because ATLauncher's Flatpak symlinks `data/configs` and `data/cache` to sibling
+  # folders that a data-only grant can't reach through the symlink.
+  - --filesystem=~/.var/app/com.atlauncher.ATLauncher:ro
+  - --filesystem=~/.var/app/org.prismlauncher.PrismLauncher:ro
+  - --filesystem=~/.var/app/com.modrinth.ModrinthApp:ro
 
 modules:
   # Minecraft versions up to 1.12 (LWJGL 2) run xrandr to find the screen modes. Taken from

@@ -67,7 +67,7 @@ impl OtherLauncher {
         // Only prefer the sibling folder when it actually holds launcher files, so an unused
         // Flatpak install doesn't shadow a native one.
         let detected = match self {
-            OtherLauncher::ATLauncher => path.join("configs/ATLauncher.json").is_file(),
+            OtherLauncher::ATLauncher => has_atlauncher_files(&path),
             OtherLauncher::Prism => path.join("prismlauncher.cfg").is_file(),
             OtherLauncher::Modrinth => path.is_dir(),
             OtherLauncher::CurseForge | OtherLauncher::MultiMC => false,
@@ -75,6 +75,19 @@ impl OtherLauncher {
 
         detected.then(|| path.into())
     }
+}
+
+/// Whether `path` looks like an ATLauncher data folder: its config file, or at least one
+/// instance. The instance check covers installs whose config can't be reached (the Flatpak's
+/// `configs` is a symlink out of its data folder).
+fn has_atlauncher_files(path: &Path) -> bool {
+    if path.join("configs/ATLauncher.json").is_file() {
+        return true;
+    }
+    let Ok(entries) = std::fs::read_dir(path.join("instances")) else {
+        return false;
+    };
+    entries.flatten().any(|entry| entry.path().join("instance.json").is_file())
 }
 
 #[cfg(test)]
@@ -97,5 +110,18 @@ mod tests {
         );
         assert_eq!(OtherLauncher::CurseForge.flatpak_sibling_relative_path(), None);
         assert_eq!(OtherLauncher::MultiMC.flatpak_sibling_relative_path(), None);
+    }
+
+    #[test]
+    fn atlauncher_detection_accepts_instances_without_config() {
+        let root = std::env::temp_dir().join(format!("pandora-import-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("instances/pack")).unwrap();
+        assert!(!has_atlauncher_files(&root));
+
+        std::fs::write(root.join("instances/pack/instance.json"), "{}").unwrap();
+        assert!(has_atlauncher_files(&root));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

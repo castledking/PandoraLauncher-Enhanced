@@ -66,14 +66,17 @@ pub fn get_import_from_other_launcher_job(
             })
         },
         OtherLauncher::ATLauncher => {
-            if !path.join("configs/ATLauncher.json").is_file() {
+            let paths = collect_subfolders_matching(&path.join("instances"), &|path| {
+                path.join("instance.json").exists()
+            });
+            // The config file is the usual marker, but accept a folder of instances on its own:
+            // the Flatpak's `configs` is a symlink that a folder-only grant can't follow.
+            if !path.join("configs/ATLauncher.json").is_file() && paths.is_empty() {
                 return None;
             }
             Some(ImportFromOtherLauncherJob {
                 import_accounts: path.join("configs/accounts.json").is_file(),
-                paths: collect_subfolders_matching(&path.join("instances"), &|path| {
-                    path.join("instance.json").exists()
-                }),
+                paths,
                 root: path,
             })
         },

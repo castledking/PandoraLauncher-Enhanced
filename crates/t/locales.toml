@@ -2850,6 +2850,11 @@ ru = "Отключить потоковые оптимизации GL"
 fr = "Désactiver les optimisations GL par threads"
 it = "Disabilita le ottimizzazioni GL multi-thread"
 
+[instance.deletion.progress]
+en = "Deleting ${name: &str}"
+[instance.deletion.error]
+en = "Instance deletion failed"
+
 [instance.delete_dialog.title]
 en = "Delete Instance: ${name: &str}"
 tr = "Profili Sil: ${name: &str}"

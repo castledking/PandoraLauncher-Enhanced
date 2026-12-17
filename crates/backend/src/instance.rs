@@ -73,7 +73,7 @@ pub struct Instance {
     /// folder is renamed to match once it stops, since the game has its folder open by path.
     pub rename_folder_when_stopped: bool,
     /// Set when the instance was deleted while running. It's stopped, then deleted once it has.
-    pub delete_when_stopped: bool,
+    pub delete_when_stopped: Option<bridge::modal_action::ModalAction>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -933,7 +933,7 @@ impl Instance {
             content_state,
 
             rename_folder_when_stopped: false,
-            delete_when_stopped: false,
+            delete_when_stopped: None,
         })
     }
 

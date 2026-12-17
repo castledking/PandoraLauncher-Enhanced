@@ -723,6 +723,10 @@ pub enum MessageToFrontend {
         servers_state: BridgeDataLoadState,
         content_states: enum_map::EnumMap<ContentFolder, BridgeDataLoadState>,
     },
+    InstanceDeletionStarted {
+        name: Ustr,
+        action: ModalAction,
+    },
     InstanceRemoved {
         id: InstanceID,
     },

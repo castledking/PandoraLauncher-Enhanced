@@ -209,6 +209,7 @@ pub fn start(runtime: tokio::runtime::Runtime, launcher_dir: Arc<Path>, send: Fr
         server_list_pinger: Arc::new(ServerListPinger::new()),
         quit_coordinator: quit_handler,
         should_quit: AtomicBool::new(false),
+        active_instance_deletions: Default::default(),
         content_install_semaphore: Semaphore::new(8),
         servers: Default::default(),
         hytale: Default::default(),
@@ -307,6 +308,7 @@ pub struct BackendState {
     pub server_list_pinger: Arc<ServerListPinger>,
     pub quit_coordinator: QuitCoordinator,
     pub should_quit: AtomicBool,
+    pub(crate) active_instance_deletions: std::sync::atomic::AtomicUsize,
     pub content_install_semaphore: Semaphore,
     pub servers: crate::ServerRegistry,
     pub hytale: crate::hytale::HytaleServers,
@@ -474,7 +476,15 @@ impl BackendState {
 
         if let Some(instance) = instance_state.instances.remove(id) {
             self.send.send(MessageToFrontend::InstanceRemoved { id });
-            if instance.should_send_notifications() {
+            if let Some(action) = instance.delete_when_stopped {
+                if std::fs::symlink_metadata(&instance.root_path)
+                    .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+                {
+                    action.set_finished();
+                } else {
+                    action.set_finished_with_error("The instance changed while it was waiting to stop.".into());
+                }
+            } else if instance.should_send_notifications() {
                 self.send.send_info(format!("Instance '{}' removed", instance.name));
             }
         }
@@ -640,7 +650,7 @@ impl BackendState {
         let mut instance_state = self.instance_state.write();
         for instance in instance_state.instances.iter_mut() {
             // Deleted while it was still launching, so it's only now got something to stop
-            if instance.delete_when_stopped && !instance.processes.is_empty() {
+            if instance.delete_when_stopped.is_some() && !instance.processes.is_empty() {
                 self.kill_instance(instance);
             }
 
@@ -700,7 +710,7 @@ impl BackendState {
             }
 
             self.restore_mods_folder_if_stopped(instance);
-            if (instance.rename_folder_when_stopped || instance.delete_when_stopped) && instance.is_stopped() {
+            if (instance.rename_folder_when_stopped || instance.delete_when_stopped.is_some()) && instance.is_stopped() {
                 deferred_changes.push(instance.id);
             }
             any_process_alive |= !instance.processes.is_empty() || !instance.closing_processes.is_empty();
@@ -712,7 +722,7 @@ impl BackendState {
         drop(instance_state);
 
         any_process_alive |= self.check_hytale_processes();
-        self.quit_coordinator.set_can_quit(!any_process_alive);
+        self.quit_coordinator.set_can_quit(!any_process_alive && self.active_instance_deletions.load(Ordering::Relaxed) == 0);
     }
 
     pub async fn update_http_clients(&self) {
@@ -1764,12 +1774,9 @@ impl BackendState {
             return;
         }
 
-        if instance.delete_when_stopped {
-            instance.delete_when_stopped = false;
+        if let Some(action) = instance.delete_when_stopped.take() {
             instance.rename_folder_when_stopped = false;
-            if let Err(err) = std::fs::remove_dir_all(&instance.root_path) {
-                self.send.send_error(format!("Unable to delete instance folder: {}", err));
-            }
+            self.begin_instance_deletion(instance_state, id, action);
         } else if instance.rename_folder_when_stopped {
             let name = instance.name;
             self.move_instance_folder(instance_state, id, &name);
@@ -1863,6 +1870,10 @@ impl BackendState {
     }
 
     pub fn relocate_folder(&self, from: &Path, to: &Path) {
+        if self.active_instance_deletions.load(Ordering::Relaxed) != 0 {
+            self.send.send_warning("Wait for instance deletion to finish before moving the launcher folder");
+            return;
+        }
         let Ok(canonical_from) = from.canonicalize() else {
             return;
         };
@@ -1877,7 +1888,7 @@ impl BackendState {
 
         let instance_state = self.instance_state.write();
         if instance_state.instances.iter().any(|instance| {
-            instance.root_path.starts_with(from) && !instance.processes.is_empty()
+            instance.root_path.starts_with(from) && (!instance.is_stopped() || instance.delete_when_stopped.is_some())
         }) {
             self.send.send_warning("Cannot relocate folder while instance is running");
             return;
@@ -2122,6 +2133,13 @@ impl BackendStateFileWatching {
             Some(target)
         } else {
             None
+        }
+    }
+
+    pub(crate) fn unwatch_instance(&mut self, id: InstanceID, root: &Path) {
+        self.unwatch_subdirectories_of_instance(id);
+        if self.remove(root).is_some() {
+            _ = self.watcher.unwatch(root);
         }
     }
 

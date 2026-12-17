@@ -233,21 +233,7 @@ impl BackendState {
                 self.create_instance(&name, &version, loader, icon, group);
             },
             MessageToBackend::DeleteInstance { id } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    if !instance.is_stopped() {
-                        // Deleting the folder out from under a running game only half works on
-                        // Windows, where the files it has open can't be deleted, so it's stopped
-                        // first and deleted once it has
-                        instance.delete_when_stopped = true;
-                        self.kill_instance(instance);
-                        return;
-                    }
-
-                    let result = std::fs::remove_dir_all(&instance.root_path);
-                    if let Err(err) = result {
-                        self.send.send_error(format!("Unable to delete instance folder: {}", err));
-                    }
-                }
+                self.delete_instance(id);
             },
             MessageToBackend::DuplicateInstance {
                 id,

@@ -140,6 +140,24 @@ impl Processor {
                 );
                 crate::interface_config::migrate_instance_group(id, &self.data.backend_handle, cx);
             },
+            MessageToFrontend::InstanceDeletionStarted { .. } => {
+                self.with_main_window(message, cx, |_, message, window, cx| {
+                    let MessageToFrontend::InstanceDeletionStarted { name, action } = message else {
+                        unreachable!();
+                    };
+                    let notification = Notification::new()
+                        .title(t::instance::deletion::progress(name.as_str()))
+                        .placement(gpui::Anchor::BottomRight)
+                        .delivery(gpui_component::notification::NotificationDelivery::InApp);
+                    crate::modals::generic::show_notification_with_note(
+                        window,
+                        cx,
+                        t::instance::deletion::error().into(),
+                        action,
+                        notification,
+                    );
+                });
+            },
             MessageToFrontend::InstanceRemoved { id } => {
                 InstanceEntries::remove(&self.data.instances, id, cx);
             },

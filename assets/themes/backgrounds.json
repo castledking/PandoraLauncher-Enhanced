@@ -8,6 +8,8 @@
       "colors": {
         "background": "#1b1625",
         "sidebar.background": "#20192b",
+        "switch.background": "#453b4d",
+        "switch.thumb.background": "#9b89aa",
         "title_bar.background": "#20192b"
       },
       "background_effects": {
@@ -26,6 +28,8 @@
       "colors": {
         "background": "#101c19",
         "sidebar.background": "#14211e",
+        "switch.background": "#36443e",
+        "switch.thumb.background": "#83958c",
         "title_bar.background": "#14211e"
       },
       "background_effects": {
@@ -44,6 +48,8 @@
       "colors": {
         "background": "#211713",
         "sidebar.background": "#291c17",
+        "switch.background": "#493b31",
+        "switch.thumb.background": "#9c8978",
         "title_bar.background": "#291c17"
       },
       "background_effects": {

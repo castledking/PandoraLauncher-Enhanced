@@ -383,11 +383,14 @@ impl Render for SkinsPage {
                     if InterfaceConfig::get(cx).collapse_capes_in_skins_page {
                         library = library.child(
                             h_flex()
+                                .flex_wrap()
                                 .gap_2()
                                 .items_center()
                                 .child(
                                     h_flex()
                                         .id("toggle-capes")
+                                        .flex_shrink_0()
+                                        .whitespace_nowrap()
                                         .cursor_pointer()
                                         .child(t::skins::capes())
                                         .child(PandoraIcon::ChevronLeft)
@@ -514,11 +517,14 @@ impl Render for SkinsPage {
                         library = library
                             .child(
                                 h_flex()
+                                    .flex_wrap()
                                     .gap_2()
                                     .items_center()
                                     .child(
                                         h_flex()
                                             .id("toggle-capes")
+                                            .flex_shrink_0()
+                                            .whitespace_nowrap()
                                             .cursor_pointer()
                                             .child(t::skins::capes())
                                             .child(PandoraIcon::ChevronDown)
@@ -588,7 +594,7 @@ impl Render for SkinsPage {
                     .gap_x_3()
                     .gap_y_2()
                     .mb_2()
-                    .child(h_flex().max_h_6().child(t::skins::title()))
+                    .child(div().flex_shrink_0().whitespace_nowrap().child(t::skins::title()))
                     .child(
                         Button::new("add-file")
                             .label(t::skins::add_from_file())

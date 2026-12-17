@@ -324,6 +324,22 @@ pub fn copy_content_recursive(
     strict: bool,
     progress: &dyn Fn(u64, u64),
 ) -> std::io::Result<()> {
+    copy_content(from, to, strict, true, progress)
+}
+
+/// Copy a self-contained server. The imported server can update its own files without
+/// writing back to ATLauncher or to another directory through a symlink.
+pub(crate) fn copy_server_content(from: &Path, to: &Path, progress: &dyn Fn(u64, u64)) -> std::io::Result<()> {
+    copy_content(from, to, true, false, progress)
+}
+
+fn copy_content(
+    from: &Path,
+    to: &Path,
+    strict: bool,
+    allow_external_links: bool,
+    progress: &dyn Fn(u64, u64),
+) -> std::io::Result<()> {
     let from = from.canonicalize()?;
     if !from.is_dir() {
         return Err(ErrorKind::NotADirectory.into());
@@ -357,17 +373,30 @@ pub fn copy_content_recursive(
             };
             #[cfg(windows)]
             if let Ok(target) = junction::get_target(&path) {
+                let target = if allow_external_links {
+                    target
+                } else {
+                    path.canonicalize()?
+                };
                 if let Ok(internal) = target.strip_prefix(&from) {
                     internal_junctions.push((relative.to_path_buf(), internal.to_path_buf()));
+                } else if !allow_external_links {
+                    return Err(external_server_link(&path));
                 } else {
                     external_junctions.push((relative.to_path_buf(), target));
                 }
                 continue;
             }
             if file_type.is_symlink() {
-                let target = std::fs::read_link(&path)?;
+                let target = if allow_external_links {
+                    std::fs::read_link(&path)?
+                } else {
+                    path.canonicalize()?
+                };
                 if let Ok(internal) = target.strip_prefix(&from) {
                     internal_symlinks.push((relative.to_path_buf(), internal.to_path_buf()));
+                } else if !allow_external_links {
+                    return Err(external_server_link(&path));
                 } else {
                     external_symlinks.push((relative.to_path_buf(), target));
                 }
@@ -448,6 +477,10 @@ pub fn copy_content_recursive(
         }
     }
     Ok(())
+}
+
+fn external_server_link(path: &Path) -> Error {
+    Error::new(ErrorKind::InvalidData, format!("{} points outside the server folder", path.display()))
 }
 
 pub fn symlink_dir_or_file(original: &Path, link: &Path) -> std::io::Result<()> {

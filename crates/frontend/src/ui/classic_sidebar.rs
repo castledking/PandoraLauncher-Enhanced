@@ -19,13 +19,14 @@ impl LauncherUI {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (page_type, show_skins, show_sidebar_icons, show_quickplay_page) = {
+        let (page_type, show_skins, show_sidebar_icons, show_quickplay_page, show_recent_instances) = {
             let config = InterfaceConfig::get(cx);
             (
                 config.main_page.clone(),
                 !config.hide_skins,
                 config.show_sidebar_icons,
                 config.show_quickplay_page,
+                config.show_recent_instances,
             )
         };
 
@@ -90,7 +91,7 @@ impl LauncherUI {
                 let _ = groups.push(group);
             }
 
-            if !self.recent_instances.is_empty() {
+            if show_recent_instances && !self.recent_instances.is_empty() {
                 let mut recent_instances_group = MenuGroup::new(t::instance::recent());
 
                 for instance in &self.recent_instances {
@@ -187,7 +188,7 @@ impl LauncherUI {
                 groups.push(group.into_any_element());
             }
 
-            if !self.recent_instances.is_empty() {
+            if show_recent_instances && !self.recent_instances.is_empty() {
                 let mut group = v_flex().items_center().min_w_full().max_w_full().w_full().min_h_0().gap_y_0p5();
 
                 for instance in &self.recent_instances {

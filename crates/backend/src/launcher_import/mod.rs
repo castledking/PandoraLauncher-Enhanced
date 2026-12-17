@@ -16,6 +16,7 @@ use bridge::{
 use schema::instance::InstanceConfiguration;
 
 mod atlauncher;
+mod atlauncher_server;
 mod curseforge;
 mod modrinth;
 mod multimc;
@@ -40,6 +41,7 @@ pub fn get_import_from_other_launcher_job(
                 paths: collect_subfolders_matching(&path.join("instances"), &|path| {
                     path.join("instance.cfg").exists() && path.join("mmc-pack.json").exists()
                 }),
+                server_paths: Vec::new(),
                 root: path,
             })
         },
@@ -48,6 +50,7 @@ pub fn get_import_from_other_launcher_job(
             paths: collect_subfolders_matching(&path.join("Instances"), &|path| {
                 path.join("minecraftinstance.json").exists()
             }),
+            server_paths: Vec::new(),
             root: path,
         }),
         OtherLauncher::Modrinth => {
@@ -62,21 +65,29 @@ pub fn get_import_from_other_launcher_job(
             Some(ImportFromOtherLauncherJob {
                 import_accounts: false,
                 paths,
+                server_paths: Vec::new(),
                 root: path,
             })
         },
         OtherLauncher::ATLauncher => {
-            let paths = collect_subfolders_matching(&path.join("instances"), &|path| {
-                path.join("instance.json").exists()
-            });
-            // The config file is the usual marker, but accept a folder of instances on its own:
-            // the Flatpak's `configs` is a symlink that a folder-only grant can't follow.
-            if !path.join("configs/ATLauncher.json").is_file() && paths.is_empty() {
+            let paths =
+                collect_subfolders_matching(&path.join("instances"), &|path| path.join("instance.json").is_file());
+            let is_server = |path: &Path| path.join("server.json").is_file();
+            let server_paths = if is_server(&path) {
+                vec![path.clone()]
+            } else if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("servers")) {
+                collect_subfolders_matching(&path, &is_server)
+            } else {
+                collect_subfolders_matching(&path.join("servers"), &is_server)
+            };
+            // ATLauncher's Flatpak config may be outside the selected folder through a symlink.
+            if !path.join("configs/ATLauncher.json").is_file() && paths.is_empty() && server_paths.is_empty() {
                 return None;
             }
             Some(ImportFromOtherLauncherJob {
                 import_accounts: path.join("configs/accounts.json").is_file(),
                 paths,
+                server_paths,
                 root: path,
             })
         },
@@ -115,7 +126,7 @@ pub fn try_load_from_other_launcher_formats(folder: &Path) -> Option<InstanceCon
 }
 
 pub async fn import_from_other_launcher(
-    backend: &BackendState,
+    backend: &Arc<BackendState>,
     launcher: OtherLauncher,
     import_job: ImportFromOtherLauncherJob,
     modal_action: ModalAction,

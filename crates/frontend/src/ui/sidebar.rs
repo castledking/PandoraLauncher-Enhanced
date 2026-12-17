@@ -64,6 +64,7 @@ impl LauncherUI {
         let navigation = config.workspace.clone();
         let active_game = navigation.active_game(&route);
         let show_icons = config.show_sidebar_icons;
+        let show_recent = config.show_recent_instances;
         let show_quickplay = config.show_quickplay_page;
         let show_skins = !config.hide_skins;
         let expanded = layout == SidebarLayout::Expanded;
@@ -186,7 +187,9 @@ impl LauncherUI {
         })
         .collect::<Vec<_>>();
 
-        let recent = if expanded {
+        let recent = if !show_recent {
+            None
+        } else if expanded {
             let items = self
                 .recent_instances
                 .iter()

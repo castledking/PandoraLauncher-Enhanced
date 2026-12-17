@@ -22,7 +22,7 @@ use std::{
 };
 use uuid::Uuid;
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct AtLauncherConfig {
     maximum_memory: Option<usize>,
@@ -259,20 +259,19 @@ struct AtLauncherDisplayClaim {
 }
 
 pub async fn import_from_atlauncher(
-    backend: &BackendState,
+    backend: &Arc<BackendState>,
     import_job: ImportFromOtherLauncherJob,
     modal_action: ModalAction,
 ) {
-    let Ok(launcher_config_bytes) = std::fs::read(import_job.root.join("configs/ATLauncher.json")) else {
-        modal_action.set_finished_with_error("Unable to find configs/ATLauncher.json file".into());
-        return;
-    };
-    let launcher_config =
-        serde_json::from_slice::<AtLauncherConfig>(&launcher_config_bytes).expect("Failed to parse to json");
-
-    let accounts = import_accounts_from_atlauncher(backend, &import_job, &launcher_config, &modal_action).await;
-    import_instances_from_atlauncher(backend, &import_job, &launcher_config, &modal_action, &accounts);
-    modal_action.set_finished();
+    if import_job.import_accounts || !import_job.paths.is_empty() {
+        let launcher_config = std::fs::read(import_job.root.join("configs/ATLauncher.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        let accounts = import_accounts_from_atlauncher(backend, &import_job, &launcher_config, &modal_action).await;
+        import_instances_from_atlauncher(backend, &import_job, &launcher_config, &modal_action, &accounts);
+    }
+    super::atlauncher_server::import_servers(backend.clone(), import_job.server_paths, modal_action).await;
 }
 
 async fn import_accounts_from_atlauncher(

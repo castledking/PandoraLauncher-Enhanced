@@ -6,6 +6,7 @@ pub struct ImportFromOtherLauncherJob {
     pub import_accounts: bool,
     pub root: Arc<Path>,
     pub paths: Vec<Arc<Path>>,
+    pub server_paths: Vec<Arc<Path>>,
 }
 
 #[derive(Debug, Clone, Copy, enum_map::Enum, EnumIter)]
@@ -78,16 +79,19 @@ impl OtherLauncher {
 }
 
 /// Whether `path` looks like an ATLauncher data folder: its config file, or at least one
-/// instance. The instance check covers installs whose config can't be reached (the Flatpak's
+/// instance or server. The content checks cover installs whose config can't be reached (the Flatpak's
 /// `configs` is a symlink out of its data folder).
 fn has_atlauncher_files(path: &Path) -> bool {
     if path.join("configs/ATLauncher.json").is_file() {
         return true;
     }
-    let Ok(entries) = std::fs::read_dir(path.join("instances")) else {
-        return false;
-    };
-    entries.flatten().any(|entry| entry.path().join("instance.json").is_file())
+    [("instances", "instance.json"), ("servers", "server.json")]
+        .iter()
+        .any(|(folder, marker)| {
+            std::fs::read_dir(path.join(folder)).is_ok_and(|mut entries| {
+                entries.any(|entry| entry.is_ok_and(|entry| entry.path().join(marker).is_file()))
+            })
+        })
 }
 
 #[cfg(test)]

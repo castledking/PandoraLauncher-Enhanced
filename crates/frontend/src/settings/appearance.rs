@@ -217,6 +217,15 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
                 title: Some(t::settings::appearance::sidebar),
                 items: vec![
                     SettingItem {
+                        title: t::settings::appearance::sidebar::show_recent_instances,
+                        description: t::settings::appearance::sidebar::show_recent_instances_desc,
+                        widget: SettingItemWidget::Switch(
+                            |cfg| cfg.show_recent_instances,
+                            |cfg, val| cfg.show_recent_instances = val,
+                        ),
+                        ..Default::default()
+                    },
+                    SettingItem {
                         title: t::settings::appearance::sidebar::show_sidebar_icons,
                         description: t::settings::appearance::sidebar::show_sidebar_icons_desc,
                         widget: SettingItemWidget::Switch(

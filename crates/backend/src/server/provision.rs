@@ -101,7 +101,9 @@ impl BackendState {
             ServerPlatform::Vanilla => self.provision_vanilla(server_dir, version, &tracker).await,
             ServerPlatform::Paper => self.provision_papermc("paper", server_dir, version, &tracker).await,
             ServerPlatform::Purpur => self.provision_purpur(server_dir, version, &tracker).await,
-            ServerPlatform::Fabric => self.provision_fabric(server_dir, version, &tracker).await,
+            ServerPlatform::Fabric => {
+                self.provision_fabric(server_dir, version, configuration.preferred_loader_version, &tracker).await
+            },
             ServerPlatform::Forge | ServerPlatform::NeoForge => {
                 self.provision_forge_like(server.platform, server_dir, version, configuration, &tracker)
                     .await
@@ -369,6 +371,7 @@ impl BackendState {
         self: &Arc<Self>,
         server_dir: &Path,
         version: Ustr,
+        preferred_loader: Option<Ustr>,
         tracker: &ProgressTracker,
     ) -> Result<ProvisionedServer, ProvisionError> {
         #[derive(serde::Deserialize)]
@@ -393,8 +396,11 @@ impl BackendState {
 
         let loader = loaders
             .into_iter()
-            .next()
-            .ok_or_else(|| format!("Fabric does not support Minecraft {version}"))?
+            .find(|entry| preferred_loader.is_none_or(|preferred| entry.loader.version == preferred.as_str()))
+            .ok_or_else(|| match preferred_loader {
+                Some(preferred) => format!("Fabric loader {preferred} is unavailable for Minecraft {version}"),
+                None => format!("Fabric does not support Minecraft {version}"),
+            })?
             .loader
             .version;
 

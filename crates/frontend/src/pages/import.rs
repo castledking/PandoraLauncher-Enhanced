@@ -36,6 +36,7 @@ pub struct ImportPage {
     disabled_manually: FxHashSet<Arc<Path>>,
     import_accounts: bool,
     import_instances: bool,
+    import_servers: bool,
     /// Shown inside the create instance dialog, which has to close once an import starts.
     in_dialog: bool,
     _get_import_job_task: Task<()>,
@@ -64,6 +65,7 @@ impl ImportPage {
             disabled_manually: FxHashSet::default(),
             import_accounts: true,
             import_instances: true,
+            import_servers: true,
             _get_import_job_task: Task::ready(()),
             _open_file_task: Task::ready(()),
         }
@@ -107,6 +109,61 @@ impl ImportPage {
             launcher,
             path,
         });
+    }
+
+    fn selected_paths(&self, paths: &[Arc<Path>], enabled: bool) -> Vec<Arc<Path>> {
+        if !enabled {
+            return Vec::new();
+        }
+        paths
+            .iter()
+            .filter(|path| {
+                !self.disabled_due_to_name_conflict.contains(*path) && !self.disabled_manually.contains(*path)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn path_list(&self, key: &'static str, paths: &[Arc<Path>], cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w_full()
+            .border_1()
+            .p_2()
+            .rounded(cx.theme().radius)
+            .border_color(cx.theme().border)
+            .max_h_64()
+            .child(
+                v_flex()
+                    .overflow_y_scrollbar()
+                    .gap_2()
+                    .children(paths.iter().enumerate().map(|(index, path)| {
+                        let conflict = self.disabled_due_to_name_conflict.contains(path);
+                        let checkbox = Checkbox::new((key, index))
+                            .checked(!conflict && !self.disabled_manually.contains(path))
+                            .disabled(conflict)
+                            .label(&*path.to_string_lossy())
+                            .on_click({
+                                let path = path.clone();
+                                cx.listener(move |page, value, _, _| {
+                                    if *value {
+                                        page.disabled_manually.remove(&path);
+                                    } else {
+                                        page.disabled_manually.insert(path.clone());
+                                    }
+                                })
+                            });
+                        h_flex().gap_4().child(checkbox).when(conflict, |row| {
+                            row.child(
+                                h_flex()
+                                    .gap_2()
+                                    .line_height(rems(1.0))
+                                    .text_color(cx.theme().button_warning_foreground)
+                                    .child(PandoraIcon::TriangleAlert)
+                                    .child(t::import::already_exists()),
+                            )
+                        })
+                    })),
+            )
     }
 }
 
@@ -249,68 +306,38 @@ impl Render for ImportPage {
                             })),
                     );
                 }
-                import_box = import_box.child(
-                    Checkbox::new("instances")
-                        .label(t::import::import_instances())
-                        .checked(self.import_instances)
-                        .on_click(cx.listener(|page, checked, _, _| {
-                            page.import_instances = *checked;
-                        })),
-                );
-                if self.import_instances {
-                    import_box = import_box.child(
-                        div()
-                            .w_full()
-                            .border_1()
-                            .p_2()
-                            .rounded(cx.theme().radius)
-                            .border_color(cx.theme().border)
-                            .max_h_64()
-                            .child(v_flex().overflow_y_scrollbar().gap_2().children(
-                                import_job.paths.iter().enumerate().map(|(index, path)| {
-                                    if self.disabled_due_to_name_conflict.contains(&*path) {
-                                        h_flex()
-                                            .gap_4()
-                                            .child(
-                                                Checkbox::new(index)
-                                                    .checked(false)
-                                                    .disabled(true)
-                                                    .label(&*path.to_string_lossy()),
-                                            )
-                                            .child(
-                                                h_flex()
-                                                    .gap_2()
-                                                    .line_height(rems(1.0))
-                                                    .text_color(cx.theme().button_warning_foreground)
-                                                    .child(PandoraIcon::TriangleAlert)
-                                                    .child(t::import::already_exists()),
-                                            )
-                                            .into_any_element()
-                                    } else {
-                                        Checkbox::new(index)
-                                            .checked(!self.disabled_manually.contains(&*path))
-                                            .label(&*path.to_string_lossy())
-                                            .on_click({
-                                                let path = path.clone();
-                                                cx.listener(move |page, value, _, _| {
-                                                    if *value {
-                                                        page.disabled_manually.remove(&*path);
-                                                    } else {
-                                                        page.disabled_manually.insert(path.clone());
-                                                    }
-                                                })
-                                            })
-                                            .into_any_element()
-                                    }
-                                }),
-                            )),
-                    )
-                }
+                let show_servers = !self.in_dialog && !import_job.server_paths.is_empty();
+                import_box = import_box
+                    .when(!import_job.paths.is_empty(), |box_| {
+                        box_.child(
+                            Checkbox::new("instances")
+                                .label(t::import::import_instances())
+                                .checked(self.import_instances)
+                                .on_click(cx.listener(|page, checked, _, _| page.import_instances = *checked)),
+                        )
+                        .when(self.import_instances, |box_| box_.child(self.path_list("client", &import_job.paths, cx)))
+                    })
+                    .when(show_servers, |box_| {
+                        box_.child(
+                            Checkbox::new("servers")
+                                .label(t::import::import_servers())
+                                .checked(self.import_servers)
+                                .on_click(cx.listener(|page, checked, _, _| page.import_servers = *checked)),
+                        )
+                        .when(self.import_servers, |box_| {
+                            box_.child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(t::import::stop_source_server()),
+                            )
+                            .child(self.path_list("server", &import_job.server_paths, cx))
+                        })
+                    });
                 let import_accounts = import_job.import_accounts && self.import_accounts;
-                let can_import = import_accounts
-                    || (self.import_instances
-                        && self.disabled_due_to_name_conflict.len() + self.disabled_manually.len()
-                            != import_job.paths.len());
+                let paths = self.selected_paths(&import_job.paths, self.import_instances);
+                let server_paths = self.selected_paths(&import_job.server_paths, show_servers && self.import_servers);
+                let can_import = import_accounts || !paths.is_empty() || !server_paths.is_empty();
                 import_box = import_box.child(
                     Button::new("doimport")
                         .tooltip(match can_import {
@@ -321,9 +348,7 @@ impl Render for ImportPage {
                         .success()
                         .label(label.clone())
                         .on_click(cx.listener(move |page, _, window, cx| {
-                            let Some(import_job) = &page.import_job else {
-                                return;
-                            };
+                            let Some(import_job) = &page.import_job else { return };
                             if page.in_dialog {
                                 window.close_dialog(cx);
                             }
@@ -335,15 +360,8 @@ impl Render for ImportPage {
                                 import_job: ImportFromOtherLauncherJob {
                                     import_accounts,
                                     root: import_job.root.clone(),
-                                    paths: import_job
-                                        .paths
-                                        .iter()
-                                        .cloned()
-                                        .filter(|path| {
-                                            !page.disabled_due_to_name_conflict.contains(&*path)
-                                                && !page.disabled_manually.contains(&*path)
-                                        })
-                                        .collect(),
+                                    paths: paths.clone(),
+                                    server_paths: server_paths.clone(),
                                 },
                                 modal_action: modal_action.clone(),
                             });

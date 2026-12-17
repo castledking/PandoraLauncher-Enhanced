@@ -5141,6 +5141,10 @@ en = "Sidebar"
 en = "Show sidebar icons"
 [settings.appearance.sidebar.show_sidebar_icons_desc]
 en = "Show icons on the sidebar next to the text"
+[settings.appearance.sidebar.show_recent_instances]
+en = "Show Recent Instances"
+[settings.appearance.sidebar.show_recent_instances_desc]
+en = "Show recently played instances in the sidebar"
 [settings.appearance.background]
 en = "Background"
 [settings.appearance.background.animated]
@@ -5759,6 +5763,10 @@ hu = "Példányok importálása"
 ru = "Импортировать экземпляры"
 fr = "Importer des instances"
 it = "Importa istanze"
+[import.import_servers]
+en = "Import Servers"
+[import.stop_source_server]
+en = "Stop the source server in ATLauncher before importing its files."
 [import.already_exists]
 en = "Already exists"
 tr = "Zaten var"

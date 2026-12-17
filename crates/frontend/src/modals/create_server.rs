@@ -4,13 +4,13 @@ use bridge::{handle::BackendHandle, instance::InstanceID, message::MessageToBack
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt,
-    menu::{DropdownMenu, PopupMenuItem},
     alert::Alert,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     dialog::Dialog,
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
     select::{Select, SelectState},
     skeleton::Skeleton,
     v_flex,
@@ -23,24 +23,20 @@ use schema::{
 
 use crate::{
     component::named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem},
-    interface_config::InterfaceConfig,
     entity::{
         instance::InstanceEntries,
         metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState},
     },
     icon::PandoraIcon,
+    interface_config::InterfaceConfig,
     pages::{instances_page::VersionList, servers_page::platform_icon},
 };
 
 pub const EULA_URL: &str = "https://aka.ms/MinecraftEULA";
 
-const PLATFORMS: &[ServerPlatform] = &[
-    ServerPlatform::Vanilla,
-    ServerPlatform::Paper,
-    ServerPlatform::Purpur,
-    ServerPlatform::Fabric,
-    ServerPlatform::Forge,
-    ServerPlatform::NeoForge,
+const JAVA_PLATFORM_ROWS: [[ServerPlatform; 3]; 2] = [
+    [ServerPlatform::Vanilla, ServerPlatform::Paper, ServerPlatform::Purpur],
+    [ServerPlatform::Fabric, ServerPlatform::Forge, ServerPlatform::NeoForge],
 ];
 
 /// One line under the platform picker saying what the platform is for, so someone who has never
@@ -48,6 +44,7 @@ const PLATFORMS: &[ServerPlatform] = &[
 fn platform_blurb(platform: ServerPlatform) -> &'static str {
     match platform {
         ServerPlatform::Vanilla => t::server::platform::vanilla_desc(),
+        ServerPlatform::Pumpkin => t::server::platform::pumpkin_desc(),
         ServerPlatform::Paper => t::server::platform::paper_desc(),
         ServerPlatform::Purpur => t::server::platform::purpur_desc(),
         ServerPlatform::Fabric => t::server::platform::fabric_desc(),
@@ -56,7 +53,7 @@ fn platform_blurb(platform: ServerPlatform) -> &'static str {
     }
 }
 
-/// The six platforms as two rows of tiles, with a line saying what the selected one is for.
+/// Software tiles and a short description of the current selection.
 /// Shared by the create dialog and a server's settings, so both pick a platform the same way.
 pub fn platform_picker(
     selected: ServerPlatform,
@@ -67,8 +64,7 @@ pub fn platform_picker(
     let theme = cx.theme();
     let on_select = std::rc::Rc::new(on_select);
 
-    let mut tiles = PLATFORMS.iter().enumerate().map(|(index, platform)| {
-        let platform = *platform;
+    let tile = |platform: ServerPlatform| {
         let is_selected = platform == selected;
         let icon_color = if is_selected {
             theme.primary
@@ -77,8 +73,7 @@ pub fn platform_picker(
         };
 
         div()
-            .id(("platform", index))
-            .flex_1()
+            .id(platform.pretty_name())
             .min_w_20()
             .p_2()
             .gap_1()
@@ -98,13 +93,12 @@ pub fn platform_picker(
             .when(locked && !is_selected, |this| this.opacity(0.4))
             .child(Icon::new(platform_icon(platform)).size_5().text_color(icon_color))
             .child(div().text_xs().font_medium().child(platform.pretty_name()))
-    });
+    };
 
     v_flex()
         .gap_1p5()
-        // Two even rows of three, rather than letting the last tile wrap onto a row of its own
-        .child(h_flex().gap_2().children(tiles.by_ref().take(3)))
-        .child(h_flex().gap_2().children(tiles))
+        .children(JAVA_PLATFORM_ROWS.map(|row| h_flex().gap_2().children(row.map(|platform| tile(platform).flex_1()))))
+        .child(tile(ServerPlatform::Pumpkin).w_full().py_3())
         .child(div().text_xs().text_color(theme.muted_foreground).child(platform_blurb(selected)))
 }
 
@@ -133,6 +127,7 @@ struct CreateServerModalState {
     name_invalid: bool,
     instance_names: Arc<[SharedString]>,
     _pick_jar_task: Task<()>,
+    _native_versions_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -219,11 +214,7 @@ impl CreateServerModalState {
             server_ordering
                 .iter()
                 .position(|ordering_name| &**ordering_name == group_name.as_str())
-                .or_else(|| {
-                    instance_ordering
-                        .iter()
-                        .position(|ordering_name| &**ordering_name == group_name.as_str())
-                })
+                .or_else(|| instance_ordering.iter().position(|ordering_name| &**ordering_name == group_name.as_str()))
                 .map(|v| v + 1)
                 .unwrap_or(0)
         });
@@ -276,6 +267,7 @@ impl CreateServerModalState {
             name_invalid: false,
             instance_names,
             _pick_jar_task: Task::ready(()),
+            _native_versions_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
 
@@ -290,13 +282,14 @@ impl CreateServerModalState {
     /// version and loader.
     fn apply_source(&mut self, source: ClientSource, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(loader) = source.loader {
-            self.platform = match loader {
+            let platform = match loader {
                 Loader::Fabric => ServerPlatform::Fabric,
                 Loader::Forge => ServerPlatform::Forge,
                 Loader::NeoForge => ServerPlatform::NeoForge,
                 Loader::Paper => ServerPlatform::Paper,
                 Loader::Vanilla => ServerPlatform::Vanilla,
             };
+            self.select_platform(platform, window, cx);
         }
         if let Some(version) = source.version {
             self.version_dropdown.update(cx, |dropdown, cx| {
@@ -311,6 +304,9 @@ impl CreateServerModalState {
     }
 
     fn reload_version_dropdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.platform.uses_java() {
+            return;
+        }
         let result: FrontendMetadataResult<MinecraftVersionManifest> = self.versions.read(cx).result();
         let (versions, latest) = match result {
             FrontendMetadataResult::Loading => {
@@ -364,13 +360,63 @@ impl CreateServerModalState {
         cx.notify();
     }
 
-    fn render_platform_picker(&self, locked: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let entity = cx.entity().downgrade();
-        platform_picker(self.platform, locked, cx, move |platform, _, cx| {
-            _ = entity.update(cx, |this, cx| {
-                this.platform = platform;
+    fn select_platform(&mut self, platform: ServerPlatform, window: &mut Window, cx: &mut Context<Self>) {
+        let was_native = !self.platform.uses_java();
+        self.platform = platform;
+        if !platform.uses_java() {
+            self.load_pumpkin_versions(window, cx);
+        } else if was_native {
+            self._native_versions_task = Task::ready(());
+            self.reload_version_dropdown(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn load_pumpkin_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.loaded_versions = false;
+        self.error_loading_versions = None;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::GetServerPlatformVersions {
+            platform: ServerPlatform::Pumpkin,
+            channel: send,
+        });
+        self._native_versions_task = cx.spawn_in(window, async move |this, cx| {
+            let versions = recv.await.ok().flatten();
+            _ = this.update_in(cx, |this, window, cx| {
+                if this.platform != ServerPlatform::Pumpkin {
+                    return;
+                }
+                if let Some(versions) = versions {
+                    let versions: Vec<SharedString> = versions.iter().map(|version| version.as_str().into()).collect();
+                    let first = versions.first().cloned();
+                    this.version_dropdown.update(cx, |select, cx| {
+                        select.set_items(
+                            VersionList {
+                                versions: versions.clone(),
+                                matched_versions: versions,
+                            },
+                            window,
+                            cx,
+                        );
+                        if let Some(first) = first {
+                            select.set_selected_value(&first, window, cx);
+                        } else {
+                            select.set_selected_index(None, window, cx);
+                        }
+                    });
+                    this.loaded_versions = true;
+                } else {
+                    this.error_loading_versions = Some(t::server::platform::pumpkin_versions_error().into());
+                }
                 cx.notify();
             });
+        });
+    }
+
+    fn render_platform_picker(&self, locked: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let entity = cx.entity().downgrade();
+        platform_picker(self.platform, locked, cx, move |platform, window, cx| {
+            _ = entity.update(cx, |this, cx| this.select_platform(platform, window, cx));
         })
     }
 
@@ -452,7 +498,8 @@ impl CreateServerModalState {
     }
 
     fn render(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
-        if let Some(error) = self.error_loading_versions.clone() {
+        let uses_java = self.platform.uses_java();
+        if uses_java && let Some(error) = self.error_loading_versions.clone() {
             let metadata = self.metadata.clone();
             return dialog
                 .title(t::server::create::title())
@@ -484,7 +531,20 @@ impl CreateServerModalState {
         let generating = self.generate_from(cx).is_some();
         let theme = cx.theme();
 
-        let version_select = if self.loaded_versions {
+        let version_select = if !uses_java && let Some(error) = self.error_loading_versions.clone() {
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().text_xs().child(error))
+                .child(
+                    Button::new("retry-pumpkin-versions")
+                        .small()
+                        .label(t::instance::versions_loading::reload())
+                        .on_click(cx.listener(|this, _, window, cx| this.load_pumpkin_versions(window, cx))),
+                )
+                .into_any_element()
+        } else if !uses_java && self.loaded_versions && self.version_dropdown.read(cx).selected_value().is_none() {
+            div().text_xs().child(t::server::platform::pumpkin_unavailable()).into_any_element()
+        } else if self.loaded_versions {
             Select::new(&self.version_dropdown)
                 .w_full()
                 .search_placeholder(t::common::search())
@@ -544,7 +604,9 @@ impl CreateServerModalState {
                 ),
             ))
             .child(crate::labelled(t::server::platform::title(), self.render_platform_picker(generating, cx)))
-            .child(crate::labelled(t::server::jar::title(), self.render_custom_jar(cx)))
+            .when(uses_java, |this| {
+                this.child(crate::labelled(t::server::jar::title(), self.render_custom_jar(cx)))
+            })
             .child(crate::labelled(t::instance::mc_version(), version_select))
             .child(crate::labelled(
                 t::server::create::group(),
@@ -572,12 +634,13 @@ impl CreateServerModalState {
                     },
                 ),
             ))
-            .child(eula);
+            .when(uses_java, |this| this.child(eula));
 
-        let can_create = self.eula_accepted
+        let can_create = (!uses_java || self.eula_accepted)
             && !self.name_invalid
             && self.loaded_versions
-            && (!self.custom_jar_enabled || self.custom_jar.is_some());
+            && self.version_dropdown.read(cx).selected_value().is_some()
+            && (!uses_java || !self.custom_jar_enabled || self.custom_jar.is_some());
 
         dialog
             .title(t::server::create::title())
@@ -612,10 +675,11 @@ impl CreateServerModalState {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.eula_accepted || self.name_invalid {
+        let uses_java = self.platform.uses_java();
+        if (uses_java && !self.eula_accepted) || self.name_invalid || !self.loaded_versions {
             return;
         }
-        let custom_jar = if self.custom_jar_enabled {
+        let custom_jar = if uses_java && self.custom_jar_enabled {
             match &self.custom_jar {
                 Some(jar) => Some(jar.to_path_buf()),
                 None => return,

@@ -751,6 +751,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "toml 0.9.12+spec-1.1.0",
+ "toml_edit 0.25.13+spec-1.1.0",
  "udev",
  "url",
  "ustr",
@@ -8683,6 +8684,7 @@ dependencies = [
  "indexmap 2.14.0",
  "toml_datetime 1.1.1+spec-1.1.0",
  "toml_parser",
+ "toml_writer",
  "winnow 1.0.4",
 ]
 

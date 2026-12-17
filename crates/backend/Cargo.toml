@@ -50,6 +50,7 @@ shell-words.workspace = true
 serde-xml-rs.workspace = true
 memchr.workspace = true
 toml.workspace = true
+toml_edit = "0.25"
 log.workspace = true
 minisign-verify.workspace = true
 tar.workspace = true

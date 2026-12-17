@@ -14,12 +14,19 @@ use ustr::Ustr;
 
 use crate::{BackendState, metadata::items::MinecraftVersionManifestMetadataItem};
 
-/// A server jar that is ready to be launched, plus how to launch it.
+/// How to run a provisioned server, with paths relative to its working directory.
+pub enum ServerLaunchTarget {
+    Java {
+        jar: Arc<str>,
+        extra_args: Vec<Arc<str>>,
+    },
+    Native {
+        executable: String,
+    },
+}
+
 pub struct ProvisionedServer {
-    /// Jar to pass to `java -jar`, relative to the server directory.
-    pub jar: Arc<str>,
-    /// Extra arguments the platform needs before `nogui`, e.g. Forge's generated arg file.
-    pub extra_args: Vec<Arc<str>>,
+    pub target: ServerLaunchTarget,
     /// Build that was resolved, to be written back onto the configuration.
     pub build: Option<Ustr>,
 }
@@ -77,8 +84,10 @@ impl BackendState {
                 .into());
             }
             return Ok(ProvisionedServer {
-                jar: jar.into(),
-                extra_args: Vec::new(),
+                target: ServerLaunchTarget::Java {
+                    jar: jar.into(),
+                    extra_args: Vec::new(),
+                },
                 build: server.build,
             });
         }
@@ -88,6 +97,7 @@ impl BackendState {
         tracker.set_total(1);
 
         let result = match server.platform {
+            ServerPlatform::Pumpkin => self.provision_pumpkin(server_dir, version, server.build, &tracker).await,
             ServerPlatform::Vanilla => self.provision_vanilla(server_dir, version, &tracker).await,
             ServerPlatform::Paper => self.provision_papermc("paper", server_dir, version, &tracker).await,
             ServerPlatform::Purpur => self.provision_purpur(server_dir, version, &tracker).await,
@@ -108,6 +118,23 @@ impl BackendState {
     /// from, so what is offered here is what [`Self::provision_server`] can then fetch. When that
     /// list can't be had every release is returned, and the download says whether it exists.
     pub(crate) async fn server_platform_versions(self: &Arc<Self>, platform: ServerPlatform) -> Option<Arc<[Ustr]>> {
+        if platform == ServerPlatform::Pumpkin {
+            return match self.pumpkin_releases().await {
+                Ok(releases) => {
+                    let mut seen = FxHashSet::default();
+                    Some(
+                        releases
+                            .into_iter()
+                            .filter_map(|release| seen.insert(release.version).then_some(release.version))
+                            .collect(),
+                    )
+                },
+                Err(err) => {
+                    log::warn!("Unable to list PumpkinMC releases: {err}");
+                    None
+                },
+            };
+        }
         let manifest = self.meta.fetch(MinecraftVersionManifestMetadataItem).await.ok()?;
         let releases: Vec<Ustr> = manifest
             .versions
@@ -130,6 +157,7 @@ impl BackendState {
     async fn platform_version_filter(self: &Arc<Self>, platform: ServerPlatform) -> Result<PlatformVersions, String> {
         let client = self.http_client_provider.client();
         match platform {
+            ServerPlatform::Pumpkin => unreachable!("PumpkinMC uses its own release list"),
             ServerPlatform::Vanilla => Ok(PlatformVersions::All),
             ServerPlatform::Paper => {
                 #[derive(serde::Deserialize)]
@@ -229,8 +257,10 @@ impl BackendState {
         self.download_server_file(&download.url, &server_dir.join(&*jar), None, tracker).await?;
 
         Ok(ProvisionedServer {
-            jar,
-            extra_args: Vec::new(),
+            target: ServerLaunchTarget::Java {
+                jar,
+                extra_args: Vec::new(),
+            },
             build: None,
         })
     }
@@ -291,8 +321,10 @@ impl BackendState {
         .await?;
 
         Ok(ProvisionedServer {
-            jar,
-            extra_args: Vec::new(),
+            target: ServerLaunchTarget::Java {
+                jar,
+                extra_args: Vec::new(),
+            },
             build: Some(build.id.to_string().into()),
         })
     }
@@ -324,8 +356,10 @@ impl BackendState {
         self.download_server_file(&url, &server_dir.join(&*jar), None, tracker).await?;
 
         Ok(ProvisionedServer {
-            jar,
-            extra_args: Vec::new(),
+            target: ServerLaunchTarget::Java {
+                jar,
+                extra_args: Vec::new(),
+            },
             build: Some(latest.build.into()),
         })
     }
@@ -394,8 +428,10 @@ impl BackendState {
         self.download_server_file(&url, &server_dir.join(&*jar), None, tracker).await?;
 
         Ok(ProvisionedServer {
-            jar,
-            extra_args: Vec::new(),
+            target: ServerLaunchTarget::Java {
+                jar,
+                extra_args: Vec::new(),
+            },
             build: Some(loader.into()),
         })
     }
@@ -504,7 +540,7 @@ impl BackendState {
         Ok(())
     }
 
-    async fn download_server_file(
+    pub(super) async fn download_server_file(
         self: &Arc<Self>,
         url: &str,
         target: &Path,
@@ -537,7 +573,7 @@ impl BackendState {
 
         // Downloaded to a temporary name so an interrupted download is never mistaken for a
         // complete one on the next launch
-        let partial = target.with_extension("partial");
+        let partial = target.with_file_name(format!("{}.partial", target.file_name().unwrap().to_string_lossy()));
         let mut file = std::fs::File::create(&partial).map_err(|err| format!("Unable to write the server: {err}"))?;
 
         let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
@@ -598,14 +634,18 @@ fn find_installed_forge_like(
 
     if server_dir.join(&args_file).is_file() && patched_server_jars.iter().any(|jar| server_dir.join(jar).is_file()) {
         Some(ProvisionedServer {
-            jar: "".into(),
-            extra_args: vec![format!("@{args_file}").into()],
+            target: ServerLaunchTarget::Java {
+                jar: "".into(),
+                extra_args: vec![format!("@{args_file}").into()],
+            },
             build: Some(loader_version.into()),
         })
     } else if server_dir.join(&legacy_jar).is_file() {
         Some(ProvisionedServer {
-            jar: legacy_jar.as_str().into(),
-            extra_args: Vec::new(),
+            target: ServerLaunchTarget::Java {
+                jar: legacy_jar.as_str().into(),
+                extra_args: Vec::new(),
+            },
             build: Some(loader_version.into()),
         })
     } else {
@@ -697,9 +737,12 @@ mod tests {
 
         let provisioned = find_installed_forge_like(ServerPlatform::NeoForge, &dir, "26.1.2.130")
             .expect("NeoForge 26.x layout should be recognized");
-        assert_eq!(&*provisioned.jar, "");
-        assert_eq!(provisioned.extra_args.len(), 1);
-        assert!(provisioned.extra_args[0].starts_with("@libraries/net/neoforged/neoforge/26.1.2.130/"));
+        let super::ServerLaunchTarget::Java { jar, extra_args } = provisioned.target else {
+            panic!("expected Java launch target");
+        };
+        assert!(jar.is_empty());
+        assert_eq!(extra_args.len(), 1);
+        assert!(extra_args[0].starts_with("@libraries/net/neoforged/neoforge/26.1.2.130/"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

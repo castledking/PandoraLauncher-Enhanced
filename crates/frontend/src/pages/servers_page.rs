@@ -185,7 +185,13 @@ impl Render for ServersPage {
 fn server_menu(server: &InstanceEntry, data: &DataEntities, index: usize) -> impl IntoElement {
     let id = server.id;
     let name = server.name.clone();
-    let folder = server.dot_minecraft_folder.clone();
+    let folder = server
+        .configuration
+        .server
+        .as_ref()
+        .map(|config| config.platform)
+        .unwrap_or_default()
+        .working_directory(&server.dot_minecraft_folder);
     let backend_handle = data.backend_handle.clone();
     let instances = data.instances.clone();
 
@@ -354,6 +360,7 @@ fn render_empty_state(cx: &mut Context<ServersPage>) -> impl IntoElement {
 pub fn platform_icon(platform: ServerPlatform) -> PandoraIcon {
     match platform {
         ServerPlatform::Vanilla => PandoraIcon::Box,
+        ServerPlatform::Pumpkin => PandoraIcon::SquareTerminal,
         ServerPlatform::Paper => PandoraIcon::Feather,
         ServerPlatform::Purpur => PandoraIcon::Zap,
         ServerPlatform::Fabric => PandoraIcon::Layers,
@@ -1114,7 +1121,13 @@ impl TableDelegate for ServerList {
                     }
                 }))
                 .child(Button::new("open-folder").compact().small().icon(PandoraIcon::FolderOpen).on_click({
-                    let folder = server.dot_minecraft_folder.clone();
+                    let folder = server
+                        .configuration
+                        .server
+                        .as_ref()
+                        .map(|config| config.platform)
+                        .unwrap_or_default()
+                        .working_directory(&server.dot_minecraft_folder);
                     move |_, window, cx| {
                         cx.stop_propagation();
                         window.prevent_default();

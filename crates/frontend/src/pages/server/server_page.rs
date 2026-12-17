@@ -209,7 +209,7 @@ impl ServerPage {
 
         let details = server_details(&server, &entry.configuration.minecraft_version);
 
-        let eula_banner = (!server.eula_accepted).then(|| {
+        let eula_banner = (server.platform.uses_java() && !server.eula_accepted).then(|| {
             h_flex()
                 .mx_4()
                 .mb_3()
@@ -281,7 +281,7 @@ impl Page for ServerPage {
         let entry = self.instance.read(cx);
         let id = entry.id;
         let status = entry.status;
-        let folder = entry.dot_minecraft_folder.clone();
+        let folder = self.platform(cx).working_directory(&entry.dot_minecraft_folder);
         let backend_handle = self.data.backend_handle.clone();
 
         let restart = (status == bridge::instance::InstanceStatus::Running).then(|| {
@@ -321,7 +321,11 @@ impl Page for ServerPage {
 
 impl Render for ServerPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(reveal) = crate::component::file_drop::pending_reveal_for_instance(self.instance.read(cx).id, cx) {
+        let platform = self.platform(cx);
+        if platform.uses_java()
+            && let Some(reveal) =
+                crate::component::file_drop::pending_reveal_for_instance(self.instance.read(cx).id, cx)
+        {
             if self.subpage.tab() != ServerTab::Content {
                 self.subpage = Self::create_subpage(ServerTab::Content, &self.instance, &self.data, window, cx);
             }
@@ -336,11 +340,21 @@ impl Render for ServerPage {
             }
         }
 
-        let platform = self.platform(cx);
         let content_type = Self::content_type(platform);
 
-        // Every server has datapacks, so every server has a content tab; Vanilla's holds only those
-        let tabs = vec![ServerTab::Console, ServerTab::Content, ServerTab::Properties, ServerTab::Settings];
+        let tabs = if platform.uses_java() {
+            vec![
+                ServerTab::Console,
+                ServerTab::Content,
+                ServerTab::Properties,
+                ServerTab::Settings,
+            ]
+        } else {
+            vec![ServerTab::Console, ServerTab::Settings]
+        };
+        if !tabs.contains(&self.subpage.tab()) {
+            self.switch_tab(ServerTab::Console, window, cx);
+        }
 
         let current = self.subpage.tab();
         let selected_index = tabs.iter().position(|tab| *tab == current).unwrap_or(0);

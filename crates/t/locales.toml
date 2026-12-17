@@ -5962,6 +5962,18 @@ en = "Runs Forge mods. Use this to host a Forge modpack."
 [server.platform.neoforge_desc]
 en = "Runs NeoForge mods. Use this to host a NeoForge modpack."
 
+[server.platform.pumpkin_desc]
+en = "Native Rust server for Minecraft Java Edition. Uses its own worlds and configuration."
+[server.platform.pumpkin_versions_error]
+en = "Could not load PumpkinMC releases. Try again or choose another server software."
+[server.platform.pumpkin_unavailable]
+en = "No verified PumpkinMC builds were found for this system."
+[server.platform.pumpkin_separate_worlds]
+en = "PumpkinMC and Java-based server software use separate folders. Switching leaves both sets of worlds and settings in place."
+[server.platform.pumpkin_settings]
+en = "PumpkinMC configuration"
+[server.platform.pumpkin_settings_desc]
+en = "Use Open folder to edit pumpkin.toml. Restart the server to apply changes."
 [server.create.title]
 en = "New Server"
 [server.create.action]

@@ -1,5 +1,6 @@
 mod list;
 mod provision;
+mod pumpkin;
 mod sync;
 
 use std::{
@@ -63,6 +64,7 @@ impl ServerConsole {
 #[derive(Default)]
 pub struct ServerRegistry {
     servers: Mutex<FxHashMap<InstanceID, RunningServer>>,
+    pumpkin_releases: tokio::sync::Mutex<Option<(std::time::Instant, Vec<pumpkin::PumpkinRelease>)>>,
     consoles: Mutex<FxHashMap<InstanceID, ServerConsole>>,
     pending_restarts: Mutex<FxHashMap<InstanceID, u64>>,
     next_restart_token: std::sync::atomic::AtomicU64,
@@ -131,19 +133,29 @@ impl BackendState {
             return;
         };
 
-        // The global defaults from the Java settings page apply to servers just as they do to
-        // client instances, unless the server overrides them
+        let uses_java = server.platform.uses_java();
         let mut configuration = configuration;
-        crate::launch::apply_global_launch_defaults(&mut configuration, self.config.lock().get());
+        if uses_java {
+            crate::launch::apply_global_launch_defaults(&mut configuration, self.config.lock().get());
+        }
 
-        if !server.eula_accepted {
+        if uses_java && !server.eula_accepted {
             modal_action
                 .set_finished_with_error("The Minecraft EULA has to be accepted before this server can start".into());
             return;
         }
 
-        _ = std::fs::create_dir_all(&server_dir);
-        write_eula(&server_dir);
+        let server_dir = server.platform.working_directory(&server_dir);
+        if let Err(err) = std::fs::create_dir_all(&server_dir) {
+            modal_action.set_finished_with_error(format!("Unable to create the server folder: {err}").into());
+            return;
+        }
+        if uses_java {
+            write_eula(&server_dir);
+        } else if let Err(err) = pumpkin::prepare_config(&server_dir) {
+            modal_action.set_finished_with_error(err.into());
+            return;
+        }
 
         let provisioned = match self.provision_server(&server_dir, &configuration, &modal_action).await {
             Ok(provisioned) => provisioned,
@@ -168,55 +180,66 @@ impl BackendState {
         // Expands any modpacks in mods/ into their individual mods, exactly as a client launch
         // does. File syncing is deliberately skipped: it carries options and client state that a
         // server has no use for.
-        self.prelaunch_setup_mods(id, &modal_action).await;
+        if uses_java {
+            self.prelaunch_setup_mods(id, &modal_action).await;
+        }
 
         let launch_tracker = modal_action.push_tracker("Starting server".into());
 
-        let jar_path = (!provisioned.jar.is_empty()).then(|| server_dir.join(&*provisioned.jar));
-        let java = match self
-            .resolve_server_java_binary(&configuration, jar_path.as_deref(), Some(&modal_action))
-            .await
-        {
-            Ok(java) => java,
-            Err(err) => {
-                launch_tracker.set_finished(ProgressTrackerFinishType::from_err(true));
-                self.undo_server_prelaunch(id);
-                modal_action.set_finished_with_error(err.into());
-                return;
+        let mut command = match provisioned.target {
+            provision::ServerLaunchTarget::Native { executable } => {
+                PandoraCommand::new(server_dir.join(executable).into_os_string())
+            },
+            provision::ServerLaunchTarget::Java { jar, extra_args } => {
+                let jar_path = (!jar.is_empty()).then(|| server_dir.join(&*jar));
+                let java = match self
+                    .resolve_server_java_binary(&configuration, jar_path.as_deref(), Some(&modal_action))
+                    .await
+                {
+                    Ok(java) => java,
+                    Err(err) => {
+                        launch_tracker.set_finished(ProgressTrackerFinishType::from_err(true));
+                        self.undo_server_prelaunch(id);
+                        modal_action.set_finished_with_error(err.into());
+                        return;
+                    },
+                };
+
+                let mut command = PandoraCommand::new(java.into_os_string());
+
+                if let Some(memory) = &configuration.memory
+                    && memory.enabled
+                {
+                    command.arg(std::ffi::OsString::from(format!("-Xms{}M", memory.min)));
+                    command.arg(std::ffi::OsString::from(format!("-Xmx{}M", memory.max)));
+                }
+
+                if let Some(jvm_flags) = &configuration.jvm_flags
+                    && jvm_flags.enabled
+                {
+                    let split = shell_words::split(&jvm_flags.flags)
+                        .unwrap_or_else(|_| jvm_flags.flags.split_whitespace().map(|flag| flag.to_string()).collect());
+                    for flag in split {
+                        command.arg(std::ffi::OsString::from(flag));
+                    }
+                }
+
+                for arg in &extra_args {
+                    command.arg(std::ffi::OsString::from(&**arg));
+                }
+
+                if !jar.is_empty() {
+                    command.arg(std::ffi::OsString::from("-jar"));
+                    command.arg(std::ffi::OsString::from(&*jar));
+                }
+
+                // Servers have no use for the built-in GUI, and it costs memory
+                command.arg(std::ffi::OsString::from("nogui"));
+
+                command
             },
         };
-
-        let mut command = PandoraCommand::new(java.into_os_string());
         command.current_dir(&server_dir);
-
-        if let Some(memory) = &configuration.memory
-            && memory.enabled
-        {
-            command.arg(std::ffi::OsString::from(format!("-Xms{}M", memory.min)));
-            command.arg(std::ffi::OsString::from(format!("-Xmx{}M", memory.max)));
-        }
-
-        if let Some(jvm_flags) = &configuration.jvm_flags
-            && jvm_flags.enabled
-        {
-            let split = shell_words::split(&jvm_flags.flags)
-                .unwrap_or_else(|_| jvm_flags.flags.split_whitespace().map(|flag| flag.to_string()).collect());
-            for flag in split {
-                command.arg(std::ffi::OsString::from(flag));
-            }
-        }
-
-        for arg in &provisioned.extra_args {
-            command.arg(std::ffi::OsString::from(&**arg));
-        }
-
-        if !provisioned.jar.is_empty() {
-            command.arg(std::ffi::OsString::from("-jar"));
-            command.arg(std::ffi::OsString::from(&*provisioned.jar));
-        }
-
-        // Servers have no use for the built-in GUI, and it costs memory
-        command.arg(std::ffi::OsString::from("nogui"));
 
         // The console draws colours, but a server only prints them when its environment says
         // something will: Paper strips a plugin's colours unless COLORTERM is set, which it
@@ -266,14 +289,19 @@ impl BackendState {
                 let mut startup_done = false;
                 let mut first_error_line: Option<String> = None;
                 while let Some(message) = output.recv().await {
-                    let message = normalize_server_line(message);
+                    let message = if uses_java {
+                        normalize_server_line(message)
+                    } else {
+                        normalize_pumpkin_line(message)
+                    };
 
                     if !startup_done {
                         for line in message.text.iter() {
-                            if let Some(detected) = parse_server_runtime_line(line) {
+                            if uses_java && let Some(detected) = parse_server_runtime_line(line) {
                                 this.apply_detected_server_runtime(id, detected);
                             }
-                            if !reported_startup_error
+                            if uses_java
+                                && !reported_startup_error
                                 && let Some(startup_error) =
                                     parse_server_startup_error(line, || this.configured_server_port(id))
                             {
@@ -296,12 +324,15 @@ impl BackendState {
                                     first_error_line = Some(trimmed.chars().take(240).collect());
                                 }
                             }
-                            if line.contains("Done (") && line.contains("For help, type") {
+                            if (uses_java && line.contains("Done (") && line.contains("For help, type"))
+                                || (!uses_java && line.contains("Server is now running"))
+                            {
                                 startup_done = true;
                                 break;
                             }
                         }
-                    } else if !reported_startup_error
+                    } else if uses_java
+                        && !reported_startup_error
                         && message.text.iter().any(|line| line.contains("FAILED TO BIND TO PORT"))
                     {
                         reported_startup_error = true;
@@ -627,11 +658,14 @@ impl BackendState {
         }
 
         let target = software_switched(&current, platform, version);
+        let server_dir = platform.working_directory(&server_dir);
 
         // Provisioned the way a start would, global Java defaults included, since Forge and
         // NeoForge run their installer with that Java
         let mut provision_configuration = target.clone();
-        crate::launch::apply_global_launch_defaults(&mut provision_configuration, self.config.lock().get());
+        if platform.uses_java() {
+            crate::launch::apply_global_launch_defaults(&mut provision_configuration, self.config.lock().get());
+        }
 
         _ = std::fs::create_dir_all(&server_dir);
         let provisioned = match self.provision_server(&server_dir, &provision_configuration, &modal_action).await {
@@ -641,6 +675,13 @@ impl BackendState {
                 return;
             },
         };
+
+        if !platform.uses_java()
+            && let Err(err) = pumpkin::prepare_config(&server_dir)
+        {
+            modal_action.set_finished_with_error(err.into());
+            return;
+        }
 
         if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
             // Only what the switch decides is written, so settings changed meanwhile are kept
@@ -686,11 +727,10 @@ impl BackendState {
     }
 
     fn server_dir(&self, id: InstanceID) -> Option<Arc<Path>> {
-        self.instance_state
-            .read()
-            .instances
-            .get(id)
-            .map(|instance| instance.dot_minecraft_path.clone())
+        let state = self.instance_state.read();
+        let instance = state.instances.get(id)?;
+        let platform = instance.configuration.get_ref().server.as_ref()?.platform;
+        platform.uses_java().then(|| instance.dot_minecraft_path.clone())
     }
 
     /// Picks the Java runtime for a server. Honours an explicit `jvm_binary` override; otherwise
@@ -1031,7 +1071,7 @@ fn classify_plugin_software(raw: &str) -> Option<(String, DetectedSoftwareKind)>
     if !is_valid_software_name(trimmed) {
         return None;
     }
-    if let Some(known) = ServerPlatform::from_name(trimmed) {
+    if let Some(known) = ServerPlatform::from_name(trimmed).filter(|platform| platform.uses_java()) {
         Some((known.pretty_name().to_string(), DetectedSoftwareKind::Known(known)))
     } else {
         Some((trimmed.to_string(), DetectedSoftwareKind::PluginFork))
@@ -1293,23 +1333,48 @@ fn normalize_server_line(message: GameOutputMsg) -> GameOutputMsg {
     }
 }
 
-fn split_server_log_prefix(line: &str) -> Option<(bridge::game_output::GameOutputLogLevel, &str)> {
-    let is_clock = |text: &str| {
-        let bytes = text.as_bytes();
-        bytes.len() == 8
-            && bytes[2] == b':'
-            && bytes[5] == b':'
-            && bytes
-                .iter()
-                .enumerate()
-                .all(|(index, byte)| index == 2 || index == 5 || byte.is_ascii_digit())
+/// Pumpkin's tracing output uses a bare clock and padded level, often wrapped in ANSI colors.
+fn normalize_pumpkin_line(mut message: GameOutputMsg) -> GameOutputMsg {
+    let Some(first) = message.text.first() else {
+        return message;
     };
+    let clean = strip_ansi_escapes(first);
+    let mut fields = clean.trim_start().splitn(2, char::is_whitespace);
+    let timestamp = fields.next().unwrap_or_default();
+    let body = if is_log_clock(timestamp) {
+        fields.next().unwrap_or_default().trim_start()
+    } else {
+        clean.trim_start()
+    };
+    if let Some((level, rest)) = body.split_once(char::is_whitespace)
+        && let Some(level) = parse_log_level(level)
+    {
+        message.level = level;
+        let mut lines = message.text.to_vec();
+        lines[0] = rest.trim_start().into();
+        message.text = lines.into();
+    }
+    message
+}
+
+fn is_log_clock(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    bytes.len() == 8
+        && bytes[2] == b':'
+        && bytes[5] == b':'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 2 || index == 5 || byte.is_ascii_digit())
+}
+
+fn split_server_log_prefix(line: &str) -> Option<(bridge::game_output::GameOutputLogLevel, &str)> {
     let after_bracket = line.strip_prefix('[')?;
     let (head, rest) = after_bracket.split_once(']')?;
 
     // Paper and Spigot: "[13:25:05 INFO]: message"
     if let Some((time, level)) = head.split_once(' ')
-        && is_clock(time)
+        && is_log_clock(time)
     {
         let rest = rest
             .strip_prefix(": ")
@@ -1320,7 +1385,7 @@ fn split_server_log_prefix(line: &str) -> Option<(bridge::game_output::GameOutpu
     }
 
     // log4j's default, used by vanilla, Fabric and Forge: "[13:25:05] [Server thread/INFO]: message"
-    if is_clock(head) {
+    if is_log_clock(head) {
         let rest = rest.trim_start().strip_prefix('[')?;
         let (thread_and_level, rest) = rest.split_once(']')?;
         let level = thread_and_level.rsplit_once('/').map_or(thread_and_level, |(_, level)| level);
@@ -1380,6 +1445,10 @@ impl BackendState {
         custom_jar: Option<PathBuf>,
         modal_action: ModalAction,
     ) -> Option<PathBuf> {
+        if !platform.uses_java() && (custom_jar.is_some() || generate_from.is_some()) {
+            modal_action.set_finished_with_error("PumpkinMC requires a standalone server without a custom JAR".into());
+            return None;
+        }
         let loader = platform.loader();
 
         let mut server = schema::server::ServerConfiguration::new(platform);
@@ -1424,7 +1493,7 @@ impl BackendState {
         // anything tries to write a jar or server.properties into it
         _ = std::fs::create_dir_all(instance_dir.join(".minecraft"));
 
-        if eula_accepted {
+        if platform.uses_java() && eula_accepted {
             write_eula(&instance_dir.join(".minecraft"));
         }
 
@@ -1436,7 +1505,17 @@ impl BackendState {
         }
 
         // The players from Settings > Servers are opped and whitelisted before it first starts
-        self.apply_server_defaults(&instance_dir.join(".minecraft")).await;
+        if platform.uses_java() {
+            self.apply_server_defaults(&instance_dir.join(".minecraft")).await;
+        } else {
+            let folder = platform.working_directory(&instance_dir.join(".minecraft"));
+            if let Err(err) = std::fs::create_dir_all(&folder)
+                .map_err(|err| err.to_string())
+                .and_then(|()| pumpkin::prepare_config(&folder))
+            {
+                self.send.send_warning(format!("Unable to prepare the PumpkinMC folder: {err}"));
+            }
+        }
 
         let Some(generate_from) = generate_from else {
             modal_action.set_finished();

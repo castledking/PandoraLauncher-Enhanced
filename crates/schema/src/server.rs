@@ -6,7 +6,7 @@ use ustr::Ustr;
 use crate::{loader::Loader, modrinth::ModrinthLoader};
 
 /// What a server instance runs. Mirrors [`Loader`] for the modded platforms, and adds the
-/// plugin-based platforms that have no client-side equivalent.
+/// server-only platforms that have no client-side equivalent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, strum::EnumIter, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ServerPlatform {
@@ -20,6 +20,7 @@ pub enum ServerPlatform {
     Forge,
     #[serde(alias = "NeoForge")]
     NeoForge,
+    Pumpkin,
     #[default]
     #[serde(other, alias = "Vanilla")]
     Vanilla,
@@ -29,6 +30,7 @@ impl ServerPlatform {
     pub fn pretty_name(self) -> &'static str {
         match self {
             ServerPlatform::Vanilla => "Vanilla",
+            ServerPlatform::Pumpkin => "PumpkinMC",
             ServerPlatform::Paper => "Paper",
             ServerPlatform::Purpur => "Purpur",
             ServerPlatform::Fabric => "Fabric",
@@ -40,6 +42,7 @@ impl ServerPlatform {
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
             "Vanilla" | "vanilla" => Some(Self::Vanilla),
+            "PumpkinMC" | "Pumpkin" | "pumpkin" => Some(Self::Pumpkin),
             "Paper" | "paper" => Some(Self::Paper),
             "Purpur" | "purpur" => Some(Self::Purpur),
             "Fabric" | "fabric" => Some(Self::Fabric),
@@ -53,11 +56,23 @@ impl ServerPlatform {
     /// [`Loader::Paper`], since Purpur runs Paper plugins.
     pub fn loader(self) -> Loader {
         match self {
-            ServerPlatform::Vanilla => Loader::Vanilla,
+            ServerPlatform::Vanilla | ServerPlatform::Pumpkin => Loader::Vanilla,
             ServerPlatform::Paper | ServerPlatform::Purpur => Loader::Paper,
             ServerPlatform::Fabric => Loader::Fabric,
             ServerPlatform::Forge => Loader::Forge,
             ServerPlatform::NeoForge => Loader::NeoForge,
+        }
+    }
+
+    pub fn uses_java(self) -> bool {
+        self != Self::Pumpkin
+    }
+
+    /// Keep worlds and configuration separate when switching between Pumpkin and Java servers.
+    pub fn working_directory(self, game_dir: &std::path::Path) -> std::path::PathBuf {
+        match self {
+            Self::Pumpkin => game_dir.join("pumpkin"),
+            _ => game_dir.to_path_buf(),
         }
     }
 
@@ -74,7 +89,7 @@ impl ServerPlatform {
     /// is a Paper fork, so Purpur searches as Paper.
     pub fn modrinth_loader(self) -> ModrinthLoader {
         match self {
-            ServerPlatform::Vanilla => ModrinthLoader::Unknown,
+            ServerPlatform::Vanilla | ServerPlatform::Pumpkin => ModrinthLoader::Unknown,
             ServerPlatform::Paper | ServerPlatform::Purpur => ModrinthLoader::Paper,
             ServerPlatform::Fabric => ModrinthLoader::Fabric,
             ServerPlatform::Forge => ModrinthLoader::Forge,
@@ -82,10 +97,9 @@ impl ServerPlatform {
         }
     }
 
-    /// Whether a build number has to be resolved from the platform's API before the server jar
-    /// can be downloaded.
+    /// Whether the provider resolves a separate build identifier for the server download.
     pub fn needs_build(self) -> bool {
-        matches!(self, ServerPlatform::Paper | ServerPlatform::Purpur)
+        matches!(self, Self::Paper | Self::Purpur | Self::Pumpkin)
     }
 
     /// Forge and NeoForge ship an installer that has to be run to produce the launchable server.
@@ -169,7 +183,10 @@ impl ServerConfiguration {
 
     /// The custom jar to launch, if one is picked and switched on.
     pub fn active_custom_jar(&self) -> Option<&str> {
-        self.custom_jar.as_ref().filter(|jar| jar.enabled).map(|jar| &*jar.file)
+        self.custom_jar
+            .as_ref()
+            .filter(|jar| self.platform.uses_java() && jar.enabled)
+            .map(|jar| &*jar.file)
     }
 
     /// The software name to display in the UI: the name reported by the running server when it

@@ -496,6 +496,9 @@ impl ServerSettingsSubpage {
         let mut notes: Vec<(bool, SharedString)> = Vec::new();
         if changed {
             let picked_name = picked_platform.pretty_name();
+            if current_platform.uses_java() != picked_platform.uses_java() {
+                notes.push((true, t::server::platform::pumpkin_separate_worlds().into()));
+            }
             if is_running {
                 notes.push((true, t::server::software::stop_first().into()));
             }
@@ -956,13 +959,22 @@ impl Render for ServerSettingsSubpage {
                     .max_w(px(760.0))
                     .gap_4()
                     .p_4()
-                    .child(eula)
+                    .when(server.platform.uses_java(), |view| view.child(eula))
                     .children(software)
-                    .child(jar)
-                    .child(resources)
-                    .child(java)
+                    .when_else(
+                        server.platform.uses_java(),
+                        |view| view.child(jar).child(resources).child(java),
+                        |view| {
+                            view.child(card(
+                                PandoraIcon::Settings,
+                                t::server::platform::pumpkin_settings(),
+                                t::server::platform::pumpkin_settings_desc(),
+                                cx,
+                            ))
+                        },
+                    )
                     .child(behaviour)
-                    .children(sync)
+                    .when(server.platform.uses_java(), |view| view.children(sync))
                     .child(danger),
             )
             .into_any_element()

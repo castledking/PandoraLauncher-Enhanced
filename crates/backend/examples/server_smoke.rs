@@ -2,7 +2,7 @@
 //! console, edit server.properties, then stop it. Downloads a real server jar and Java runtime, so
 //! it is an example rather than a test.
 //!
-//! cargo run -p backend --example server_smoke -- [paper|purpur|vanilla|fabric] [minecraft version]
+//! cargo run -p backend --example server_smoke -- [paper|purpur|vanilla|fabric|pumpkin] [minecraft version]
 //!
 //! `custom [minecraft version]` instead creates a Paper server that runs a jar the user supplied
 //! (the vanilla jar, fetched from Mojang), and checks that jar is what starts.
@@ -51,18 +51,22 @@ fn main() {
     } else {
         first.and_then(|name| ServerPlatform::from_name(&name)).unwrap_or(ServerPlatform::Paper)
     };
-    let version = args.next().unwrap_or_else(|| "1.21.1".into());
+    let version = args.next().unwrap_or_else(|| if platform.uses_java() { "1.21.1" } else { "26.4" }.into());
 
     // Sync mode never starts a server, so it gets its own folder and can run alongside the others
-    let launcher_dir = std::env::temp_dir().join(if sync_mode {
-        "pandora_server_smoke_sync"
-    } else if switch_mode {
-        "pandora_server_smoke_switch"
-    } else if custom_mode {
-        "pandora_server_smoke_custom"
+    let launcher_dir = if !platform.uses_java() {
+        std::env::temp_dir().join(format!("pandora-pumpkin-smoke-{}", uuid::Uuid::new_v4()))
     } else {
-        "pandora_server_smoke"
-    });
+        std::env::temp_dir().join(if sync_mode {
+            "pandora_server_smoke_sync"
+        } else if switch_mode {
+            "pandora_server_smoke_switch"
+        } else if custom_mode {
+            "pandora_server_smoke_custom"
+        } else {
+            "pandora_server_smoke"
+        })
+    };
     _ = std::fs::create_dir_all(&launcher_dir);
     println!("launcher dir: {}", launcher_dir.display());
 
@@ -72,7 +76,14 @@ fn main() {
     let (backend_recv, backend_handle, mut frontend_recv, frontend_handle) = bridge::handle::create_pair();
     let quit = QuitCoordinator::new(Box::new(|| {}));
 
-    backend::start(runtime, launcher_dir.clone().into(), frontend_handle, backend_handle.clone(), backend_recv, quit);
+    backend::start(
+        runtime,
+        launcher_dir.clone().into(),
+        frontend_handle,
+        backend_handle.clone(),
+        backend_recv,
+        quit,
+    );
 
     let name = if sync_mode {
         format!("smoke-generated-{version}")
@@ -239,6 +250,12 @@ fn main() {
         Box::new(move || seen.lock().unwrap().server_id.is_some())
     });
     let id = seen.lock().unwrap().server_id.unwrap();
+
+    if platform == ServerPlatform::Pumpkin {
+        run_pumpkin_scenario(&backend_handle, &helper, id, &launcher_dir, &name, &version);
+        println!("ALL OK");
+        return;
+    }
 
     let server_dir: PathBuf = launcher_dir.join("servers").join(&name).join(".minecraft");
     assert!(server_dir.join("eula.txt").is_file(), "eula.txt should exist once the EULA is accepted");
@@ -596,7 +613,10 @@ fn run_switch_scenario(
         ServerPlatform::NeoForge,
     ] {
         let (send, recv) = tokio::sync::oneshot::channel();
-        backend_handle.send(MessageToBackend::GetServerPlatformVersions { platform, channel: send });
+        backend_handle.send(MessageToBackend::GetServerPlatformVersions {
+            platform,
+            channel: send,
+        });
         let versions = helper.block_on(recv).unwrap().expect("version list");
         let has = |version: &str| versions.iter().any(|candidate| candidate.as_str() == version);
         println!(
@@ -614,6 +634,7 @@ fn run_switch_scenario(
             ServerPlatform::Fabric => assert!(has("1.21.1") && !has("1.12.2")),
             ServerPlatform::Forge => assert!(has("1.20.1") && has("1.12.2")),
             ServerPlatform::NeoForge => assert!(has("1.21.1") && has("1.20.4") && !has("1.19.2")),
+            ServerPlatform::Pumpkin => unreachable!("checked in its own scenario"),
         }
     }
 
@@ -679,7 +700,10 @@ fn run_switch_scenario(
             let seen = seen.lock().unwrap();
             seen.configuration.as_ref().is_some_and(|configuration| {
                 configuration.minecraft_version == "1.21.1"
-                    && configuration.server.as_ref().is_some_and(|server| server.platform == ServerPlatform::Fabric)
+                    && configuration
+                        .server
+                        .as_ref()
+                        .is_some_and(|server| server.platform == ServerPlatform::Fabric)
             })
         })
     });
@@ -728,12 +752,15 @@ fn run_switch_scenario(
     let start = Instant::now();
     while !done {
         assert!(start.elapsed() < Duration::from_secs(300), "the server never finished starting");
-        let message = helper.block_on(async {
-            tokio::time::timeout(Duration::from_secs(5), live.recv()).await.ok().flatten()
-        });
+        let message =
+            helper.block_on(async { tokio::time::timeout(Duration::from_secs(5), live.recv()).await.ok().flatten() });
         if let Some(message) = message {
             done = message.text.iter().any(|line| line.contains("Done ("));
-            if message.text.iter().any(|line| line.contains("Fabric") || line.contains("Loading Minecraft")) {
+            if message
+                .text
+                .iter()
+                .any(|line| line.contains("Fabric") || line.contains("Loading Minecraft"))
+            {
                 println!("  console: {}", message.text.join(" | "));
             }
         }
@@ -862,4 +889,139 @@ fn run_sync_scenario(
     assert!(shared.selected && shared.already_on_server);
     assert!(plan.version_mismatch.is_none() && plan.loader_mismatch.is_none());
     println!("  ok: plan matches");
+}
+
+/// Boots a fresh official native server twice using the normal backend messages.
+fn run_pumpkin_scenario(
+    backend: &bridge::handle::BackendHandle,
+    runtime: &tokio::runtime::Runtime,
+    id: InstanceID,
+    launcher_dir: &std::path::Path,
+    name: &str,
+    version: &str,
+) {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    let (send, versions) = tokio::sync::oneshot::channel();
+    backend.send(MessageToBackend::GetServerPlatformVersions {
+        platform: ServerPlatform::Pumpkin,
+        channel: send,
+    });
+    assert!(runtime.block_on(versions).unwrap().unwrap().iter().any(|v| v.as_str() == version));
+
+    let game = launcher_dir.join("servers").join(name).join(".minecraft");
+    assert!(!game.join("eula.txt").exists());
+    let folder = ServerPlatform::Pumpkin.working_directory(&game);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let path = folder.join("pumpkin.toml");
+    let mut config = std::fs::read_to_string(&path).unwrap().parse::<toml_edit::DocumentMut>().unwrap();
+    config["networking"]["java"]["address"] = toml_edit::value(address.to_string());
+    config["telemetry"]["enabled"] = toml_edit::value(false);
+    std::fs::write(&path, config.to_string()).unwrap();
+    drop(listener);
+
+    let (send, console) = tokio::sync::oneshot::channel();
+    backend.send(MessageToBackend::SubscribeServerConsole { id, channel: send });
+    let (_, mut console) = runtime.block_on(console).unwrap();
+    let mut wait_console = |needle: &str| {
+        runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(120), async {
+                loop {
+                    let message = console.recv().await.expect("console closed");
+                    for line in message.text.iter() {
+                        println!("{line}");
+                    }
+                    if message.text.iter().any(|line| line.to_ascii_lowercase().contains(needle)) {
+                        break;
+                    }
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("missing console message {needle:?}"));
+        })
+    };
+
+    let mut executable = None;
+    for boot in 0..2 {
+        let modal = ModalAction::default();
+        backend.send(MessageToBackend::StartServer {
+            id,
+            modal_action: modal.clone(),
+        });
+        let started = Instant::now();
+        while modal.get_finished_at().is_none() {
+            assert!(started.elapsed() < Duration::from_secs(300), "PumpkinMC launch timed out");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(modal.get_error_message().is_none(), "{:?}", modal.get_error_message());
+        wait_console("server is now running");
+
+        // A Minecraft status handshake with a short ASCII host, followed by the status request.
+        let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(2)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let host = b"localhost";
+        let mut request = vec![(host.len() + 6) as u8, 0, 0, host.len() as u8];
+        request.extend(host);
+        request.extend(address.port().to_be_bytes());
+        request.extend([1, 1, 0]);
+        stream.write_all(&request).unwrap();
+        let varint = |stream: &mut TcpStream| {
+            let mut value = 0;
+            for shift in (0..35).step_by(7) {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                value |= usize::from(byte[0] & 127) << shift;
+                if byte[0] & 128 == 0 {
+                    return value;
+                }
+            }
+            panic!("invalid Minecraft VarInt")
+        };
+        assert!(varint(&mut stream) < 1024 * 1024);
+        assert_eq!(varint(&mut stream), 0);
+        let len = varint(&mut stream);
+        assert!(len < 1024 * 1024);
+        let mut status = vec![0; len];
+        stream.read_exact(&mut status).unwrap();
+        let status: serde_json::Value = serde_json::from_slice(&status).unwrap();
+        assert!(status["version"]["name"].as_str().unwrap().contains(version));
+        drop(stream);
+
+        let file = std::fs::read_dir(&folder)
+            .unwrap()
+            .filter_map(Result::ok)
+            .find(|entry| entry.file_name().to_string_lossy().contains("-pumpkin-"))
+            .expect("official Pumpkin executable")
+            .path();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_ne!(file.metadata().unwrap().permissions().mode() & 0o111, 0);
+        }
+        if boot == 0 {
+            executable = Some((file.clone(), file.metadata().unwrap().modified().unwrap()));
+        } else {
+            assert_eq!(executable, Some((file.clone(), file.metadata().unwrap().modified().unwrap())));
+        }
+
+        backend.send(MessageToBackend::SendServerCommand {
+            id,
+            command: "tps".into(),
+        });
+        wait_console("> tps");
+        wait_console("tps:");
+        backend.send(MessageToBackend::StopServer { id });
+        let stopped = Instant::now();
+        while TcpStream::connect_timeout(&address, Duration::from_millis(200)).is_ok() {
+            assert!(stopped.elapsed() < Duration::from_secs(90), "Pumpkin's listener remained open");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        wait_console("the server has stopped");
+        // Allow the launcher to collect the exited process before the restart.
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(folder.join("world").is_dir());
+        assert!(std::fs::read_to_string(&path).unwrap().contains(&address.to_string()));
+    }
 }

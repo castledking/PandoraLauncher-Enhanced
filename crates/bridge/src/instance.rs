@@ -210,7 +210,7 @@ impl InstancePath {
 
 impl ContentSummary {
     pub fn is_unknown(summary: &Arc<Self>) -> bool {
-        Arc::ptr_eq(summary, &*UNKNOWN_CONTENT_SUMMARY)
+        matches!(summary.extra, ContentType::Unknown)
     }
 }
 

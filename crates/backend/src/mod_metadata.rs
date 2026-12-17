@@ -546,8 +546,16 @@ impl ModMetadataManager {
         extension: Option<&OsStr>,
         allow_children: bool,
     ) -> Arc<ContentSummary> {
+        // The file's source can still be resolved by hash even if its metadata is unreadable.
+        let unknown = || {
+            Arc::new(ContentSummary {
+                hash,
+                filesize,
+                ..(**UNKNOWN_CONTENT_SUMMARY).clone()
+            })
+        };
         let Ok(archive) = file.read_zip() else {
-            return UNKNOWN_CONTENT_SUMMARY.clone();
+            return unknown();
         };
 
         let can_be_zip = extension.is_none() || extension == Some(OsStr::new("zip"));
@@ -623,7 +631,7 @@ impl ModMetadataManager {
             });
         }
 
-        UNKNOWN_CONTENT_SUMMARY.clone()
+        unknown()
     }
 
     fn load_fabric_mod<R: rc_zip_sync::HasCursor>(

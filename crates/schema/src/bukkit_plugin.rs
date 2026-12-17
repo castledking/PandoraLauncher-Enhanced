@@ -1,9 +1,8 @@
 //! Minimal reader for Bukkit/Paper plugin descriptors.
 //!
-//! `plugin.yml` and `paper-plugin.yml` are small, mostly-scalar YAML documents. Rather than pull
-//! in a full YAML parser (and risk choking on the arbitrary user-authored config that ships inside
-//! these jars), this walks the lines and picks out the handful of top-level keys the content list
-//! actually displays. Anything nested or malformed is ignored.
+//! `plugin.yml` and `paper-plugin.yml` are usually small, mostly-scalar YAML documents. Some
+//! generated descriptors use JSON, which is also valid YAML. Both paths read the top-level keys
+//! the content list displays.
 
 use once_cell::sync::Lazy;
 use serde::Deserialize;
@@ -58,9 +57,15 @@ impl BukkitPluginDescriptor {
 
 /// Parses the top-level scalar keys out of a plugin descriptor.
 ///
-/// Deliberately line-based: block mappings (`commands:` followed by indented children) and flow
-/// sequences other than `authors` are skipped rather than interpreted.
+/// For block-style YAML, nested mappings such as `commands` and sequences other than `authors`
+/// are skipped.
 pub fn parse_bukkit_plugin_descriptor(source: &str) -> Option<BukkitPluginDescriptor> {
+    let source = source.trim_start_matches('\u{feff}');
+    if source.trim_start().starts_with('{') {
+        let descriptor: BukkitPluginDescriptor = serde_json::from_str(source).ok()?;
+        return descriptor.name.is_some().then_some(descriptor);
+    }
+
     let mut descriptor = BukkitPluginDescriptor::default();
 
     for raw_line in source.lines() {

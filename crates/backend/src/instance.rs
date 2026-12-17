@@ -1579,6 +1579,72 @@ fn load_servers_summary(
 }
 
 #[cfg(test)]
+mod installed_content_tests {
+    use std::io::{Cursor, Write};
+
+    use bridge::instance::ContentType;
+    use schema::content::ContentSource;
+    use sha1::{Digest, Sha1};
+
+    use super::*;
+
+    #[test]
+    fn installed_paper_jars_keep_their_modrinth_source_after_reload() {
+        let root = std::env::temp_dir().join(format!("pandora-installed-content-{}", uuid::Uuid::new_v4()));
+        let plugins = root.join("plugins");
+        std::fs::create_dir_all(&plugins).unwrap();
+        std::fs::create_dir(root.join("sources")).unwrap();
+        let source = ContentSource::ModrinthProject { project_id: "example-paper".into() };
+        let manager = ModMetadataManager::load(root.clone().into(), root.clone().into());
+        let descriptor = br#"{"name":"example-paper","version":"2.7.3","authors":["Example"]}"#;
+
+        for (filename, descriptor) in [
+            ("example-paper.jar", Some(descriptor.as_slice())),
+            ("unknown-paper.jar", None),
+        ] {
+            let mut archive = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            let options = zip::write::SimpleFileOptions::default();
+            archive.start_file("pack/pack.mcmeta", options).unwrap();
+            archive
+                .write_all(br#"{"pack":{"pack_format":61,"description":"Example"}}"#)
+                .unwrap();
+            if let Some(descriptor) = descriptor {
+                archive.start_file("paper-plugin.yml", options).unwrap();
+                archive.write_all(descriptor).unwrap();
+            }
+            let bytes = archive.finish().unwrap().into_inner();
+            std::fs::write(plugins.join(filename), &bytes).unwrap();
+            manager.set_content_source(Sha1::digest(&bytes).into(), source.clone());
+        }
+        manager.write_changes();
+
+        let manager = Arc::new(ModMetadataManager::load(root.clone().into(), root.clone().into()));
+        let scan = |filename| {
+            create_instance_content_summary(
+                &plugins,
+                ContentFolder::Plugins,
+                SafePath::new(filename).unwrap(),
+                &manager,
+                Loader::Paper,
+                Ustr::from("1.21.4"),
+            )
+            .unwrap()
+        };
+        let paper = scan("example-paper.jar");
+        assert_eq!(paper.content_source, source);
+        assert!(matches!(paper.content_summary.extra, ContentType::PaperPlugin));
+        assert_eq!(paper.content_summary.name.as_deref(), Some("example-paper"));
+        assert_eq!(&*paper.content_summary.version_str, "v2.7.3");
+        assert_eq!(&*paper.content_summary.authors, "By Example");
+
+        let unknown = scan("unknown-paper.jar");
+        assert_eq!(unknown.content_source, source);
+        assert!(ContentSummary::is_unknown(&unknown.content_summary));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod game_dispatch_tests {
     use super::*;
 

@@ -1,5 +1,7 @@
 use std::{fmt::Debug, hint::unreachable_unchecked};
 
+use num_traits::FromPrimitive;
+
 use super::{NBT, NBTCompound, NBTNode, TagType, pretty};
 
 #[derive(Copy, Clone, Debug)]
@@ -275,7 +277,7 @@ impl<'a> CompoundRef<'a> {
 
     super::enumerate_basic_types!(super::find);
 
-    pub fn find_numeric<T: num::FromPrimitive>(&self, key: &str) -> Option<T> {
+    pub fn find_numeric<T: FromPrimitive>(&self, key: &str) -> Option<T> {
         let idx = self.find_idx(key)?;
         match self.get_node(idx) {
             NBTNode::Byte(v) => T::from_i8(*v),
@@ -419,7 +421,7 @@ impl<'a> CompoundRefMut<'a> {
     super::enumerate_basic_types!(super::find);
     super::enumerate_basic_types!(super::find_mut);
 
-    pub fn find_numeric<T: num::FromPrimitive>(&self, key: &str) -> Option<T> {
+    pub fn find_numeric<T: FromPrimitive>(&self, key: &str) -> Option<T> {
         let idx = self.find_idx(key)?;
         match self.get_node(idx) {
             NBTNode::Byte(v) => T::from_i8(*v),
@@ -626,7 +628,7 @@ impl<'a> ListRef<'a> {
 
     super::enumerate_basic_types!(super::get_list);
 
-    pub fn get_numeric<T: num::FromPrimitive>(&self, index: usize) -> Option<T> {
+    pub fn get_numeric<T: FromPrimitive>(&self, index: usize) -> Option<T> {
         let (_, children) = self.get_self_node();
         let idx = children.get(index)?;
         match &self.nbt.nodes[*idx] {
@@ -736,7 +738,7 @@ impl<'a> ListRefMut<'a> {
 
     super::enumerate_basic_types!(super::get_list);
 
-    pub fn get_numeric<T: num::FromPrimitive>(&self, index: usize) -> Option<T> {
+    pub fn get_numeric<T: FromPrimitive>(&self, index: usize) -> Option<T> {
         let (_, children) = self.get_self_node();
         let idx = children.get(index)?;
         match &self.nbt.nodes[*idx] {

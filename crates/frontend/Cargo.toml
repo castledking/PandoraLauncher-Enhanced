@@ -29,7 +29,6 @@ heapless.workspace = true
 intrusive-collections.workspace = true
 atomic-time.workspace = true
 reqwest_client.workspace = true
-reqwest.workspace = true
 futures.workspace = true
 uuid.workspace = true
 enumset.workspace = true

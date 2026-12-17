@@ -1,16 +1,18 @@
 #!/bin/bash
 set -e
 
-if [ -z "$1" ]; then
-    echo "Missing version argument"
+if [[ -z "${1:-}" || $# -gt 2 || ($# -eq 2 && "$2" != "--package-only") ]]; then
+    echo "Usage: $0 <version> [--package-only]" >&2
     exit 1
 fi
 
 version=${1#v}
 export PANDORA_RELEASE_VERSION=$version
 
-cargo build --release --frozen --target aarch64-apple-darwin
-cargo build --release --frozen --target x86_64-apple-darwin
+if [[ "${2:-}" != "--package-only" ]]; then
+    cargo build --release --frozen --target aarch64-apple-darwin
+    cargo build --release --frozen --target x86_64-apple-darwin
+fi
 
 strip target/aarch64-apple-darwin/release/pandora_launcher
 strip target/x86_64-apple-darwin/release/pandora_launcher
@@ -18,6 +20,8 @@ strip target/x86_64-apple-darwin/release/pandora_launcher
 mkdir -p dist
 
 lipo -create -output dist/PandoraLauncher-macOS-Universal target/x86_64-apple-darwin/release/pandora_launcher target/aarch64-apple-darwin/release/pandora_launcher
+lipo dist/PandoraLauncher-macOS-Universal -verify_arch arm64 x86_64
+chmod +x dist/PandoraLauncher-macOS-Universal
 
 cargo install cargo-packager
 env -u CARGO_PACKAGER_SIGN_PRIVATE_KEY cargo packager --config '{'\

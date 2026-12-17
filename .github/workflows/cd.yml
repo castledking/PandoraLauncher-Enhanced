@@ -29,10 +29,6 @@ jobs:
             os: windows-latest
             targets: x86_64-pc-windows-msvc
             buildscript: ./scripts/build_windows.sh
-          - os_name: MacOS-arm64
-            os: macos-26-intel
-            targets: aarch64-apple-darwin,x86_64-apple-darwin
-            buildscript: ./scripts/build_mac.sh
 
     runs-on: ${{ matrix.platform.os }}
     environment: production
@@ -71,6 +67,93 @@ jobs:
         with:
           name: artifacts-${{ matrix.platform.os_name }}
           path: dist/*
+
+  build-macos:
+    name: Build macOS (${{ matrix.target }})
+    # Cross-compile the Apple Silicon slice on Intel to avoid the arm64 runner queue.
+    runs-on: macos-26-intel
+    environment: production
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Vendor dependencies
+        run: ./vendor.sh
+        shell: bash
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: macos-release-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Compile launcher
+        env:
+          TAG: ${{ github.event.inputs.version || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          PANDORA_UPDATE_PUBKEY: ${{ secrets.SIGNER_PUBLIC_KEY }}
+          GITHUB_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+          PANDORA_DISTRIBUTION: official
+        run: PANDORA_RELEASE_VERSION="${TAG#v}" cargo build --release --frozen --target "$TARGET"
+        shell: bash
+
+      - name: Upload architecture binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-build-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/pandora_launcher
+          if-no-files-found: error
+
+  package-macos:
+    name: Package macOS universal build
+    needs: build-macos
+    runs-on: macos-26-intel
+    environment: production
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            package
+            scripts
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Download Apple Silicon binary
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-build-aarch64-apple-darwin
+          path: target/aarch64-apple-darwin/release
+
+      - name: Download Intel binary
+        uses: actions/download-artifact@v4
+        with:
+          name: macos-build-x86_64-apple-darwin
+          path: target/x86_64-apple-darwin/release
+
+      - name: Package and sign universal app
+        env:
+          TAG: ${{ github.event.inputs.version || github.ref_name }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.SIGNER_SECRET_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.SIGNER_PASSWORD }}
+          GITHUB_REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: ./scripts/build_mac.sh "$TAG" --package-only
+        shell: bash
+
+      - name: Upload macOS release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: artifacts-MacOS-Universal
+          path: dist/*
+          if-no-files-found: error
 
   # Packages the Linux binary the build job made as a Flatpak bundle, so it runs exactly what the
   # AppImage does. Installing it pulls the runtime from Flathub; updates come from installing the
@@ -121,12 +204,13 @@ jobs:
           path: PandoraLauncher-Linux-x86_64.flatpak
 
   release:
-    needs: [build, flatpak]
+    needs: [build, package-macos, flatpak]
     runs-on: ubuntu-latest
     steps:
-      - name: Download all artifacts
+      - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
+          pattern: artifacts-*
           path: ./artifacts
 
       - name: Create release

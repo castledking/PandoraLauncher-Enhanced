@@ -13,11 +13,16 @@ use std::{
 };
 
 use gpui::{prelude::*, *};
-use gpui_component::{Colorize, Theme};
+use gpui_component::{ActiveTheme, Colorize};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, strum::EnumIter)]
+use crate::themes::LauncherThemes;
+
+#[derive(
+    Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Hash, strum::AsRefStr, strum::EnumIter,
+)]
 #[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum BackgroundEffect {
     #[default]
     MatrixRain,
@@ -138,14 +143,15 @@ pub struct EffectPalette {
 }
 
 impl EffectPalette {
-    pub fn from_theme(theme: &Theme) -> Self {
-        let accent = theme.blue;
+    pub fn for_effect(effect: BackgroundEffect, cx: &App) -> Self {
+        let theme = cx.theme();
+        let accent = LauncherThemes::effect_color(effect, cx);
         let background = theme.background;
         Self {
-            base_top: background.mix_oklab(accent, 0.9),
+            base_top: background.mix_oklab(theme.blue, 0.9),
             base_bottom: background.darken(0.3),
             accent,
-            highlight: accent.mix_oklab(gpui::white(), 0.45),
+            highlight: accent.mix_oklab(gpui::white(), 0.45).alpha(accent.a),
         }
     }
 
@@ -481,7 +487,7 @@ impl<'a> Painter<'a> {
         let rows = (self.h / cell).ceil() as i32 + 1;
         let streams = if self.density < 0.5 { 1 } else { 2 };
         let accent = self.palette.accent;
-        let head = self.palette.highlight.mix(gpui::white(), 0.6);
+        let head = self.palette.highlight.mix(gpui::white(), 0.6).alpha(accent.a);
 
         for column in 0..columns {
             if hash(column, 1) > 0.3 + 0.7 * self.density {
@@ -515,7 +521,7 @@ impl<'a> Painter<'a> {
 
     fn enchantment_table(&mut self) {
         let font = font(gpui_component::ActiveTheme::theme(self.cx).font_family.clone());
-        let violet = self.palette.shifted(0.12).mix(gpui::white(), 0.55);
+        let violet = self.palette.shifted(0.12).mix(gpui::white(), 0.55).alpha(self.palette.accent.a);
         let highlight = self.palette.highlight;
 
         // A faint glow low in the middle, where the table would be

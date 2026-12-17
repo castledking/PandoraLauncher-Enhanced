@@ -586,7 +586,7 @@ impl Render for QuickplayPage {
             self.ticker.request(quality.fps(), cx);
         }
 
-        let palette = EffectPalette::from_theme(cx.theme());
+        let palette = EffectPalette::for_effect(effect, cx);
         let background = div()
             .absolute()
             .top_0()

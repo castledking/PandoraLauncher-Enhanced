@@ -47,6 +47,8 @@ The release bundle can be updated by installing the next release's `.flatpak`. F
 
 ![Pandora Enhanced appearance settings](https://castled.codes/assets/PE/settings.png)
 
+See [Custom themes](docs/themes.md) to install a theme pack or customize Quickplay effect colors.
+
 ## FAQ
 
 ### Discord server

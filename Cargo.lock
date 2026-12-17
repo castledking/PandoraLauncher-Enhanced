@@ -2647,6 +2647,7 @@ dependencies = [
  "lexical-sort",
  "log",
  "lru",
+ "notify 8.2.0",
  "once_cell",
  "open",
  "parking_lot",

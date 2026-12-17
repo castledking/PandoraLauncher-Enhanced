@@ -1,11 +1,10 @@
-use std::rc::Rc;
-
-use std::path::Path;
+use std::{cell::Cell, path::Path, rc::Rc};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Icon, Sizable, ThemeRegistry, WindowExt,
+    ActiveTheme, Disableable, Icon, Sizable, WindowExt,
     button::{Button, ButtonVariants},
+    color_picker::{ColorPicker, ColorPickerEvent, ColorPickerState},
     h_flex,
     notification::Notification,
     select::{Select, SelectEvent},
@@ -23,6 +22,7 @@ use crate::{
     icon::PandoraIcon,
     interface_config::{InterfaceConfig, LiveGameOutputDisplay},
     settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage, SettingsRoot},
+    themes::LauncherThemes,
 };
 
 pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
@@ -43,12 +43,17 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
                         description: t::settings::appearance::theme::open_theme_folder_desc,
                         widget: SettingItemWidget::Any(Rc::new({
                             move |_, _| {
-                                Button::new("open-theme-folder").info().icon(PandoraIcon::FolderOpen).label(t::settings::appearance::theme::open_theme_folder()).on_click({
-                                    move |_, window, cx| {
-                                        let theme_folder = cx.global::<FrontendDirectories>().theme_folder.clone();
-                                        crate::open_folder(&theme_folder, window, cx);
-                                    }
-                                }).into_any_element()
+                                Button::new("open-theme-folder")
+                                    .info()
+                                    .icon(PandoraIcon::FolderOpen)
+                                    .label(t::settings::appearance::theme::open_theme_folder())
+                                    .on_click({
+                                        move |_, window, cx| {
+                                            let theme_folder = cx.global::<FrontendDirectories>().theme_folder.clone();
+                                            crate::open_folder(&theme_folder, window, cx);
+                                        }
+                                    })
+                                    .into_any_element()
                             }
                         })),
                         ..Default::default()
@@ -193,6 +198,12 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
                         ..Default::default()
                     },
                     SettingItem {
+                        title: t::settings::appearance::background::effect_color,
+                        description: t::settings::appearance::background::effect_color_desc,
+                        widget: SettingItemWidget::Any(Rc::new(render_effect_color)),
+                        ..Default::default()
+                    },
+                    SettingItem {
                         title: t::settings::appearance::background::custom,
                         description: t::settings::appearance::background::custom_desc,
                         widget: SettingItemWidget::Any(Rc::new(|_, cx| render_custom_background(cx))),
@@ -242,18 +253,20 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
     }
 }
 
-fn create_theme_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
-    let themes = ThemeRegistry::global(cx)
-        .sorted_themes()
-        .iter()
+fn theme_options(cx: &App) -> Vec<NamedDropdownItem<SharedString>> {
+    LauncherThemes::sorted_configs(cx)
+        .into_iter()
         .map(|theme| NamedDropdownItem {
             name: DropdownName::Literal(theme.name.clone()),
             item: theme.name.clone(),
         })
-        .collect();
+        .collect()
+}
 
+fn create_theme_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
     let initial = cx.theme().theme_name().clone();
-    let dropdown = SearchableNamedDropdown::create_and_select(themes, initial, window, cx);
+    let dropdown = SearchableNamedDropdown::create_and_select(theme_options(cx), initial, window, cx);
+    let revision = Cell::new(LauncherThemes::revision(cx));
 
     cx.subscribe(&dropdown, |_, event: &SelectEvent<_>, cx| {
         let SelectEvent::Confirm(Some(theme_name)) = event else {
@@ -264,7 +277,20 @@ fn create_theme_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget
     })
     .detach();
 
-    SettingItemWidget::Any(Rc::new(move |_, _| Select::new(&dropdown).menu_width(px(200.0)).into_any_element()))
+    SettingItemWidget::Any(Rc::new(move |window, cx| {
+        let current_revision = LauncherThemes::revision(cx);
+        let selected = cx.theme().theme_name().clone();
+        if revision.replace(current_revision) != current_revision {
+            let options = SearchableNamedDropdown::new(theme_options(cx));
+            dropdown.update(cx, |state, cx| {
+                state.set_items(options, window, cx);
+                state.set_selected_value(&selected, window, cx);
+            });
+        } else if dropdown.read(cx).selected_value() != Some(&selected) {
+            dropdown.update(cx, |state, cx| state.set_selected_value(&selected, window, cx));
+        }
+        Select::new(&dropdown).menu_width(px(220.0)).into_any_element()
+    }))
 }
 
 fn create_live_game_output_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget {
@@ -361,7 +387,6 @@ fn create_quality_slider(cx: &mut App) -> SettingItemWidget {
 
 fn render_effect_picker(cx: &mut Context<SettingsRoot>) -> AnyElement {
     let selected = InterfaceConfig::get(cx).background_effect;
-    let palette = EffectPalette::from_theme(cx.theme());
     let radius = cx.theme().radius_lg;
     let (border, selected_border) = (cx.theme().border, cx.theme().blue);
 
@@ -371,6 +396,7 @@ fn render_effect_picker(cx: &mut Context<SettingsRoot>) -> AnyElement {
         .gap_3()
         .children(BackgroundEffect::iter().map(|effect| {
             let is_selected = effect == selected;
+            let palette = EffectPalette::for_effect(effect, cx);
             div()
                 .id(effect.name())
                 .relative()
@@ -416,6 +442,56 @@ fn render_effect_picker(cx: &mut Context<SettingsRoot>) -> AnyElement {
                     cx.refresh_windows();
                 })
         }))
+        .into_any_element()
+}
+
+fn render_effect_color(window: &mut Window, cx: &mut Context<SettingsRoot>) -> AnyElement {
+    use t::settings::appearance::background;
+
+    let config = InterfaceConfig::get(cx);
+    let effect = config.background_effect;
+    if !effect.moves() {
+        return div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(background::no_effect_color())
+            .into_any_element();
+    }
+
+    let has_override = config.background_effect_colors.contains_key(&effect);
+    let color = LauncherThemes::effect_color(effect, cx);
+    let mut initialized = false;
+    let state = window.use_keyed_state(("effect-color", effect as usize), cx, |window, cx| {
+        initialized = true;
+        ColorPickerState::new(window, cx).default_value(color)
+    });
+
+    if initialized {
+        cx.subscribe(&state, move |_, _, event: &ColorPickerEvent, cx| {
+            if let ColorPickerEvent::Change(Some(color)) = event {
+                InterfaceConfig::get_mut(cx).background_effect_colors.insert(effect, *color);
+                cx.refresh_windows();
+            }
+        })
+        .detach();
+    } else if !state.read(cx).is_open() && state.read(cx).value() != Some(color) {
+        state.update(cx, |state, cx| state.set_value(color, window, cx));
+    }
+
+    h_flex()
+        .gap_2()
+        .child(ColorPicker::new(&state).small().anchor(Anchor::TopRight))
+        .child(
+            Button::new("reset-effect-color")
+                .small()
+                .label(background::use_theme_color())
+                .disabled(!has_override)
+                .on_click(move |_, _, cx| {
+                    state.update(cx, |state, cx| state.set_open(false, cx));
+                    InterfaceConfig::get_mut(cx).background_effect_colors.remove(&effect);
+                    cx.refresh_windows();
+                }),
+        )
         .into_any_element()
 }
 

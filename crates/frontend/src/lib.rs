@@ -47,6 +47,7 @@ pub mod root;
 pub mod settings;
 pub mod skin_renderer;
 pub mod skin_thumbnail_cache;
+mod themes;
 pub mod ui;
 pub mod workspace;
 
@@ -80,13 +81,14 @@ pub fn init_launcher_dir(cx: &mut App, launcher_dir: Arc<Path>) {
 
     let canonical = launcher_dir.canonicalize().map(Arc::from).unwrap_or_else(|_| launcher_dir.clone());
 
-    let theme_folder = canonical.join("themes");
+    let theme_folder: Arc<Path> = canonical.join("themes").into();
 
     cx.set_global(FrontendDirectories {
         root_folder: launcher_dir,
         canonical_root_folder: canonical,
-        theme_folder: theme_folder.into(),
+        theme_folder: theme_folder.clone(),
     });
+    themes::LauncherThemes::init(theme_folder, cx);
 }
 
 pub struct FrontendDirectories {

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Pandora Enhanced Theme Pack",
+  "type": "object",
+  "required": ["themes"],
+  "properties": {
+    "name": { "type": "string" },
+    "author": { "type": ["string", "null"] },
+    "url": { "type": ["string", "null"] },
+    "themes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/theme" }
+    }
+  },
+  "$defs": {
+    "theme": {
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "mode": { "enum": ["light", "dark"], "default": "light" },
+        "colors": { "type": "object" },
+        "background_effects": { "$ref": "#/$defs/backgroundEffects" }
+      }
+    },
+    "backgroundEffects": {
+      "type": "object",
+      "description": "Quickplay effect accent colors. The default applies to effects without their own color.",
+      "properties": {
+        "default": { "$ref": "#/$defs/hexColor" },
+        "matrix_rain": { "$ref": "#/$defs/hexColor" },
+        "enchantment_table": { "$ref": "#/$defs/hexColor" },
+        "nebula_waves": { "$ref": "#/$defs/hexColor" },
+        "nebula_particles": { "$ref": "#/$defs/hexColor" },
+        "nebula_grid": { "$ref": "#/$defs/hexColor" },
+        "nebula_voxels": { "$ref": "#/$defs/hexColor" },
+        "nebula_lightning": { "$ref": "#/$defs/hexColor" },
+        "liquid_chrome": { "$ref": "#/$defs/hexColor" },
+        "retro_grid": { "$ref": "#/$defs/hexColor" }
+      },
+      "additionalProperties": { "$ref": "#/$defs/hexColor" }
+    },
+    "hexColor": {
+      "type": "string",
+      "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$",
+      "examples": ["#ff64c4", "#57dbabcc"]
+    }
+  }
+}

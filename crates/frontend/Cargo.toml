@@ -21,6 +21,7 @@ anyhow.workspace = true
 bridge.workspace = true
 schema.workspace = true
 tokio.workspace = true
+notify.workspace = true
 once_cell.workspace = true
 ustr.workspace = true
 indexmap.workspace = true

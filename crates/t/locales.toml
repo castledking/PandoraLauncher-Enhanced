@@ -5051,7 +5051,7 @@ ru = "Открыть папку с темами"
 fr = "Ouvrir le dossier Thèmes"
 it = "Apri la cartella dei temi"
 [settings.appearance.theme.open_theme_folder_desc]
-en = "Put custom theme.json files here"
+en = "Put custom theme JSON files here"
 tr = "Özel theme.json dosyalarını buraya yerleştirin"
 ru = "Поместите свои файлы theme.json в эту папку"
 hu = "Ide rakd az egyedi theme.json fájlokat"
@@ -5167,6 +5167,14 @@ en = "High"
 en = "Effect"
 [settings.appearance.background.effect_desc]
 en = "Choose a background effect for the quickplay page"
+[settings.appearance.background.effect_color]
+en = "Effect Color"
+[settings.appearance.background.effect_color_desc]
+en = "Override the theme color for the selected effect"
+[settings.appearance.background.use_theme_color]
+en = "Use Theme Color"
+[settings.appearance.background.no_effect_color]
+en = "Plain Color uses the theme backdrop"
 [settings.appearance.background.effects.matrix_rain]
 en = "Matrix Rain"
 [settings.appearance.background.effects.enchantment_table]

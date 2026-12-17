@@ -403,8 +403,8 @@ impl Processor {
             },
             MessageToFrontend::RootFolderChanged { new_path } => {
                 crate::init_launcher_dir(cx, new_path);
-                cx.refresh_windows();
-            }
+                InterfaceConfig::apply_theme(cx, false);
+            },
         }
     }
 }

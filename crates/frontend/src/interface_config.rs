@@ -1,11 +1,12 @@
-use std::{cmp::Ordering, io::Write, path::Path, sync::Arc, time::Duration};
+use std::{cmp::Ordering, collections::HashMap, io::Write, path::Path, sync::Arc, time::Duration};
 
 use bridge::{
     handle::BackendHandle,
     instance::{ContentFolder, InstanceContentSummary, InstanceID},
     message::MessageToBackend,
 };
-use gpui::{App, BorrowAppContext, SharedString, Task};
+use gpui::{App, BorrowAppContext, Hsla, SharedString, Task};
+use gpui_component::{Theme, ThemeRegistry};
 use rand::RngCore;
 use rustc_hash::FxHashSet;
 use schema::{
@@ -22,6 +23,7 @@ use crate::{
         named_dropdown::DropdownName,
     },
     pages::instance::instance_page::InstanceSubpageType,
+    themes::LauncherThemes,
     ui::PageType,
     workspace::WorkspaceNavigation,
 };
@@ -221,6 +223,12 @@ pub struct InterfaceConfig {
     pub created_preset_instances: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub background_effect: BackgroundEffect,
+    #[serde(
+        default,
+        skip_serializing_if = "HashMap::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub background_effect_colors: HashMap<BackgroundEffect, Hsla>,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub background_animated: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -322,27 +330,39 @@ impl InterfaceConfig {
 
     pub fn apply_theme(cx: &mut App, log: bool) {
         cx.update_global::<InterfaceConfigHolder, _>(|holder, cx| {
-            let registry = gpui_component::ThemeRegistry::global(cx);
-            let theme_config = if let Some(active_theme) = &holder.config.active_theme {
-                if let Some(theme_config) = registry.themes().get(active_theme).cloned() {
-                    theme_config
-                } else {
-                    if log {
-                        log::warn!("Unable to find theme with name {}, using default theme", active_theme);
+            let registry = ThemeRegistry::global(cx);
+            let default_light = registry.default_light_theme().clone();
+            let default_dark = registry.default_dark_theme().clone();
+            let theme_config = holder
+                .config
+                .active_theme
+                .as_ref()
+                .and_then(|name| {
+                    let config = LauncherThemes::config(name, cx);
+                    if log && config.is_none() {
+                        log::warn!("Unable to find theme with name {name}, using default theme");
                     }
-                    registry.default_dark_theme().clone()
-                }
-            } else {
-                registry.default_dark_theme().clone()
+                    config
+                })
+                .unwrap_or_else(|| default_dark.clone());
+
+            // Start with fresh theme defaults so optional fields such as radius and shadow
+            // cannot carry over from the previously selected theme.
+            let previous = Theme::global(cx);
+            let mut theme = Theme {
+                light_theme: default_light,
+                dark_theme: default_dark,
+                sheet: previous.sheet.clone(),
+                notification: previous.notification.clone(),
+                ..Theme::default()
             };
-
-            let theme = gpui_component::Theme::global_mut(cx);
-
             theme.apply_config(&theme_config);
 
             theme.font_family = holder.config.font_family.clone().unwrap_or(SharedString::new_static(DEFAULT_FONT));
             theme.font_size = gpui::px(holder.config.font_size.unwrap_or(DEFAULT_FONT_SIZE).clamp(8, 32) as f32);
             theme.scrollbar_mode = gpui_component::scroll::ScrollbarMode::Always;
+            cx.set_global(theme);
+            Theme::sync_base(cx);
         });
         cx.refresh_windows();
     }
@@ -746,6 +766,7 @@ impl Default for InterfaceConfig {
             quickplay_preset: QuickplayPreset::Vanilla,
             created_preset_instances: false,
             background_effect: BackgroundEffect::default(),
+            background_effect_colors: Default::default(),
             background_animated: true,
             background_quality: EffectQuality::default(),
             custom_background: None,

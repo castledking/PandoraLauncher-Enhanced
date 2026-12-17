@@ -5,12 +5,12 @@ use gpui_component::ActiveTheme;
 
 pub struct SettingComponent {
     title: SharedString,
-    description: SharedString,
+    description: Option<SharedString>,
     widget: AnyElement,
 }
 
 impl SettingComponent {
-    pub fn new(title: SharedString, description: SharedString, widget: AnyElement) -> Self {
+    pub fn new(title: SharedString, description: Option<SharedString>, widget: AnyElement) -> Self {
         Self {
             title,
             description,
@@ -37,7 +37,7 @@ struct ShapedState {
 
 pub struct LayoutState {
     title: SharedString,
-    description: SharedString,
+    description: Option<SharedString>,
     gap_size: Pixels,
     text_style: TextStyle,
     font_size: Pixels,
@@ -61,10 +61,23 @@ impl LayoutState {
             let title_shaped = window.text_system().shape_text(self.title.clone(), self.font_size,
                 &[self.text_style.to_run(self.title.len())], Some(label_width), None).unwrap();
 
-            let mut background_style = self.text_style.clone();
-            background_style.color = cx.theme().muted_foreground;
-            let description_shaped = window.text_system().shape_text(self.description.clone(), self.font_size,
-                &[background_style.to_run(self.description.len())], Some(label_width), None).unwrap();
+            let description_shaped = if let Some(description) = &self.description {
+                let mut description_style = self.text_style.clone();
+                description_style.color = cx.theme().muted_foreground;
+                window
+                    .text_system()
+                    .shape_text(
+                        description.clone(),
+                        self.font_size,
+                        &[description_style.to_run(description.len())],
+                        Some(label_width),
+                        None,
+                    )
+                    .unwrap()
+                    .into_vec()
+            } else {
+                Vec::new()
+            };
 
             let line_count = title_shaped.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>()
                 + description_shaped.iter().map(|line| line.wrap_boundaries().len() + 1).sum::<usize>();
@@ -79,7 +92,7 @@ impl LayoutState {
             ShapedState {
                 label_width,
                 title: title_shaped.into_vec(),
-                description: description_shaped.into_vec(),
+                description: description_shaped,
                 line_count,
                 needed_width
             }

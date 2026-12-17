@@ -58,6 +58,8 @@ pub struct InterfaceConfig {
         deserialize_with = "schema::try_deserialize"
     )]
     pub font_size: Option<i32>,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub show_settings_descriptions: bool,
 
     // Window state
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -677,6 +679,7 @@ impl Default for InterfaceConfig {
             active_theme: Default::default(),
             font_family: None,
             font_size: None,
+            show_settings_descriptions: true,
             main_window_bounds: Default::default(),
             settings_separate_window: true,
             game_output_window_bounds: Default::default(),

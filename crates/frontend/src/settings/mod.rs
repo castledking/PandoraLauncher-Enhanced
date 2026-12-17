@@ -45,6 +45,7 @@ pub struct SettingsRoot {
     settings: Settings,
     search_state: Entity<InputState>,
     group_list_state: ListState,
+    descriptions_visible: bool,
     use_custom_titlebar: bool,
     embedded: bool,
     sidebar_state: ResizePanelState,
@@ -82,6 +83,7 @@ impl SettingsRoot {
                 embedded: true,
                 sidebar_state,
                 group_list_state: ListState::new(0, ListAlignment::Top, px(100.)),
+                descriptions_visible: InterfaceConfig::get(cx).show_settings_descriptions,
                 backend_handle: data.backend_handle.clone(),
                 get_configuration_task: None,
                 actual_backend_config: None,
@@ -496,6 +498,11 @@ impl SettingsRoot {
             }
         }
         let selected_group = self.settings.selected_group;
+        let show_descriptions = InterfaceConfig::get(cx).show_settings_descriptions;
+        if self.descriptions_visible != show_descriptions {
+            self.descriptions_visible = show_descriptions;
+            self.group_list_state.remeasure();
+        }
 
         let entity = cx.entity();
         list(self.group_list_state.clone(), move |mut group_ix, window, cx| {
@@ -515,6 +522,7 @@ impl SettingsRoot {
 
                 for item_ix in items {
                     let item = &group.items[item_ix];
+                    let description = show_descriptions.then(item.description).filter(|text| !text.is_empty());
 
                     let widget = match &item.widget {
                         SettingItemWidget::None => {
@@ -609,9 +617,9 @@ impl SettingsRoot {
                                 v_flex()
                                     .w_full()
                                     .gap_2()
-                                    .child(v_flex().text_sm().child((item.title)()).child(
-                                        div().text_color(cx.theme().muted_foreground).child((item.description)()),
-                                    ))
+                                    .child(v_flex().text_sm().child((item.title)()).children(description.map(|text| {
+                                        div().text_color(cx.theme().muted_foreground).child(text)
+                                    })))
                                     .child(widget),
                             );
                             continue;
@@ -626,7 +634,7 @@ impl SettingsRoot {
                         .w_full()
                         .child(SettingComponent::new(
                             (item.title)().into(),
-                            ((item.description)()).into(),
+                            description.map(SharedString::from),
                             widget
                         ));
 
@@ -982,6 +990,7 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
                 embedded: false,
                 sidebar_state,
                 group_list_state: ListState::new(0, ListAlignment::Top, px(100.)),
+                descriptions_visible: InterfaceConfig::get(cx).show_settings_descriptions,
                 backend_handle: data.backend_handle.clone(),
                 get_configuration_task: None,
                 actual_backend_config: None,

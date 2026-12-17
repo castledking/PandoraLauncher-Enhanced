@@ -81,6 +81,15 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
                 title: Some(t::settings::appearance::window),
                 items: vec![
                     SettingItem {
+                        title: t::settings::appearance::window::settings_descriptions,
+                        description: t::settings::appearance::window::settings_descriptions_desc,
+                        widget: SettingItemWidget::Switch(
+                            |cfg| cfg.show_settings_descriptions,
+                            |cfg, val| cfg.show_settings_descriptions = val,
+                        ),
+                        ..Default::default()
+                    },
+                    SettingItem {
                         title: t::settings::appearance::window::settings_separate_window,
                         description: t::settings::appearance::window::settings_separate_window_desc,
                         widget: SettingItemWidget::Switch(

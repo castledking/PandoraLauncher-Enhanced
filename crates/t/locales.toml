@@ -5094,6 +5094,10 @@ it = "Usa la barra del titolo del sistema operativo"
 en = "Open settings in a separate window"
 [settings.appearance.window.settings_separate_window_desc]
 en = "When off, settings open inside the main launcher window"
+[settings.appearance.window.settings_descriptions]
+en = "Settings Descriptions"
+[settings.appearance.window.settings_descriptions_desc]
+en = "Show the explanatory text beneath settings."
 [settings.appearance.window.use_os_titlebar_desc]
 en = "Use the default operating system titlebar instead of the custom titlebar (requires restart!)"
 tr = "Özel başlık çubuğu yerine işletim sisteminin varsayılan başlık çubuğunu kullan (yeniden başlatma gerekir!)"

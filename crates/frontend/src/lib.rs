@@ -119,6 +119,7 @@ pub fn start(
             Assets.load("fonts/inter/Inter-Regular.ttf").unwrap().unwrap(),
             Assets.load("fonts/roboto-mono/RobotoMono-Regular.ttf").unwrap().unwrap(),
             Assets.load("fonts/minecraft.ttf").unwrap().unwrap(),
+            Assets.load("fonts/PortalPixel-Regular.ttf").unwrap().unwrap(),
         ]);
 
         gpui_component::init(cx);

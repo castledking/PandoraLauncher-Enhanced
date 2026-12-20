@@ -5,8 +5,9 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     h_flex,
     select::{Select, SelectDelegate, SelectEvent, SelectItem, SelectState},
-    table::{DataTable, TableState},
+    table::TableState,
 };
+use schema::game::InstanceKind;
 use strum::IntoEnumIterator;
 
 use crate::{
@@ -32,7 +33,8 @@ pub struct InstancesPage {
 
 impl InstancesPage {
     pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let instance_table = InstanceList::create_table(data, window, cx);
+        let instance_table = InstanceList::create_table(InstanceKind::Client, data, window, cx);
+        cx.observe(&instance_table, |_, _, cx| cx.notify()).detach();
         let view_dropdown = cx.new(|cx| {
             let items = ViewMode::iter()
                 .map(|view| NamedDropdownItem {
@@ -50,6 +52,7 @@ impl InstancesPage {
                 return;
             };
             InterfaceConfig::get_mut(cx).instances_view_mode = *view;
+            cx.notify();
         })
         .detach();
 
@@ -89,7 +92,7 @@ impl Page for InstancesPage {
     fn scrollable(&self, cx: &App) -> bool {
         match InterfaceConfig::get(cx).instances_view_mode {
             ViewMode::Cards => true,
-            ViewMode::List => false,
+            ViewMode::List | ViewMode::Compact => false,
         }
     }
 }
@@ -101,13 +104,7 @@ impl Render for InstancesPage {
                 let cards = self.instance_table.update(cx, |table, cx| table.delegate().render_cards(cx));
                 div().size_full().p_4().child(cards).into_any_element()
             },
-            ViewMode::List => DataTable::new(&self.instance_table)
-                .bordered(false)
-                // Every column is pinned, so there's never anything to scroll sideways to. The
-                // scrollbar's track trails a resized column by a frame, though, which made it
-                // flash up while a column was being made narrower.
-                .scrollbar_visible(true, false)
-                .into_any_element(),
+            view => InstanceList::render_table(&self.instance_table, view, cx),
         }
     }
 }

@@ -12,6 +12,7 @@ mod backup;
 mod character;
 mod content;
 mod downloader;
+mod icon;
 mod java;
 mod mods;
 mod package;
@@ -36,7 +37,7 @@ use bridge::{
         HytaleServerSummary,
     },
     instance::InstanceStatus,
-    message::{GameOutputMsg, MessageToBackend, MessageToFrontend},
+    message::{EmbeddedOrRaw, GameOutputMsg, MessageToBackend, MessageToFrontend},
     modal_action::{ModalAction, ProgressTrackerFinishType},
 };
 use command::{PandoraCommand, PandoraProcess, PandoraStdioReadMode, PandoraStdioWriteMode};
@@ -72,6 +73,7 @@ pub struct HytaleServers {
 
 struct HytaleServerEntry {
     name: Arc<str>,
+    icon: Option<EmbeddedOrRaw>,
     root: Arc<Path>,
     configuration: HytaleServerConfiguration,
     /// Between asking to start and the process existing: Java is being prepared.
@@ -154,6 +156,7 @@ impl HytaleServerEntry {
         HytaleServerSummary {
             id,
             name: self.name.clone(),
+            icon: self.icon.clone(),
             root_path: self.root.clone(),
             server_dir: self.server_dir().into(),
             status: self.status(),
@@ -176,11 +179,13 @@ impl HytaleServers {
     }
 
     fn register(&self, name: Arc<str>, root: Arc<Path>, configuration: HytaleServerConfiguration) -> HytaleServerId {
+        let icon = icon::load(&root);
         let id = HytaleServerId(self.next_id.fetch_add(1, Ordering::Relaxed));
         self.entries.lock().insert(
             id,
             HytaleServerEntry {
                 name,
+                icon,
                 root,
                 configuration,
                 starting: false,

@@ -125,6 +125,7 @@ impl HytaleServerPage {
     }
 
     fn render_header(&self, server: &HytaleServerSummary, cx: &mut Context<Self>) -> impl IntoElement {
+        let icon = server_icon(server, px(40.), cx);
         let theme = cx.theme();
         let backend = self.data.backend_handle.clone();
         let busy = server_busy(server);
@@ -166,7 +167,7 @@ impl HytaleServerPage {
             .px_4()
             .py_3()
             .gap_3()
-            .child(server_icon(px(40.0), cx))
+            .child(icon)
             .child(
                 v_flex()
                     .flex_1()

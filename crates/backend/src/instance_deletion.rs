@@ -73,7 +73,7 @@ impl BackendState {
         };
 
         state.instances.remove(id);
-        self.send.send(MessageToFrontend::InstanceRemoved { id });
+        self.send.send(MessageToFrontend::InstanceDeleted { id });
 
         let Some(staging) = staging else {
             // An external deletion may have already removed the folder.

@@ -12,7 +12,7 @@ use bridge::{
     handle::BackendHandle,
     hytale::{DOWNLOADER_SUPPORTED, HytaleServerId, HytaleServerSummary, Patchline, ServerBackup, ServerPackage},
     instance::InstanceStatus,
-    message::MessageToBackend,
+    message::{EmbeddedOrRaw, MessageToBackend},
     modal_action::ModalAction,
 };
 use gpui::{ClickEvent, prelude::*, *};
@@ -32,7 +32,10 @@ use strum::IntoEnumIterator;
 
 use crate::{
     component::{
+        instance_identity::{card_size, icon_button, icon_size, name_button},
+        list_order::{self, ListOrder, drag_handle, drop_row, move_item, order_header},
         named_dropdown::{NamedDropdown, NamedDropdownItem},
+        reorderable::SimpleDragPreview,
         responsive_grid::ResponsiveGrid,
     },
     entity::DataEntities,
@@ -44,16 +47,14 @@ use crate::{
     workspace::WorkspacePage,
 };
 
-/// Running servers first, since those are the ones being worked on, then by name.
-fn sorted(servers: &[HytaleServerSummary]) -> Vec<HytaleServerSummary> {
-    let mut servers = servers.to_vec();
-    servers.sort_by(|a, b| {
-        let running = |server: &HytaleServerSummary| server.status != InstanceStatus::NotRunning;
-        running(b)
-            .cmp(&running(a))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-    });
-    servers
+/// Keep the launcher's running-first default for new servers after any manually ordered ones.
+fn sort_manual(servers: &mut [HytaleServerSummary], cx: &App) {
+    list_order::sort_manual(
+        servers,
+        &InterfaceConfig::get(cx).hytale_server_order,
+        |server| &server.name,
+        |server| (server.status == InstanceStatus::NotRunning, server.name.to_lowercase()),
+    );
 }
 
 pub struct HytaleServersPage {
@@ -141,33 +142,35 @@ impl Page for HytaleServersPage {
     }
 
     fn scrollable(&self, cx: &App) -> bool {
-        match InterfaceConfig::get(cx).hytale_servers_view_mode {
-            ViewMode::Cards => true,
-            ViewMode::List => false,
-        }
+        InterfaceConfig::get(cx).hytale_servers_view_mode == ViewMode::Cards
     }
 }
 
 impl Render for HytaleServersPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let servers = self.table.read(cx).delegate().items.clone();
-        if servers.is_empty() {
+        let list = self.table.read(cx).delegate();
+        if list.items.is_empty() {
             return render_empty_state(&self.data, cx).into_any_element();
         }
 
         match InterfaceConfig::get(cx).hytale_servers_view_mode {
             ViewMode::Cards => {
+                let servers = &list.items;
                 let running = servers.iter().filter(|server| server.status == InstanceStatus::Running).count();
                 let header = h_flex()
                     .gap_2()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(t::server::list::summary(servers.len(), running));
-                let cards: Vec<_> = sorted(&servers)
-                    .iter()
-                    .map(|server| render_server_card(server, &self.data, cx).into_any_element())
-                    .collect();
-                let size = Size::new(AvailableSpace::Definite(px(256.0)), AvailableSpace::MinContent);
+                let cards: Vec<_> = self.table.update(cx, |table, cx| {
+                    table
+                        .delegate()
+                        .items
+                        .iter()
+                        .map(|server| render_server_card(server, &self.data, &self.table, cx).into_any_element())
+                        .collect()
+                });
+                let size = card_size(cx);
 
                 v_flex()
                     .size_full()
@@ -178,9 +181,10 @@ impl Render for HytaleServersPage {
                     .into_any_element()
             },
             // The table brings its own scrolling and header
-            ViewMode::List => DataTable::new(&self.table)
+            view @ (ViewMode::List | ViewMode::Compact) => DataTable::new(&self.table)
+                .with_size(view.row_height(cx))
                 .bordered(false)
-                .scrollbar_visible(true, false)
+                .scrollbar_visible(true, true)
                 .into_any_element(),
         }
     }
@@ -201,7 +205,7 @@ pub fn open_server(name: &str, window: &mut Window, cx: &mut App) {
 }
 
 /// The Hytale mark on a tinted square, where a Minecraft server shows its platform.
-pub fn server_icon(size: Pixels, cx: &App) -> impl IntoElement {
+fn default_server_icon(size: Pixels, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
         .size(size)
@@ -212,6 +216,58 @@ pub fn server_icon(size: Pixels, cx: &App) -> impl IntoElement {
         .items_center()
         .justify_center()
         .child(png_render_cache::embedded_image("images/hytale-icon.png").size(size * 0.6))
+}
+
+pub fn server_icon(server: &HytaleServerSummary, size: Pixels, cx: &mut App) -> AnyElement {
+    match &server.icon {
+        Some(EmbeddedOrRaw::Raw(bytes)) => {
+            let transform = png_render_cache::ImageTransformation::Resize { width: 64, height: 64 };
+            png_render_cache::render_with_transform(bytes.clone(), transform, cx)
+                .size(size)
+                .rounded(cx.theme().radius)
+                .into_any_element()
+        },
+        Some(EmbeddedOrRaw::Embedded(path)) => Icon::default().path(path.clone()).size(size).into_any_element(),
+        None => default_server_icon(size, cx).into_any_element(),
+    }
+}
+
+fn editable_server_icon(
+    server: &HytaleServerSummary,
+    view: ViewMode,
+    backend: &BackendHandle,
+    cx: &mut App,
+) -> AnyElement {
+    let size = icon_size(view, cx);
+    let icon = server_icon(server, size, cx);
+    let id = server.id;
+    let backend = backend.clone();
+    icon_button(id.0 as usize, size, icon, cx, move |window, cx| {
+        let backend = backend.clone();
+        crate::modals::select_icon::open_select_icon(
+            Box::new(move |icon, _| {
+                backend.send(MessageToBackend::SetHytaleServerIcon { id, icon });
+            }),
+            window,
+            cx,
+        );
+    })
+}
+
+fn editable_server_name(server: &HytaleServerSummary, data: &DataEntities) -> AnyElement {
+    let id = server.id;
+    if server_busy(server) {
+        return div()
+            .id(("busy-name", id.0))
+            .truncate()
+            .tooltip(|window, cx| Tooltip::new(t::hytale::server::rename_stopped()).build(window, cx))
+            .child(SharedString::from(server.name.clone()))
+            .into_any_element();
+    }
+    let data = data.clone();
+    name_button(id.0 as usize, server.name.clone().into(), move |window, cx| {
+        crate::modals::rename_instance::open_rename_hytale_server(id, data.clone(), window, cx);
+    })
 }
 
 /// Where the server's files came from.
@@ -388,10 +444,28 @@ pub fn server_menu_items(menu: PopupMenu, server: &HytaleServerSummary, backend:
     )
 }
 
-fn render_server_card(server: &HytaleServerSummary, data: &DataEntities, cx: &App) -> Stateful<Div> {
+#[derive(Clone)]
+struct HytaleCardDrag {
+    table: EntityId,
+    name: SharedString,
+}
+
+fn render_server_card(
+    server: &HytaleServerSummary,
+    data: &DataEntities,
+    table: &Entity<TableState<HytaleServerList>>,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let icon = editable_server_icon(server, ViewMode::Cards, &data.backend_handle, cx);
     let theme = cx.theme();
     let id = server.id;
     let backend = data.backend_handle.clone();
+    let table_id = table.entity_id();
+    let target = SharedString::from(server.name.clone());
+    let drag = HytaleCardDrag {
+        table: table_id,
+        name: target.clone(),
+    };
 
     let menu = {
         let server = server.clone();
@@ -410,7 +484,7 @@ fn render_server_card(server: &HytaleServerSummary, data: &DataEntities, cx: &Ap
         .p_2()
         .gap_2()
         .w_full()
-        .min_w_64()
+        .min_w_0()
         .border_1()
         .border_color(if server.status == InstanceStatus::Running {
             theme.success.opacity(0.5)
@@ -418,15 +492,39 @@ fn render_server_card(server: &HytaleServerSummary, data: &DataEntities, cx: &Ap
             theme.border
         })
         .rounded(theme.radius_lg)
+        .cursor_grab()
+        .on_drag(drag, |drag: &HytaleCardDrag, _, _, cx| {
+            cx.new(|_| SimpleDragPreview {
+                name: drag.name.clone(),
+            })
+        })
+        .drag_over({
+            let target = target.clone();
+            move |style, drag: &HytaleCardDrag, _, cx| {
+                if drag.table == table_id && drag.name != target {
+                    style.border_color(cx.theme().primary).bg(cx.theme().primary.opacity(0.06))
+                } else {
+                    style
+                }
+            }
+        })
+        .on_drop({
+            let table = table.clone();
+            move |drag: &HytaleCardDrag, window, cx| {
+                if drag.table == table_id {
+                    HytaleServerList::move_server(&table, &drag.name, &target, window, cx);
+                }
+            }
+        })
         .child(div().absolute().right_2().top_2().child(menu))
         .child(
-            h_flex().w_full().gap_2().child(server_icon(px(64.0), cx)).child(
+            h_flex().w_full().gap_2().child(icon).child(
                 v_flex()
                     .truncate()
                     .w_full()
                     .gap_0p5()
                     .pr_6()
-                    .child(div().truncate().font_semibold().child(SharedString::from(server.name.clone())))
+                    .child(div().min_w_0().font_semibold().child(editable_server_name(server, data)))
                     .child(
                         div()
                             .truncate()
@@ -493,7 +591,7 @@ fn render_empty_state(data: &DataEntities, cx: &App) -> impl IntoElement {
             .max_w(px(460.0))
             .gap_6()
             .items_center()
-            .child(server_icon(px(64.0), cx))
+            .child(default_server_icon(px(64.0), cx))
             .child(
                 v_flex()
                     .items_center()
@@ -548,7 +646,7 @@ pub struct HytaleServerList {
     pub items: Vec<HytaleServerSummary>,
     data: DataEntities,
     /// The column the user sorted by, which the rows keep to as servers change.
-    sorted_by: Option<(usize, ColumnSort)>,
+    order: ListOrder,
     _observe: Subscription,
 }
 
@@ -556,71 +654,93 @@ impl HytaleServerList {
     fn create_table(data: &DataEntities, window: &mut Window, cx: &mut App) -> Entity<TableState<Self>> {
         let servers = data.hytale_servers.clone();
         cx.new(|cx| {
+            list_order::remember_widths(cx, |list: &mut Self| &mut list.columns);
             let _observe = cx.observe(&servers, |table: &mut TableState<Self>, servers, cx| {
                 let list = table.delegate_mut();
-                list.items = sorted(&servers.read(cx).servers);
+                list.items = servers.read(cx).servers.to_vec();
+                sort_manual(&mut list.items, cx);
                 list.apply_sort();
                 cx.notify();
             });
+            let mut items = servers.read(cx).servers.to_vec();
+            sort_manual(&mut items, cx);
+            let padding = Edges {
+                top: px(1.),
+                bottom: px(1.),
+                left: px(8.),
+                right: px(8.),
+            };
             let list = Self {
                 columns: vec![
-                    Column::new("controls", "").width(190.).fixed_left().movable(false).resizable(false),
+                    Column::new("grip", "").width(26.).fixed_left().movable(false).resizable(false).p_0(),
+                    list_order::controls_column(cx),
                     Column::new("name", t::instance::name())
-                        .width(220.)
-                        .fixed_left()
+                        .width(210.)
+                        .movable(false)
+                        .paddings(padding)
                         .sortable()
                         .resizable(true),
                     Column::new("version", t::server::column::version())
                         .width(120.)
-                        .fixed_left()
+                        .movable(false)
+                        .paddings(padding)
                         .sortable()
                         .resizable(true),
                     Column::new("address", t::hytale::server::address_column())
                         .width(150.)
-                        .fixed_left()
+                        .movable(false)
+                        .paddings(padding)
                         .sortable()
                         .resizable(true),
                     Column::new("status", t::server::column::status())
                         .width(150.)
-                        .fixed_left()
+                        .movable(false)
+                        .paddings(padding)
                         .resizable(true),
                     Column::new("source", t::hytale::server::source())
-                        .width(220.)
-                        .fixed_left()
+                        .width(194.)
+                        .movable(false)
+                        .paddings(padding)
                         .resizable(true),
-                    Column::new("remove", "").width(44.).fixed_left().movable(false).resizable(false),
+                    Column::new("remove", "").width(44.).paddings(padding).movable(false).resizable(false),
                 ],
-                items: sorted(&servers.read(cx).servers),
+                items,
                 data: data.clone(),
-                sorted_by: None,
+                order: Default::default(),
                 _observe,
             };
             TableState::new(list, window, cx)
         })
     }
 
+    fn save_order(&self, cx: &mut App) {
+        InterfaceConfig::get_mut(cx).hytale_server_order =
+            self.order.names(&self.items, |server| SharedString::from(server.name.clone()));
+    }
+
+    fn move_server(table: &Entity<TableState<Self>>, source: &str, target: &str, window: &mut Window, cx: &mut App) {
+        table.update(cx, |table, cx| {
+            let list = table.delegate_mut();
+            if !move_item(&mut list.items, source, target, |server| &server.name) {
+                return;
+            }
+            let sorted = !list.order.manual();
+            list.order.clear();
+            list.save_order(cx);
+            if sorted {
+                table.refresh(cx);
+            }
+            table.clear_selection(cx);
+            window.refresh();
+        });
+    }
+
     fn apply_sort(&mut self) {
-        let Some((col_ix, sort)) = self.sorted_by else {
-            return;
-        };
-        let Some(column) = self.columns.get(col_ix) else {
-            return;
-        };
-        let key = |server: &HytaleServerSummary| -> String {
-            match column.key.as_ref() {
-                "name" => server.name.to_string(),
-                "version" => server.version.as_deref().unwrap_or_default().to_owned(),
-                "address" => server_address(server),
-                _ => String::new(),
-            }
-        };
-        self.items.sort_by(|a, b| {
-            let ordering = lexical_sort::natural_lexical_cmp(&key(a), &key(b));
-            if sort == ColumnSort::Descending {
-                ordering.reverse()
-            } else {
-                ordering
-            }
+        self.order.refresh(&self.items, |server, key| match key {
+            "name" => server.name.clone().into(),
+            "version" => server.version.clone().unwrap_or_default().into(),
+            "address" => server_address(server).into(),
+            _ => SharedString::default(),
         });
     }
 }
@@ -638,6 +758,44 @@ impl TableDelegate for HytaleServerList {
         self.columns[col_ix].clone()
     }
 
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _window: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let table = cx.entity();
+        order_header(
+            &self.columns[col_ix],
+            self.order.manual(),
+            move |save, _, cx| {
+                table.update(cx, |table, cx| {
+                    let list = table.delegate_mut();
+                    if save {
+                        list.save_order(cx);
+                        sort_manual(&mut list.items, cx);
+                    }
+                    list.order.clear();
+                    table.refresh(cx);
+                    table.clear_selection(cx);
+                    cx.notify();
+                });
+            },
+            cx,
+        )
+    }
+
+    fn render_tr(&mut self, row_ix: usize, _window: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        let Some(target) = self.items.get(row_ix).filter(|_| self.order.manual()) else {
+            return div().id(("row", row_ix));
+        };
+        let table = cx.entity();
+        let target = target.name.clone();
+        drop_row(cx.entity_id(), row_ix, move |source, window, cx| {
+            Self::move_server(&table, source, &target, window, cx);
+        })
+    }
+
     fn perform_sort(
         &mut self,
         col_ix: usize,
@@ -645,11 +803,7 @@ impl TableDelegate for HytaleServerList {
         _window: &mut Window,
         _cx: &mut Context<TableState<Self>>,
     ) {
-        // The running-first order is the page's own, kept until a column is chosen
-        self.sorted_by = (sort != ColumnSort::Default).then_some((col_ix, sort));
-        if self.sorted_by.is_none() {
-            self.items = sorted(&self.items);
-        }
+        self.order.sort_by(&self.columns[col_ix], sort);
         self.apply_sort();
     }
 
@@ -660,52 +814,50 @@ impl TableDelegate for HytaleServerList {
         _window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let (Some(server), Some(column)) = (self.items.get(row_ix), self.columns.get(col_ix)) else {
+        let (Some(server), Some(column)) = (self.items.get(self.order.index(row_ix)), self.columns.get(col_ix)) else {
             return div().into_any_element();
         };
         let backend = self.data.backend_handle.clone();
         let id = server.id;
         let muted = cx.theme().muted_foreground;
+        let view = InterfaceConfig::get(cx).hytale_servers_view_mode;
+        let compact = view == ViewMode::Compact;
+        let button_size = if compact {
+            gpui_component::Size::XSmall
+        } else {
+            gpui_component::Size::Small
+        };
+        let text_cell = |text: Div| h_flex().size_full().child(text.truncate()).into_any_element();
 
         match column.key.as_ref() {
+            "grip" if self.order.manual() => {
+                drag_handle(cx.entity_id(), row_ix, SharedString::from(server.name.clone()), cx)
+            },
             "name" => h_flex()
+                .h_full()
                 .gap_2()
                 .items_center()
-                .child(server_icon(px(24.0), cx))
-                .child(div().truncate().child(SharedString::from(server.name.clone())))
+                .child(editable_server_icon(server, view, &backend, cx))
+                .child(editable_server_name(server, &self.data))
                 .into_any_element(),
-            "version" => div()
-                .truncate()
-                .child(SharedString::from(server.version.as_deref().unwrap_or("—").to_owned()))
-                .into_any_element(),
-            "address" => div()
-                .truncate()
-                .font_family("Roboto Mono")
-                .text_sm()
-                .child(server_address(server))
-                .into_any_element(),
+            "version" => text_cell(div().child(SharedString::from(server.version.as_deref().unwrap_or("—")))),
+            "address" => text_cell(div().font_family("Roboto Mono").text_sm().child(server_address(server))),
             "status" => h_flex()
+                .h_full()
                 .gap_2()
                 .min_w_0()
                 .child(status_or_retry(server, &backend, cx))
                 .children(server_notice(server, true, cx))
                 .into_any_element(),
-            "source" => div()
-                .truncate()
-                .text_sm()
-                .text_color(muted)
-                .child(source_label(server))
-                .into_any_element(),
+            "source" => text_cell(div().text_sm().text_color(muted).child(source_label(server))),
             "controls" => h_flex()
                 .size_full()
-                .gap_2()
-                // The same inset as the instance table's, so the buttons are the same size in both
-                .border_r_4()
-                .child(power_button(server, &backend).flex_1().small())
+                .gap_1p5()
+                .child(power_button(server, &backend).flex_1().with_size(button_size))
                 .child(
                     Button::new(("hytale-view", id.0))
                         .flex_1()
-                        .small()
+                        .with_size(button_size)
                         .info()
                         .label(t::instance::view())
                         .on_click({
@@ -716,7 +868,7 @@ impl TableDelegate for HytaleServerList {
                 .child(
                     Button::new(("hytale-folder", id.0))
                         .compact()
-                        .small()
+                        .with_size(button_size)
                         .icon(PandoraIcon::FolderOpen)
                         .tooltip(t::server::action::open_folder())
                         .on_click({
@@ -737,7 +889,7 @@ impl TableDelegate for HytaleServerList {
                     .child(
                         Button::new(("hytale-remove", id.0))
                             .danger()
-                            .small()
+                            .with_size(button_size)
                             .compact()
                             .icon(PandoraIcon::Trash2)
                             .tooltip(t::server::action::delete())

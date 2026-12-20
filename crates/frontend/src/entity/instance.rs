@@ -18,6 +18,8 @@ use schema::{
     unique_bytes::UniqueBytes,
 };
 
+use crate::{component::list_order::update_order_key, interface_config::InterfaceConfig};
+
 pub struct InstanceEntries {
     pub entries: IndexMap<InstanceID, Entity<InstanceEntry>>,
 }
@@ -89,9 +91,17 @@ impl InstanceEntries {
         None
     }
 
-    pub fn remove(entity: &Entity<Self>, id: InstanceID, cx: &mut App) {
+    pub fn remove(entity: &Entity<Self>, id: InstanceID, deleted: bool, cx: &mut App) {
         entity.update(cx, |entries, cx| {
-            if let Some(_) = entries.entries.shift_remove(&id) {
+            if let Some(entry) = entries.entries.shift_remove(&id) {
+                if deleted {
+                    let instance = entry.read(cx);
+                    let kind = instance.configuration.kind();
+                    let name = instance.name.clone();
+                    if InterfaceConfig::get(cx).manual_order(kind).contains(&name) {
+                        update_order_key(InterfaceConfig::get_mut(cx).manual_order_mut(kind), &name, None);
+                    }
+                }
                 cx.emit(InstanceRemovedEvent { id });
             }
         });
@@ -112,6 +122,10 @@ impl InstanceEntries {
         entity.update(cx, |entries, cx| {
             if let Some(instance) = entries.entries.get_mut(&id) {
                 let cloned = instance.update(cx, |instance, cx| {
+                    if instance.name != name {
+                        let order = InterfaceConfig::get_mut(cx).manual_order_mut(instance.configuration.kind());
+                        update_order_key(order, &instance.name, Some(name.clone()));
+                    }
                     instance.name = name.clone();
                     instance.icon = icon.clone();
                     instance.root_path = root_path.clone();

@@ -1786,6 +1786,9 @@ impl BackendState {
             } => {
                 self.save_hytale_server_settings(id, settings, modal_action);
             },
+            MessageToBackend::SetHytaleServerIcon { id, icon } => {
+                self.set_hytale_server_icon(id, icon);
+            },
             MessageToBackend::GetHytaleServerProperties { id, channel } => {
                 _ = channel.send(self.get_hytale_server_properties(id));
             },

@@ -556,6 +556,10 @@ pub enum MessageToBackend {
         settings: HytaleServerSettings,
         modal_action: ModalAction,
     },
+    SetHytaleServerIcon {
+        id: HytaleServerId,
+        icon: EmbeddedOrRaw,
+    },
     /// Reads the public details from a Hytale server's own `config.json`, fresh from disk.
     GetHytaleServerProperties {
         id: HytaleServerId,
@@ -727,7 +731,12 @@ pub enum MessageToFrontend {
         name: Ustr,
         action: ModalAction,
     },
+    /// A watcher can temporarily unregister an instance while its metadata is unavailable.
     InstanceRemoved {
+        id: InstanceID,
+    },
+    /// Launcher deletion has detached the instance folder, so its name can be reused.
+    InstanceDeleted {
         id: InstanceID,
     },
     InstanceModified {

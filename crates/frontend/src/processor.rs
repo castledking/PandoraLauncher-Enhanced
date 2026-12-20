@@ -159,7 +159,10 @@ impl Processor {
                 });
             },
             MessageToFrontend::InstanceRemoved { id } => {
-                InstanceEntries::remove(&self.data.instances, id, cx);
+                InstanceEntries::remove(&self.data.instances, id, false, cx);
+            },
+            MessageToFrontend::InstanceDeleted { id } => {
+                InstanceEntries::remove(&self.data.instances, id, true, cx);
             },
             MessageToFrontend::InstanceModified {
                 id,
@@ -221,6 +224,23 @@ impl Processor {
             },
             MessageToFrontend::HytaleServersUpdated { servers } => {
                 self.data.hytale_servers.update(cx, |entries, cx| {
+                    if !InterfaceConfig::get(cx).hytale_server_order.is_empty() {
+                        let names = servers
+                            .iter()
+                            .map(|server| (server.id, &server.name))
+                            .collect::<rustc_hash::FxHashMap<_, _>>();
+                        for previous in entries.servers.iter() {
+                            let current = names.get(&previous.id).copied();
+                            if current == Some(&previous.name) {
+                                continue;
+                            }
+                            crate::component::list_order::update_order_key(
+                                &mut InterfaceConfig::get_mut(cx).hytale_server_order,
+                                &previous.name,
+                                current.cloned().map(SharedString::from),
+                            );
+                        }
+                    }
                     entries.servers = servers;
                     cx.notify();
                 });

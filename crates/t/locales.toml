@@ -4250,6 +4250,18 @@ en = "View: "
 en = "Standard"
 [instance.content.view.compact]
 en = "Compact"
+[instance.order.manual]
+en = "Manual order"
+[instance.order.drag]
+en = "Drag to reorder. Changes are saved automatically."
+[instance.order.restore]
+en = "Restore"
+[instance.order.restore_hint]
+en = "Return to your saved manual order"
+[instance.order.save]
+en = "Save order"
+[instance.order.save_hint]
+en = "Use the current sort as your new manual order"
 [instance.content.view.show_icons]
 en = "Show icons"
 [instance.content.view.icons_hidden_in_compact]

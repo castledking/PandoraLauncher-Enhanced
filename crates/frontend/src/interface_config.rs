@@ -12,6 +12,7 @@ use rustc_hash::FxHashSet;
 use schema::{
     content_label::{GlobalContentLabel, HexColor},
     curseforge::CurseforgeClassId,
+    game::InstanceKind,
     modrinth::ModrinthProjectType,
     quickplay::QuickplayPreset,
 };
@@ -161,6 +162,8 @@ pub struct InterfaceConfig {
     pub instance_card_order: Vec<SharedString>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub server_card_order: Vec<SharedString>,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub hytale_server_order: Vec<SharedString>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_subpage: InstanceSubpageType,
 
@@ -757,6 +760,7 @@ impl Default for InterfaceConfig {
             server_groups_closed: Default::default(),
             instance_card_order: Vec::new(),
             server_card_order: Vec::new(),
+            hytale_server_order: Vec::new(),
             instance_subpage: Default::default(),
             collapse_capes_in_skins_page: false,
             skin_list_sort_desc: false,
@@ -810,18 +814,49 @@ pub enum ViewMode {
     #[default]
     Cards,
     List,
+    Compact,
 }
 
 impl ViewMode {
     pub fn name(self) -> DropdownName {
         match self {
             ViewMode::Cards => DropdownName::translated(t::common::layout::cards),
-            ViewMode::List => DropdownName::translated(t::common::layout::list),
+            ViewMode::List | ViewMode::Compact => {
+                let density = if self == ViewMode::Compact {
+                    ContentListViewMode::Compact
+                } else {
+                    ContentListViewMode::Standard
+                };
+                DropdownName::new(format!("{} · {}", t::common::layout::list(), density.name()))
+            },
+        }
+    }
+
+    pub fn row_height(self, cx: &App) -> gpui::Pixels {
+        let font_size = Theme::global(cx).font_size;
+        if self == Self::Compact {
+            (font_size * 1.5 + gpui::px(2.)).max(gpui::px(26.))
+        } else {
+            (font_size * 1.5 + gpui::px(10.)).max(gpui::px(34.))
         }
     }
 }
 
 impl InterfaceConfig {
+    pub fn manual_order(&self, kind: InstanceKind) -> &[SharedString] {
+        match kind {
+            InstanceKind::Client => &self.instance_card_order,
+            InstanceKind::DedicatedServer => &self.server_card_order,
+        }
+    }
+
+    pub fn manual_order_mut(&mut self, kind: InstanceKind) -> &mut Vec<SharedString> {
+        match kind {
+            InstanceKind::Client => &mut self.instance_card_order,
+            InstanceKind::DedicatedServer => &mut self.server_card_order,
+        }
+    }
+
     pub fn init(cx: &mut App, path: Arc<Path>) {
         cx.set_global(InterfaceConfigHolder {
             config: try_read_json(&path),
@@ -960,6 +995,34 @@ pub fn migrate_instance_group(instance_id: InstanceID, backend_handle: &BackendH
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_densities_and_manual_orders_are_independent_and_survive_restart() {
+        let mut config: InterfaceConfig = serde_json::from_str(
+            r#"{
+            "preferred_add_content_source":"modrinth",
+            "instances_view_mode":"list",
+            "instance_card_order":["Mine","Craft"],
+            "server_card_order":["Friends","Mine"]
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(config.instances_view_mode, ViewMode::List);
+        assert_eq!(config.servers_view_mode, ViewMode::Cards);
+        assert!(config.hytale_server_order.is_empty());
+        config.servers_view_mode = ViewMode::Compact;
+        config.hytale_servers_view_mode = ViewMode::Compact;
+        config.hytale_server_order.push("Mine".into());
+        config.manual_order_mut(InstanceKind::Client).reverse();
+
+        let restored: InterfaceConfig = serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert_eq!(restored.instances_view_mode, ViewMode::List);
+        assert_eq!(restored.servers_view_mode, ViewMode::Compact);
+        assert_eq!(restored.hytale_servers_view_mode, ViewMode::Compact);
+        assert_eq!(restored.manual_order(InstanceKind::Client), ["Craft", "Mine"]);
+        assert_eq!(restored.manual_order(InstanceKind::DedicatedServer), ["Friends", "Mine"]);
+        assert_eq!(restored.hytale_server_order, ["Mine"]);
+    }
 
     #[test]
     fn config_from_before_content_labels_gets_the_defaults() {

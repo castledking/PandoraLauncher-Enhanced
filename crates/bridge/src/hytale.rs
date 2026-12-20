@@ -13,7 +13,7 @@ use schema::{
     instance::{InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
 };
 
-use crate::instance::InstanceStatus;
+use crate::{instance::InstanceStatus, message::EmbeddedOrRaw};
 
 /// Official downloader builds are currently available for these targets.
 pub const DOWNLOADER_SUPPORTED: bool =
@@ -328,6 +328,7 @@ pub struct HytaleServerSummary {
     pub id: HytaleServerId,
     /// The server's folder name under `games/hytale/servers`.
     pub name: Arc<str>,
+    pub icon: Option<EmbeddedOrRaw>,
     /// The server's folder, holding its record and its files.
     pub root_path: Arc<Path>,
     /// The server's working directory, where it keeps its configuration, saves and logs.

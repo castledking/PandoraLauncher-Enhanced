@@ -233,6 +233,39 @@ mod tests {
     }
 
     #[test]
+    fn bundled_themes_keep_primary_button_labels_readable() {
+        let mut entries = ThemeEntries::new();
+        LauncherThemes::add_pack(&mut entries, BUNDLED_THEMES).unwrap();
+
+        let luminance = |color: Hsla| {
+            let gpui::Rgba { r, g, b, .. } = color.into();
+            let linear = |channel: f32| {
+                if channel <= 0.04045 {
+                    channel / 12.92
+                } else {
+                    ((channel + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+        };
+
+        for (name, entry) in entries {
+            let mut theme = gpui_component::Theme::default();
+            theme.apply_config(&entry.config);
+            let foreground = luminance(theme.button_primary_foreground);
+            for (state, background) in [
+                ("normal", theme.button_primary),
+                ("hovered", theme.button_primary_hover),
+                ("pressed", theme.button_primary_active),
+            ] {
+                let background = luminance(theme.background.blend(background));
+                let contrast = (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05);
+                assert!(contrast >= 4.5, "{name} {state} primary button contrast is {contrast:.2}:1");
+            }
+        }
+    }
+
+    #[test]
     fn effect_overrides_round_trip_with_alpha_and_default_to_empty() {
         let mut config = InterfaceConfig::default();
         let legacy = serde_json::to_value(&config).unwrap();

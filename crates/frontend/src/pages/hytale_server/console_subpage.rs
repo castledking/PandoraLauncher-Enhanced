@@ -408,6 +408,7 @@ impl Render for HytaleConsoleSubpage {
                     .primary()
                     .icon(PandoraIcon::ArrowRight)
                     .label(t::hytale::server::send())
+                    .when(!running, |button| button.text_color(theme.muted_foreground))
                     .disabled(!running)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
             );

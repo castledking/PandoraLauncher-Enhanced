@@ -7,6 +7,7 @@
       "mode": "dark",
       "colors": {
         "background": "#1b1625",
+        "primary.foreground": "#1b1625",
         "sidebar.background": "#20192b",
         "switch.background": "#453b4d",
         "switch.thumb.background": "#9b89aa",
@@ -27,6 +28,7 @@
       "mode": "dark",
       "colors": {
         "background": "#101c19",
+        "primary.foreground": "#101c19",
         "sidebar.background": "#14211e",
         "switch.background": "#36443e",
         "switch.thumb.background": "#83958c",
@@ -47,6 +49,7 @@
       "mode": "dark",
       "colors": {
         "background": "#211713",
+        "primary.foreground": "#211713",
         "sidebar.background": "#291c17",
         "switch.background": "#493b31",
         "switch.thumb.background": "#9c8978",

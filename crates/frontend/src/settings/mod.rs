@@ -353,7 +353,14 @@ impl Render for SettingsRoot {
             );
 
         let left_content = if let Some(selected_page) = self.settings.selected_page {
-            vec![(self.settings.pages[selected_page].title)().into_any_element()]
+            vec![
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child((self.settings.pages[selected_page].title)())
+                    .into_any_element(),
+            ]
         } else {
             vec![]
         };

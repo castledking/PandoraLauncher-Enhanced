@@ -65,7 +65,8 @@ pub struct ModrinthHit {
     pub slug: Option<Arc<str>>,
     pub title: Option<Arc<str>>,
     pub description: Option<Arc<str>>,
-    // pub categories: Option<Arc<[Arc<str>]>>,
+    /// Full project tags, including secondary categories and loaders omitted from the badges.
+    pub categories: Option<Arc<[Ustr]>>,
     pub client_side: Option<ModrinthSideRequirement>,
     pub server_side: Option<ModrinthSideRequirement>,
     pub environment: Option<Arc<[ModrinthEnvironment]>>,

@@ -1,3 +1,5 @@
+mod filters;
+
 use std::{
     cell::RefCell,
     collections::BTreeSet,
@@ -105,9 +107,12 @@ pub struct ModrinthSearchPage {
     loading: Option<Subscription>,
     pending_reload: bool,
     pending_clear: bool,
-    total_hits: usize,
+    /// Raw API offset, independent of how many projects passed the local exclusions.
+    next_offset: Option<usize>,
     search_state: Entity<InputState>,
     _search_input_subscription: Subscription,
+    exclusion_search: Entity<InputState>,
+    _exclusion_search_subscription: Subscription,
     _delayed_clear_task: Task<()>,
     _meta_reload_task: Task<()>,
     filter_loaders: EnumSet<Loader>,
@@ -458,6 +463,10 @@ impl ModrinthSearchPage {
 
         let _search_input_subscription = cx.subscribe_in(&search_state, window, Self::on_search_input_event);
 
+        let exclusion_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()).clean_on_escape());
+        let _exclusion_search_subscription = cx.subscribe(&exclusion_search, |_, _, _: &InputEvent, cx| cx.notify());
+
         let version_filter = VersionFilter::new(
             filter_version,
             instance_version,
@@ -477,9 +486,11 @@ impl ModrinthSearchPage {
             loading: None,
             pending_reload: false,
             pending_clear: false,
-            total_hits: 1,
+            next_offset: Some(0),
             search_state,
             _search_input_subscription,
+            exclusion_search,
+            _exclusion_search_subscription,
             _delayed_clear_task: Task::ready(()),
             _meta_reload_task: Task::ready(()),
             filter_loaders,
@@ -610,13 +621,13 @@ impl ModrinthSearchPage {
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
+        self.next_offset = Some(0);
         if self.loading.is_some() {
             self.pending_reload = true;
             return;
         }
 
         self.pending_clear = true;
-        self.loading = None;
 
         self._delayed_clear_task = cx.spawn(async |page, cx| {
             cx.background_executor().timer(Duration::from_millis(300)).await;
@@ -624,7 +635,6 @@ impl ModrinthSearchPage {
                 if page.pending_clear {
                     page.pending_clear = false;
                     page.hits.clear();
-                    page.total_hits = 1;
                     cx.notify();
                 }
             });
@@ -637,6 +647,7 @@ impl ModrinthSearchPage {
         if self.loading.is_some() {
             return;
         }
+        let Some(offset) = self.next_offset else { return };
         self.pending_reload = false;
         self.search_error = None;
         self._meta_reload_task = Task::ready(());
@@ -648,105 +659,9 @@ impl ModrinthSearchPage {
         };
 
         let config = InterfaceConfig::get(cx);
-        let filter_project_type = config.modrinth_page_project_type;
-
-        let project_type = match filter_project_type {
-            ModrinthProjectType::Mod | ModrinthProjectType::Other => "mod",
-            ModrinthProjectType::Plugin => "plugin",
-            ModrinthProjectType::Modpack => "modpack",
-            ModrinthProjectType::Resourcepack => "resourcepack",
-            ModrinthProjectType::Shader => "shader",
-            ModrinthProjectType::Datapack => "datapack",
-        };
-
-        let offset = if self.pending_clear { 0 } else { self.hits.len() };
-
-        let mut facets = format!("[[\"project_type={}\"]", project_type);
-
-        let filter_by_loader = filter_project_type.has_loader_and_version();
-        if filter_by_loader && let Some(filter_version) = self.filter_version {
-            facets.push_str(",[\"versions=");
-            facets.push_str(&filter_version);
-            facets.push_str("\"]");
-        }
-
-        // Only the loaders the current project type offers count: a NeoForge instance's loader
-        // means nothing to a plugin search
-        let filter_loaders = self.filter_loaders & loaders_offered_for(filter_project_type);
-        if !filter_loaders.is_empty() && filter_by_loader {
-            // Modrinth tracks loaders in their own facet. Only modpacks are an exception, since they
-            // carry no loaders and describe themselves purely by category.
-            let loader_facet = if filter_project_type.loader_facet_uses_categories() {
-                "categories"
-            } else {
-                "loaders"
-            };
-
-            facets.push_str(",[");
-
-            let mut first = true;
-            for loader in filter_loaders {
-                // Paper runs anything written against the Bukkit API, and most plugins only list
-                // some of these, so a Paper server searches all of them. Folia is left out: a
-                // Folia-only plugin can't load on Paper or Purpur.
-                let ids: &[&str] = match loader {
-                    Loader::Paper => &["paper", "spigot", "bukkit", "purpur"],
-                    _ => &[loader.as_modrinth_loader().id()],
-                };
-                for id in ids {
-                    if first {
-                        first = false;
-                    } else {
-                        facets.push(',');
-                    }
-                    facets.push('"');
-                    facets.push_str(loader_facet);
-                    facets.push(':');
-                    facets.push_str(id);
-                    facets.push('"');
-                }
-            }
-            facets.push(']');
-        }
-
-        // Datapacks and shaders have loaders of their own, which Modrinth files as categories
-        let pack_loaders: Vec<ModrinthLoader> = match filter_project_type {
-            ModrinthProjectType::Datapack => vec![self.datapack_loader],
-            ModrinthProjectType::Shader => self.shader_loaders.iter().collect(),
-            _ => Vec::new(),
-        };
-        if !pack_loaders.is_empty() {
-            facets.push_str(",[");
-            for (index, loader) in pack_loaders.iter().enumerate() {
-                if index > 0 {
-                    facets.push(',');
-                }
-                facets.push_str("\"categories:");
-                facets.push_str(loader.id());
-                facets.push('"');
-            }
-            facets.push(']');
-        }
-
-        if !self.filter_categories.is_empty() {
-            facets.push_str(",[");
-
-            let mut first = true;
-            for category in &self.filter_categories {
-                if first {
-                    first = false;
-                } else {
-                    facets.push(',');
-                }
-                facets.push_str("\"categories:");
-                facets.push_str(*category);
-                facets.push('"');
-            }
-            facets.push(']');
-        }
-
-        facets.push(']');
-
+        let filters = self.filters(config);
+        let exclusions = filters.exclusions();
+        let facets = filters.facets(&exclusions);
         let request = ModrinthSearchRequest {
             query,
             facets: Some(facets.into()),
@@ -760,13 +675,13 @@ impl ModrinthSearchPage {
         let result: FrontendMetadataResult<ModrinthSearchResult> = data.read(cx).result();
         match result {
             FrontendMetadataResult::Loading => {
-                let subscription = cx.observe(&data, |page, data, cx| {
+                let subscription = cx.observe(&data, move |page, data, cx| {
                     let result: FrontendMetadataResult<ModrinthSearchResult> = data.read(cx).result();
                     match result {
                         FrontendMetadataResult::Loading => {},
                         FrontendMetadataResult::Loaded(result) => {
                             if !page.pending_reload {
-                                page.apply_search_data(result);
+                                page.apply_search_data(result, &exclusions);
                             }
                             page.loading = None;
                             cx.notify();
@@ -795,7 +710,8 @@ impl ModrinthSearchPage {
                 self.loading = Some(subscription);
             },
             FrontendMetadataResult::Loaded(result) => {
-                self.apply_search_data(result);
+                self.apply_search_data(result, &exclusions);
+                cx.notify();
             },
             FrontendMetadataResult::Error(shared_string, alive) => {
                 self.search_error = Some(shared_string);
@@ -813,22 +729,13 @@ impl ModrinthSearchPage {
         }
     }
 
-    fn apply_search_data(&mut self, search_result: &ModrinthSearchResult) {
+    fn apply_search_data(&mut self, search_result: &ModrinthSearchResult, exclusions: &[filters::Exclusion]) {
         if self.pending_clear {
             self.pending_clear = false;
             self.hits.clear();
-            self.total_hits = 1;
             self._delayed_clear_task = Task::ready(());
         }
-
-        self.hits.extend(search_result.hits.iter().map(|hit| {
-            let mut hit = hit.clone();
-            if let Some(description) = hit.description {
-                hit.description = Some(description.replace("\n", " ").into());
-            }
-            hit
-        }));
-        self.total_hits = search_result.total_hits;
+        self.next_offset = filters::append_page(&mut self.hits, search_result, exclusions);
     }
 
     fn render_items(&mut self, visible_range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
@@ -1350,7 +1257,7 @@ impl Page for ModrinthSearchPage {
 
 impl Render for ModrinthSearchPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_load_more = self.total_hits > self.hits.len();
+        let can_load_more = self.next_offset.is_some();
         let scroll_handle = self.scroll_handle.clone();
 
         let item_count = self.hits.len()
@@ -1375,7 +1282,11 @@ impl Render for ModrinthSearchPage {
             )
             .child(div().w_3().h_full().py_3().child(Scrollbar::vertical(&scroll_handle)));
 
-        let mut top_bar = h_flex().w_full().gap_3().child(Input::new(&self.search_state));
+        let mut top_bar = h_flex()
+            .w_full()
+            .gap_3()
+            .child(Input::new(&self.search_state))
+            .child(self.exclusion_menu(cx));
 
         if self.can_install_latest {
             let install_latest = InterfaceConfig::get(cx).content_install_latest;
@@ -1393,13 +1304,19 @@ impl Render for ModrinthSearchPage {
         }
 
         let theme = cx.theme();
-        let content = v_flex()
-            .size_full()
-            .gap_3()
-            .p_3()
-            .pl_0()
-            .child(top_bar)
-            .child(div().size_full().rounded_lg().border_1().border_color(theme.border).child(list));
+        let content = v_flex().size_full().gap_3().p_3().pl_0().child(top_bar).child(
+            div().size_full().rounded_lg().border_1().border_color(theme.border).when_else(
+                item_count == 0 && !self.pending_clear,
+                |this| {
+                    this.flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.muted_foreground)
+                        .child(t::common::no_results())
+                },
+                |this| this.child(list),
+            ),
+        );
 
         let disabled_color = cx.theme().button_foreground.opacity(0.5);
         let selection_button = |id: &'static str, selected: bool| -> Button {
@@ -1545,16 +1462,7 @@ impl Render for ModrinthSearchPage {
             _ => None,
         };
 
-        let categories = match filter_project_type {
-            ModrinthProjectType::Mod => FILTER_MOD_CATEGORIES,
-            ModrinthProjectType::Plugin => FILTER_PLUGIN_CATEGORIES,
-            ModrinthProjectType::Modpack => FILTER_MODPACK_CATEGORIES,
-            ModrinthProjectType::Resourcepack => FILTER_RESOURCEPACK_CATEGORIES,
-            ModrinthProjectType::Shader => FILTER_SHADERPACK_CATEGORIES,
-            ModrinthProjectType::Datapack => FILTER_DATAPACK_CATEGORIES,
-            ModrinthProjectType::Other => &[],
-        };
-
+        let categories = categories_for(filter_project_type);
         let is_category_shown = self.show_categories.load(std::sync::atomic::Ordering::Relaxed);
         let show_categories = self.show_categories.clone();
 
@@ -1712,6 +1620,18 @@ pub fn icon_for(str: &str) -> Option<&'static str> {
         "themed" => Some("icons/palette.svg"),
         "tweaks" => Some("icons/sliders-vertical.svg"),
         _ => None,
+    }
+}
+
+fn categories_for(project_type: ModrinthProjectType) -> &'static [&'static str] {
+    match project_type {
+        ModrinthProjectType::Mod => FILTER_MOD_CATEGORIES,
+        ModrinthProjectType::Plugin => FILTER_PLUGIN_CATEGORIES,
+        ModrinthProjectType::Modpack => FILTER_MODPACK_CATEGORIES,
+        ModrinthProjectType::Resourcepack => FILTER_RESOURCEPACK_CATEGORIES,
+        ModrinthProjectType::Shader => FILTER_SHADERPACK_CATEGORIES,
+        ModrinthProjectType::Datapack => FILTER_DATAPACK_CATEGORIES,
+        ModrinthProjectType::Other => &[],
     }
 }
 

@@ -1,4 +1,11 @@
-use std::{cmp::Ordering, collections::HashMap, io::Write, path::Path, sync::Arc, time::Duration};
+use std::{
+    cmp::Ordering,
+    collections::{BTreeSet, HashMap},
+    io::Write,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use bridge::{
     handle::BackendHandle,
@@ -179,6 +186,9 @@ pub struct InterfaceConfig {
         deserialize_with = "schema::try_deserialize"
     )]
     pub modrinth_page_project_type: ModrinthProjectType,
+    /// Modrinth tag IDs by search tab, so e.g. hiding Folia plugins leaves mod searches alone.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub modrinth_exclusions: HashMap<String, BTreeSet<String>>,
     #[serde(
         default = "default_curseforge_class_id",
         deserialize_with = "schema::try_deserialize"
@@ -740,6 +750,7 @@ impl Default for InterfaceConfig {
             content_install_latest: true,
             content_filter_instance_version: true,
             modrinth_page_project_type: default_modrinth_project_type(),
+            modrinth_exclusions: Default::default(),
             curseforge_page_class_id: default_curseforge_class_id(),
             hide_main_window_on_launch: false,
             live_game_output_display: LiveGameOutputDisplay::default(),

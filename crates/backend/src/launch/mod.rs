@@ -64,6 +64,8 @@ mod defaults;
 pub use defaults::apply_global_launch_defaults;
 
 #[cfg(target_os = "linux")]
+mod linux_display;
+#[cfg(target_os = "linux")]
 mod linux_gpu;
 
 /// A Java chosen in place of the one the game would get: a binary of the user's own, or another
@@ -128,6 +130,8 @@ pub enum LaunchError {
     CancelledByUser,
     #[error("Loader supports the wrong version of Minecraft: {0}")]
     MismatchedLoaderVersions(Arc<str>),
+    #[error("{0}")]
+    DisplayUnavailable(String),
 }
 
 #[derive(PartialEq, Eq)]
@@ -170,6 +174,17 @@ impl Launcher {
                 self.sender.send(MessageToFrontend::CloseModal);
                 return Err(LaunchError::CancelledByUser);
             }
+        };
+
+        #[cfg(target_os = "linux")]
+        let display_plan = {
+            let plan =
+                linux_display::plan_launch(&instance_info, &version_info).map_err(LaunchError::DisplayUnavailable)?;
+            log::info!("{}", plan.summary);
+            if let Some(warning) = &plan.warning {
+                self.sender.send_warning(warning.as_str());
+            }
+            plan
         };
 
         launch_tracker.add_count(1);
@@ -307,6 +322,8 @@ impl Launcher {
             log_configuration,
             rule_context: launch_rule_context,
             login_info,
+            #[cfg(target_os = "linux")]
+            display_plan,
         };
 
         if modal_action.has_requested_cancel() {
@@ -2585,6 +2602,8 @@ pub struct LaunchContext {
     pub log_configuration: Option<OsString>,
     pub rule_context: LaunchRuleContext,
     pub login_info: MinecraftLoginInfo,
+    #[cfg(target_os = "linux")]
+    pub display_plan: linux_display::LinuxDisplayPlan,
 }
 
 impl LaunchContext {
@@ -2651,32 +2670,23 @@ impl LaunchContext {
         }
 
         #[cfg(target_os = "linux")]
-        if std::env::var_os("DISPLAY").is_none() {
-            if let Ok(unix_sockets) = File::open("/proc/net/unix") {
-                use std::io::BufRead;
-
-                let mut unix_sockets = std::io::BufReader::new(unix_sockets);
-
-                let mut line = String::new();
-                loop {
-                    line.clear();
-                    let Ok(read) = unix_sockets.read_line(&mut line) else {
-                        break;
-                    };
-                    if read == 0 {
-                        break;
-                    }
-
-                    if let Some((_, last)) = line.rsplit_once(['\t', '\x0C', '\r', ' ']) {
-                        let last = last.trim_ascii().strip_prefix('@').unwrap_or(last);
-                        if last == "/tmp/.X11-unix/X0" {
-                            command.env("DISPLAY", ":0");
-                            break;
-                        }
-                    }
-                }
-            }
+        for (key, value) in &self.display_plan.env {
+            command.env(key.clone(), value.clone());
         }
+
+        #[cfg(target_os = "linux")]
+        let user_jvm_flags = self
+            .configuration
+            .jvm_flags
+            .as_ref()
+            .filter(|flags| flags.enabled)
+            .map(|flags| &*flags.flags)
+            .unwrap_or_default();
+        #[cfg(target_os = "linux")]
+        let user_names_glfw_library = user_jvm_flags.contains("org.lwjgl.glfw.libname");
+        #[cfg(target_os = "linux")]
+        let user_names_minecraft_debug =
+            user_jvm_flags.contains("MC_DEBUG_ENABLED") || user_jvm_flags.contains("MC_DEBUG_PREFER_WAYLAND");
 
         #[cfg(target_os = "linux")]
         {
@@ -2764,6 +2774,15 @@ impl LaunchContext {
             }
         }
 
+        #[cfg(target_os = "linux")]
+        if self.display_plan.selected == linux_display::SelectedBackend::NativeWayland
+            && self.display_plan.mechanism == linux_display::NativeMechanism::DebugProperties
+            && !user_names_minecraft_debug
+        {
+            command.arg("-DMC_DEBUG_ENABLED=true");
+            command.arg("-DMC_DEBUG_PREFER_WAYLAND=true");
+        }
+
         command.arg("com.moulberry.pandora.LaunchWrapper");
 
         if let Some(path) = std::env::var_os("PATH") {
@@ -2847,23 +2866,52 @@ impl LaunchContext {
             }
         }
 
-        if let Some(system_libraries) = self.configuration.system_libraries {
-            if system_libraries.override_glfw {
-                if let Some(path) = system_libraries.glfw.get_or_auto(&*AUTO_LIBRARY_PATH_GLFW) {
-                    stdin_arguments.push_str("property\n");
-                    stdin_arguments.push_str("org.lwjgl.glfw.libname\n");
-                    stdin_arguments.push_str(&path.to_string_lossy());
-                    stdin_arguments.push('\n');
-                }
-            }
-            if system_libraries.override_openal {
-                if let Some(path) = system_libraries.openal.get_or_auto(&*AUTO_LIBRARY_PATH_OPENAL) {
-                    stdin_arguments.push_str("property\n");
-                    stdin_arguments.push_str("org.lwjgl.openal.libname\n");
-                    stdin_arguments.push_str(&path.to_string_lossy());
-                    stdin_arguments.push('\n');
-                }
-            }
+        let mut glfw_library_path = None;
+        if let Some(system_libraries) = &self.configuration.system_libraries
+            && system_libraries.override_glfw
+        {
+            glfw_library_path = system_libraries.glfw.clone().get_or_auto(&*AUTO_LIBRARY_PATH_GLFW);
+        }
+
+        #[cfg(target_os = "linux")]
+        if user_names_glfw_library {
+            // An explicit JVM flag is the most specific user override;
+            // LaunchWrapper properties are applied after JVM startup and
+            // would otherwise silently replace it.
+            glfw_library_path = None;
+        } else if glfw_library_path.is_none()
+            && self.display_plan.selected == linux_display::SelectedBackend::NativeWayland
+        {
+            glfw_library_path = match &self.display_plan.mechanism {
+                linux_display::NativeMechanism::BundledWaylandGlfw => {
+                    let path = self.natives_dir.join("libglfw_wayland.so");
+                    if path.is_file() {
+                        Some(path.into())
+                    } else {
+                        log::warn!("Bundled Wayland GLFW was expected at {} but was not extracted", path.display());
+                        None
+                    }
+                },
+                linux_display::NativeMechanism::SystemWaylandGlfw(path) => Some(path.clone().into()),
+                _ => None,
+            };
+        }
+
+        if let Some(path) = glfw_library_path {
+            stdin_arguments.push_str("property\n");
+            stdin_arguments.push_str("org.lwjgl.glfw.libname\n");
+            stdin_arguments.push_str(&path.to_string_lossy());
+            stdin_arguments.push('\n');
+        }
+
+        if let Some(system_libraries) = &self.configuration.system_libraries
+            && system_libraries.override_openal
+            && let Some(path) = system_libraries.openal.clone().get_or_auto(&*AUTO_LIBRARY_PATH_OPENAL)
+        {
+            stdin_arguments.push_str("property\n");
+            stdin_arguments.push_str("org.lwjgl.openal.libname\n");
+            stdin_arguments.push_str(&path.to_string_lossy());
+            stdin_arguments.push('\n');
         }
 
         stdin_arguments.push_str("launch\n");

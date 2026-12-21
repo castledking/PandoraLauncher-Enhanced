@@ -2779,7 +2779,7 @@ impl BackendState {
                 configuration,
                 quick_play,
                 login_info,
-                live_game_output.is_some(),
+                live_game_output.is_some() || cfg!(target_os = "linux"),
                 &launch_tracker,
                 &modal_action,
             )
@@ -2792,6 +2792,37 @@ impl BackendState {
         let is_err = result.is_err();
         match result {
             Ok(mut child) => {
+                #[cfg(target_os = "linux")]
+                if let Some(stdout) = child.stdout.take() {
+                    // Always drain Linux client output so display-init
+                    // failures are recognized even when live output is hidden.
+                    let mut receiver = log_reader::start_game_output(stdout, child.stderr.take());
+                    let (forward_sender, forward_receiver) =
+                        tokio::sync::mpsc::unbounded_channel::<GameOutputMsg>();
+                    let has_live_consumer = live_game_output
+                        .map(|live_game_output| live_game_output.send(forward_receiver).is_ok())
+                        .unwrap_or(false);
+                    let send = self.send.clone();
+                    tokio::task::spawn(async move {
+                        let mut reported_display_error = false;
+                        while let Some(message) = receiver.recv().await {
+                            if !reported_display_error
+                                && let Some(error) = message
+                                    .text
+                                    .iter()
+                                    .find_map(|line| log_reader::parse_display_startup_error(line))
+                            {
+                                send.send_error(error);
+                                reported_display_error = true;
+                            }
+                            if has_live_consumer {
+                                let _ = forward_sender.send(message);
+                            }
+                        }
+                    });
+                }
+
+                #[cfg(not(target_os = "linux"))]
                 if let Some(live_game_output) = live_game_output {
                     if let Some(stdout) = child.stdout.take() {
                         let receiver = log_reader::start_game_output(stdout, child.stderr.take());

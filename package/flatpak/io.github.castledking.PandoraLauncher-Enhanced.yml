@@ -14,7 +14,11 @@ sdk: org.freedesktop.Sdk
 command: pandora_launcher
 finish-args:
   - --socket=wayland
-  - --socket=fallback-x11
+  # Full X11, not fallback-x11: the launcher runs on Wayland, but the games it spawns do not.
+  # Minecraft's LWJGL and the AWT dialogs old coremods (CodeChickenCore's DepLoader) open are
+  # X11 only, and fallback-x11 withholds the X socket and its auth cookie on Wayland sessions,
+  # so the game dies with "Can't connect to X11 window server" (issue #13)
+  - --socket=x11
   - --share=ipc
   - --device=dri
   - --socket=pulseaudio

@@ -95,6 +95,23 @@ static ALLOWED_ENV_VARS: Lazy<FxHashSet<&'static OsStr>> = Lazy::new(|| {
     .collect()
 });
 
+/// The number in a local X display name such as `:12` or `unix:12.0`.
+/// Remote TCP displays have no local socket to bind.
+fn local_display_number(display: &OsStr) -> Option<u32> {
+    let display = display.to_str()?.trim();
+    if display.contains("::") {
+        return None;
+    }
+    let (host, rest) = display.rsplit_once(':')?;
+    if !host.is_empty() && host != "unix" {
+        return None;
+    }
+    let digits = rest.split('.').next()?;
+    (!digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
 #[derive(Debug)]
 enum BindType {
     Device,
@@ -291,13 +308,26 @@ pub fn spawn(
         }
     }
 
-    // Bind files in xdg runtime dir
-    if let Some(xdg_runtime_dir) = directories.runtime_dir() {
+    // Bind files in xdg runtime dir. Use the command's effective environment:
+    // launch-time display recovery may have repaired values that are stale in
+    // the launcher process itself.
+    let effective_runtime_dir = command
+        .env_or_process("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| directories.runtime_dir().map(Path::to_path_buf));
+    if let Some(xdg_runtime_dir) = effective_runtime_dir.as_deref() {
         builder.create_dir(xdg_runtime_dir);
 
-        let display_path =
-            xdg_runtime_dir.join(std::env::var_os("WAYLAND_DISPLAY").as_deref().unwrap_or(OsStr::new("wayland-0")));
-        builder.bind_if_exists(BindType::ReadOnly, &display_path);
+        if let Some(wayland_display) = command.env_or_process("WAYLAND_DISPLAY") {
+            let display_path = PathBuf::from(&wayland_display);
+            let display_path = if display_path.is_absolute() {
+                display_path
+            } else {
+                xdg_runtime_dir.join(display_path)
+            };
+            builder.bind_if_exists(BindType::ReadOnly, &display_path);
+        }
 
         let pipewire_path = xdg_runtime_dir.join("pipewire-0");
         builder.bind_if_exists(BindType::ReadOnly, &pipewire_path);
@@ -328,23 +358,10 @@ pub fn spawn(
     }
 
     // Bind X11 sockets/xauthority
-    let display_index = std::env::var_os("DISPLAY")
-        .and_then(|display| {
-            let display_bytes = display.as_encoded_bytes();
-            if display_bytes.len() == 2
-                && display_bytes[0] == b':'
-                && display_bytes[1] >= b'0'
-                && display_bytes[1] <= b'9'
-            {
-                Some(display_bytes[1] - b'0')
-            } else {
-                None
-            }
-        })
-        .unwrap_or(0);
-
-    builder.bind_if_exists(BindType::ReadOnly, Path::new(&format!("/tmp/.X11-unix/X{display_index}")));
-    if let Some(xauthority) = std::env::var_os("XAUTHORITY") {
+    if let Some(display_index) = command.env_or_process("DISPLAY").and_then(|display| local_display_number(&display)) {
+        builder.bind_if_exists(BindType::ReadOnly, Path::new(&format!("/tmp/.X11-unix/X{display_index}")));
+    }
+    if let Some(xauthority) = command.env_or_process("XAUTHORITY") {
         builder.bind_if_exists(BindType::ReadOnly, Path::new(&xauthority));
     } else {
         builder.bind_if_exists(BindType::ReadOnly, &directories.home_dir().join(".Xauthority"));

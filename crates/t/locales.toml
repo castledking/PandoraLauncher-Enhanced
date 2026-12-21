@@ -2850,6 +2850,18 @@ sv = "Linux Prestanda"
 ru = "Производительность в Linux"
 fr = "Performances Linux"
 it = "Prestazioni Linux"
+[instance.linux.graphics_backend]
+en = "Graphics Backend"
+
+[instance.linux.graphics_backend_automatic]
+en = "Automatic"
+
+[instance.linux.graphics_backend_x11]
+en = "X11 / Xwayland"
+
+[instance.linux.graphics_backend_native_wayland]
+en = "Native Wayland (experimental)"
+
 [instance.linux.use_mangohud]
 en = "Use MangoHud"
 tr = "MangoHud Kullan"

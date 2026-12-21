@@ -392,8 +392,22 @@ pub fn is_default_java_runtime_configuration(config: &Option<InstanceJavaRuntime
     }
 }
 
+/// Which Linux windowing backend a client instance should use. Automatic keeps
+/// Pandora's proven X11/XWayland path unless a newer windowing stack can use
+/// native Wayland safely.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum LinuxGraphicsBackend {
+    #[default]
+    Automatic,
+    X11,
+    NativeWayland,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, Copy)]
 pub struct InstanceLinuxWrapperConfiguration {
+    #[serde(default, deserialize_with = "crate::try_deserialize")]
+    pub graphics_backend: LinuxGraphicsBackend,
     #[serde(default, deserialize_with = "crate::try_deserialize")]
     pub use_mangohud: bool,
     #[serde(default, deserialize_with = "crate::try_deserialize")]
@@ -407,6 +421,7 @@ pub struct InstanceLinuxWrapperConfiguration {
 impl Default for InstanceLinuxWrapperConfiguration {
     fn default() -> Self {
         Self {
+            graphics_backend: LinuxGraphicsBackend::Automatic,
             use_mangohud: false,
             use_gamemode: false,
             use_discrete_gpu: true,
@@ -417,7 +432,8 @@ impl Default for InstanceLinuxWrapperConfiguration {
 
 fn is_default_linux_wrapper_configuration(config: &Option<InstanceLinuxWrapperConfiguration>) -> bool {
     if let Some(config) = config {
-        !config.use_mangohud
+        config.graphics_backend == LinuxGraphicsBackend::Automatic
+            && !config.use_mangohud
             && !config.use_gamemode
             && config.use_discrete_gpu
             && !config.disable_gl_threaded_optimizations
@@ -517,6 +533,28 @@ mod game_tests {
         assert!(server.is_for(GameId::Minecraft, InstanceKind::DedicatedServer));
         assert!(!server.is_for(GameId::Minecraft, InstanceKind::Client));
         assert_eq!(serde_json::to_value(server).unwrap()["game"], "minecraft");
+    }
+
+    #[test]
+    fn linux_graphics_backend_defaults_to_automatic_and_round_trips() {
+        let legacy: InstanceConfiguration = serde_json::from_str(
+            r#"{"minecraft_version":"1.21.1","loader":"vanilla","linux_wrapper":{"use_mangohud":true,"use_gamemode":false,"use_discrete_gpu":true,"disable_gl_threaded_optimizations":false}}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.linux_wrapper.unwrap().graphics_backend, LinuxGraphicsBackend::Automatic);
+
+        let mut explicit = InstanceConfiguration::new("1.21.1".into(), Loader::Vanilla);
+        explicit.linux_wrapper = Some(InstanceLinuxWrapperConfiguration {
+            graphics_backend: LinuxGraphicsBackend::NativeWayland,
+            ..Default::default()
+        });
+        let json = serde_json::to_value(&explicit).unwrap();
+        assert_eq!(json["linux_wrapper"]["graphics_backend"], "native-wayland");
+        let restored: InstanceConfiguration = serde_json::from_value(json).unwrap();
+        assert_eq!(restored.linux_wrapper.unwrap().graphics_backend, LinuxGraphicsBackend::NativeWayland);
+
+        let default_json = serde_json::to_value(InstanceConfiguration::new("1.21.1".into(), Loader::Vanilla)).unwrap();
+        assert!(default_json.get("linux_wrapper").is_none());
     }
 
     #[test]

@@ -63,6 +63,16 @@ impl PandoraCommand {
         self.env.insert(k.into(), v.into());
     }
 
+    /// The value this command will actually receive for `key`: an explicit
+    /// entry beats the launcher process environment it would inherit.
+    pub(crate) fn env_or_process(&self, key: &'static str) -> Option<OsString> {
+        self.env
+            .get(&PandoraArg::from(key))
+            .map(|value| value.0.to_os_string())
+            .or_else(|| std::env::var_os(key))
+            .filter(|value| !value.is_empty())
+    }
+
     pub fn current_dir(&mut self, current_dir: &Path) {
         self.current_dir = Some(current_dir.to_path_buf());
     }

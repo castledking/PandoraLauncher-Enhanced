@@ -26,7 +26,7 @@ use schema::{
         AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceJavaRuntimeConfiguration,
         InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration, InstanceLinuxWrapperConfiguration,
         InstanceMemoryConfiguration, InstanceSystemLibrariesConfiguration, InstanceWrapperCommandConfiguration,
-        LwjglLibraryPath, UpdateChannel,
+        LinuxGraphicsBackend, LwjglLibraryPath, UpdateChannel,
     },
     loader::Loader,
     version_manifest::MinecraftVersionManifest,
@@ -102,6 +102,10 @@ pub struct InstanceSettingsSubpage {
     override_openal_enabled: bool,
     override_openal_path: Option<PathLabel>,
 
+    #[cfg(target_os = "linux")]
+    graphics_backend: LinuxGraphicsBackend,
+    #[cfg(target_os = "linux")]
+    graphics_backend_select_state: Entity<SelectState<NamedDropdown<LinuxGraphicsBackend>>>,
     #[cfg(target_os = "linux")]
     use_mangohud: bool,
     #[cfg(target_os = "linux")]
@@ -265,6 +269,27 @@ impl InstanceSettingsSubpage {
             NamedDropdown::create_and_select(update_channel_items, update_channel, window, cx);
         cx.subscribe(&update_channel_select_state, Self::on_update_channel_selected).detach();
 
+        #[cfg(target_os = "linux")]
+        let graphics_backend_select_state = {
+            let items = vec![
+                NamedDropdownItem {
+                    name: DropdownName::translated(t::instance::linux::graphics_backend_automatic),
+                    item: LinuxGraphicsBackend::Automatic,
+                },
+                NamedDropdownItem {
+                    name: DropdownName::translated(t::instance::linux::graphics_backend_x11),
+                    item: LinuxGraphicsBackend::X11,
+                },
+                NamedDropdownItem {
+                    name: DropdownName::translated(t::instance::linux::graphics_backend_native_wayland),
+                    item: LinuxGraphicsBackend::NativeWayland,
+                },
+            ];
+            let state = NamedDropdown::create_and_select(items, linux_wrapper.graphics_backend, window, cx);
+            cx.subscribe(&state, Self::on_graphics_backend_selected).detach();
+            state
+        };
+
         let memory_min_input_state = cx.new(|cx| InputState::new(window, cx).default_value(memory.min.to_string()));
         cx.subscribe_in(&memory_min_input_state, window, Self::on_memory_step).detach();
         cx.subscribe(&memory_min_input_state, Self::on_memory_changed).detach();
@@ -318,6 +343,10 @@ impl InstanceSettingsSubpage {
             override_openal_enabled: system_libraries.override_openal,
             override_openal_path: openal_path.map(|path| PathLabel::new(path, false)),
             instance_root_label,
+            #[cfg(target_os = "linux")]
+            graphics_backend: linux_wrapper.graphics_backend,
+            #[cfg(target_os = "linux")]
+            graphics_backend_select_state,
             #[cfg(target_os = "linux")]
             use_mangohud: linux_wrapper.use_mangohud,
             #[cfg(target_os = "linux")]
@@ -598,6 +627,27 @@ impl InstanceSettingsSubpage {
         });
     }
 
+    #[cfg(target_os = "linux")]
+    pub fn on_graphics_backend_selected(
+        &mut self,
+        _state: Entity<SelectState<NamedDropdown<LinuxGraphicsBackend>>>,
+        event: &SelectEvent<NamedDropdown<LinuxGraphicsBackend>>,
+        _cx: &mut Context<Self>,
+    ) {
+        let SelectEvent::Confirm(value) = event;
+        let Some(graphics_backend) = value else {
+            return;
+        };
+        if self.graphics_backend == *graphics_backend {
+            return;
+        }
+        self.graphics_backend = *graphics_backend;
+        self.backend_handle.send(MessageToBackend::SetInstanceLinuxWrapper {
+            id: self.instance_id,
+            linux_wrapper: self.get_linux_wrapper_configuration(),
+        });
+    }
+
     pub fn on_loader_selected(
         &mut self,
         _state: &Entity<SelectState<Vec<&'static str>>>,
@@ -811,6 +861,7 @@ impl InstanceSettingsSubpage {
     #[cfg(target_os = "linux")]
     fn get_linux_wrapper_configuration(&self) -> InstanceLinuxWrapperConfiguration {
         InstanceLinuxWrapperConfiguration {
+            graphics_backend: self.graphics_backend,
             use_mangohud: self.use_mangohud,
             use_gamemode: self.use_gamemode,
             use_discrete_gpu: self.use_discrete_gpu,
@@ -1320,6 +1371,10 @@ impl Render for InstanceSettingsSubpage {
             v_flex()
                 .gap_1()
                 .child(t::instance::linux::label())
+                .child(crate::labelled(
+                    t::instance::linux::graphics_backend(),
+                    Select::new(&self.graphics_backend_select_state).w_full(),
+                ))
                 .child(
                     Checkbox::new("use_mangohud")
                         .label(t::instance::linux::use_mangohud())

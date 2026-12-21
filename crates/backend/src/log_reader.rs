@@ -25,6 +25,28 @@ static REPLACEMENTS: Lazy<[(Regex, &'static str); 7]> = Lazy::new(|| {
     ]
 });
 
+/// Recognizes windowing-library display failures that would otherwise look
+/// like an opaque Java crash. Keep this pure and line-based, like the
+/// server startup-error parser, so real log excerpts can be tested directly.
+pub fn parse_display_startup_error(line: &str) -> Option<String> {
+    let display_failure = (line.contains("Failed to initialize GLFW")
+        && (line.contains("Failed to open display") || line.contains("display")))
+        || line.contains("X11: Failed to open display")
+        || (line.contains("Failed to initialize SDL")
+            && (line.contains("No available video device")
+                || line.contains("display")
+                || line.contains("video device")));
+    if !display_failure {
+        return None;
+    }
+    Some(
+        "Minecraft could not open a display. Pandora's graphical session may have changed since it was opened, \
+         or XWayland/Wayland is unavailable. Fully quit and reopen Pandora from your current desktop session, \
+         then check the Graphics Backend option in the instance's Linux settings (try Automatic or X11/XWayland)."
+            .to_owned(),
+    )
+}
+
 pub fn replace(string: &str) -> Cow<'_, str> {
     let mut replaced = Cow::Borrowed(string);
     for (regex, replacement) in &*REPLACEMENTS {
@@ -1191,5 +1213,18 @@ mod plain_output {
                 "[20:26:54 INFO]: Done (5.9s)!",
             ]
         );
+    }
+
+    #[test]
+    fn recognizes_glfw_and_sdl_display_failures_with_an_actionable_message() {
+        for line in [
+            "java.lang.IllegalStateException: Failed to initialize GLFW, errors: [GLFW 0x1000E] X11: Failed to open display :1",
+            "Failed to initialize SDL: No available video device",
+        ] {
+            let message = super::parse_display_startup_error(line).unwrap();
+            assert!(message.contains("display"), "{message}");
+            assert!(message.contains("Graphics Backend"), "{message}");
+        }
+        assert!(super::parse_display_startup_error("[Render thread/INFO]: Backend library: LWJGL").is_none());
     }
 }

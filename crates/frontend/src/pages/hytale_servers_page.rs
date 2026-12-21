@@ -651,10 +651,13 @@ pub struct HytaleServerList {
 }
 
 impl HytaleServerList {
+    /// The key this list's column widths are saved under.
+    const COLUMN_WIDTHS_KEY: &'static str = "hytale_servers";
+
     fn create_table(data: &DataEntities, window: &mut Window, cx: &mut App) -> Entity<TableState<Self>> {
         let servers = data.hytale_servers.clone();
         cx.new(|cx| {
-            list_order::remember_widths(cx, |list: &mut Self| &mut list.columns);
+            list_order::remember_widths(cx, Self::COLUMN_WIDTHS_KEY, |list: &mut Self| &mut list.columns);
             let _observe = cx.observe(&servers, |table: &mut TableState<Self>, servers, cx| {
                 let list = table.delegate_mut();
                 list.items = servers.read(cx).servers.to_vec();
@@ -670,7 +673,7 @@ impl HytaleServerList {
                 left: px(8.),
                 right: px(8.),
             };
-            let list = Self {
+            let mut list = Self {
                 columns: vec![
                     Column::new("grip", "").width(26.).fixed_left().movable(false).resizable(false).p_0(),
                     list_order::controls_column(cx),
@@ -709,6 +712,10 @@ impl HytaleServerList {
                 order: Default::default(),
                 _observe,
             };
+            list_order::apply_widths(
+                &mut list.columns,
+                InterfaceConfig::get(cx).column_widths.get(Self::COLUMN_WIDTHS_KEY),
+            );
             TableState::new(list, window, cx)
         })
     }

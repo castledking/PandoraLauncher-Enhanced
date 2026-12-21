@@ -1,6 +1,6 @@
 use std::{
     cmp::Ordering,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::Write,
     path::Path,
     sync::Arc,
@@ -171,6 +171,14 @@ pub struct InterfaceConfig {
     pub server_card_order: Vec<SharedString>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub hytale_server_order: Vec<SharedString>,
+    /// Widths the user dragged resizable list columns to, by list and then column key.
+    /// Lists and columns absent here keep their built-in widths.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub column_widths: BTreeMap<String, BTreeMap<String, f32>>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_subpage: InstanceSubpageType,
 
@@ -772,6 +780,7 @@ impl Default for InterfaceConfig {
             instance_card_order: Vec::new(),
             server_card_order: Vec::new(),
             hytale_server_order: Vec::new(),
+            column_widths: Default::default(),
             instance_subpage: Default::default(),
             collapse_capes_in_skins_page: false,
             skin_list_sort_desc: false,
@@ -1033,6 +1042,40 @@ mod tests {
         assert_eq!(restored.manual_order(InstanceKind::Client), ["Craft", "Mine"]);
         assert_eq!(restored.manual_order(InstanceKind::DedicatedServer), ["Friends", "Mine"]);
         assert_eq!(restored.hytale_server_order, ["Mine"]);
+    }
+
+    #[test]
+    fn column_widths_survive_restart_and_stay_per_list() {
+        let mut config: InterfaceConfig =
+            serde_json::from_str(r#"{"preferred_add_content_source":"modrinth"}"#).unwrap();
+        assert!(config.column_widths.is_empty(), "configs from before column widths get none");
+
+        config.column_widths.insert(
+            "instances".into(),
+            BTreeMap::from([
+                ("name".into(), 300.0),
+                ("platform".into(), 150.5),
+                ("version".into(), 90.0),
+            ]),
+        );
+        config.column_widths.insert("servers".into(), BTreeMap::from([("name".into(), 200.0)]));
+
+        let restored: InterfaceConfig = serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert_eq!(restored.column_widths["instances"]["name"], 300.0);
+        assert_eq!(restored.column_widths["instances"]["version"], 90.0);
+        assert_eq!(restored.column_widths["instances"]["platform"], 150.5);
+        assert_eq!(restored.column_widths["servers"]["name"], 200.0);
+        assert!(!restored.column_widths["servers"].contains_key("platform"));
+    }
+
+    #[test]
+    fn corrupt_column_widths_do_not_discard_other_settings() {
+        let config: InterfaceConfig = serde_json::from_str(
+            r#"{"preferred_add_content_source":"modrinth","settings_separate_window":false,"column_widths":"wide"}"#,
+        )
+        .unwrap();
+        assert!(!config.settings_separate_window);
+        assert!(config.column_widths.is_empty());
     }
 
     #[test]

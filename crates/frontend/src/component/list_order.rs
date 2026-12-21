@@ -7,7 +7,9 @@ use gpui_component::{
     tooltip::Tooltip,
 };
 
-use crate::{component::reorderable::SimpleDragPreview, icon::PandoraIcon};
+use std::collections::BTreeMap;
+
+use crate::{component::reorderable::SimpleDragPreview, icon::PandoraIcon, interface_config::InterfaceConfig};
 
 #[derive(Clone)]
 struct RowDrag {
@@ -225,15 +227,67 @@ pub(crate) fn update_order_key(order: &mut Vec<SharedString>, old: &str, new: Op
     }
 }
 
-/// Refreshing the table to clear the sort indicator rebuilds the columns from the delegate.
+/// The widths worth saving for a list: its resizable columns only, by key, so later column
+/// changes cannot shift a width onto another column. Fixed columns keep the size they are
+/// built with, such as the controls column's font-derived one.
+pub(crate) fn width_map(columns: &[Column], widths: &[Pixels]) -> BTreeMap<String, f32> {
+    columns
+        .iter()
+        .zip(widths)
+        .filter(|(column, _)| column.resizable)
+        .map(|(column, width)| (column.key.to_string(), width.as_f32()))
+        .collect()
+}
+
+/// Put saved widths back on the columns they belong to. Columns with no saved width, and
+/// saved widths for columns that no longer exist, keep the built-in width.
+pub(crate) fn apply_widths(columns: &mut [Column], saved: Option<&BTreeMap<String, f32>>) {
+    let Some(saved) = saved else {
+        return;
+    };
+    for column in columns.iter_mut().filter(|column| column.resizable) {
+        if let Some(width) = saved.get(column.key.as_str()) {
+            column.width = restored_width(column, *width);
+        }
+    }
+}
+
+/// A dragged resize stops at the column's own minimum and maximum, so a restored width
+/// does the same. One that is not a usable number leaves the built-in width alone.
+fn restored_width(column: &Column, saved: f32) -> Pixels {
+    if saved.is_finite() {
+        px(saved.clamp(column.min_width.as_f32(), column.max_width.as_f32()))
+    } else {
+        column.width
+    }
+}
+
+/// Refreshing the table to clear the sort indicator rebuilds the columns from the delegate,
+/// and a restart rebuilds them from the defaults, so remember resized widths in both.
+/// `list` is the key the widths are saved under in the interface config.
 pub(crate) fn remember_widths<T: TableDelegate + 'static>(
     cx: &mut Context<TableState<T>>,
+    list: &'static str,
     columns: fn(&mut T) -> &mut [Column],
 ) {
-    cx.subscribe(&cx.entity(), move |table, _, event: &TableEvent, _| {
+    cx.subscribe(&cx.entity(), move |table, _, event: &TableEvent, cx| {
         if let TableEvent::ColumnWidthsChanged(widths) = event {
-            for (column, width) in columns(table.delegate_mut()).iter_mut().zip(widths) {
-                column.width = *width;
+            let saved = {
+                let columns = columns(table.delegate_mut());
+                for (column, width) in columns.iter_mut().zip(widths) {
+                    column.width = *width;
+                }
+                width_map(columns, widths)
+            };
+            let current = InterfaceConfig::get(cx).column_widths.get(list);
+            if current == Some(&saved) || (current.is_none() && saved.is_empty()) {
+                return;
+            }
+            let widths = &mut InterfaceConfig::get_mut(cx).column_widths;
+            if saved.is_empty() {
+                widths.remove(list);
+            } else {
+                widths.insert(list.to_owned(), saved);
             }
         }
     })
@@ -242,7 +296,72 @@ pub(crate) fn remember_widths<T: TableDelegate + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Column, ColumnSort, ListOrder, SharedString, move_item, sort_manual, update_order_key};
+    use std::collections::BTreeMap;
+
+    use gpui::px;
+
+    use super::{
+        Column, ColumnSort, ListOrder, SharedString, apply_widths, move_item, sort_manual, update_order_key, width_map,
+    };
+
+    fn instance_columns() -> Vec<Column> {
+        vec![
+            Column::new("grip", "").width(26.).resizable(false),
+            Column::new("controls", "").width(190.).resizable(false),
+            Column::new("name", "Name").width(192.),
+            Column::new("version", "Version").width(116.),
+            Column::new("platform", "Modloader").width(124.),
+            Column::new("remove", "").width(44.).resizable(false),
+        ]
+    }
+
+    #[test]
+    fn saved_widths_restore_by_key_and_leave_the_rest_at_their_defaults() {
+        let mut columns = instance_columns();
+        let saved = BTreeMap::from([
+            ("name".into(), 300.),
+            ("platform".into(), 150.5),
+            ("grip".into(), 99.),
+            ("controls".into(), 99.),
+            ("gone".into(), 500.),
+        ]);
+        apply_widths(&mut columns, Some(&saved));
+        let widths: Vec<_> = columns.iter().map(|column| column.width.as_f32()).collect();
+        assert_eq!(widths, [26., 190., 300., 116., 150.5, 44.]);
+
+        let mut columns = instance_columns();
+        apply_widths(&mut columns, None);
+        let widths: Vec<_> = columns.iter().map(|column| column.width.as_f32()).collect();
+        assert_eq!(widths, [26., 190., 192., 116., 124., 44.]);
+    }
+
+    #[test]
+    fn unusable_saved_widths_fall_back_or_clamp_like_a_dragged_resize() {
+        let mut columns = instance_columns();
+        let saved = BTreeMap::from([
+            ("name".into(), f32::NAN),
+            ("version".into(), f32::INFINITY),
+            ("platform".into(), 1.),
+        ]);
+        apply_widths(&mut columns, Some(&saved));
+        let widths: Vec<_> = columns.iter().map(|column| column.width.as_f32()).collect();
+        // Below the column's minimum, a dragged resize stops at that minimum too.
+        assert_eq!(widths, [26., 190., 192., 116., 20., 44.]);
+    }
+
+    #[test]
+    fn only_resizable_columns_are_worth_saving() {
+        let columns = instance_columns();
+        let saved = width_map(&columns, &[px(26.), px(190.), px(300.), px(90.5), px(150.), px(44.)]);
+        assert_eq!(
+            saved,
+            BTreeMap::from([
+                ("name".into(), 300.),
+                ("platform".into(), 150.),
+                ("version".into(), 90.5)
+            ])
+        );
+    }
 
     #[test]
     fn drag_reaches_both_ends_preserving_the_other_positions() {

@@ -64,7 +64,7 @@ impl InstanceList {
             .cloned()
             .collect();
         cx.new(|cx| {
-            list_order::remember_widths(cx, |list: &mut Self| &mut list.columns);
+            list_order::remember_widths(cx, Self::column_widths_key(kind), |list: &mut Self| &mut list.columns);
             let _instance_added_subscription = cx.subscribe(&instances, |table, _, event: &InstanceAddedEvent, cx| {
                 table.delegate_mut().update_item(&event.instance, cx);
             });
@@ -95,6 +95,15 @@ impl InstanceList {
             list.apply_order(cx);
             TableState::new(list, window, cx)
         })
+    }
+
+    /// The key this list's column widths are saved under, kept apart so resizing the
+    /// instances list leaves the servers list as it was, and the other way round.
+    fn column_widths_key(kind: InstanceKind) -> &'static str {
+        match kind {
+            InstanceKind::Client => "instances",
+            InstanceKind::DedicatedServer => "servers",
+        }
     }
 
     fn columns(kind: InstanceKind, cx: &App) -> Vec<Column> {
@@ -137,6 +146,10 @@ impl InstanceList {
             columns.push(column("status", t::server::column::status(), 112.));
         }
         columns.push(column("remove", "", 44.).resizable(false));
+        list_order::apply_widths(
+            &mut columns,
+            InterfaceConfig::get(cx).column_widths.get(Self::column_widths_key(kind)),
+        );
         columns
     }
 

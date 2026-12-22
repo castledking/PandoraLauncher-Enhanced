@@ -36,8 +36,8 @@ use crate::{
     import::{ImportFromOtherLauncherJob, OtherLauncher},
     install::ContentInstall,
     instance::{
-        ContentFolder, InstanceContentID, InstanceContentSummary, InstanceID, InstancePlaytime, InstanceServerSummary,
-        InstanceStatus, InstanceWorldSummary,
+        ContentFolder, InstanceContentID, InstanceContentSummary, InstanceID, InstancePlaytime,
+        InstanceScreenshotSummary, InstanceServerSummary, InstanceStatus, InstanceWorldSummary,
     },
     java_runtime::JavaRuntimeEntry,
     manual_download::ManualCurseforgeDownloadRequest,
@@ -250,6 +250,13 @@ pub enum MessageToBackend {
     },
     RequestLoadServers {
         id: InstanceID,
+    },
+    RequestLoadScreenshots {
+        id: InstanceID,
+    },
+    DeleteScreenshots {
+        id: InstanceID,
+        path: Arc<Path>,
     },
     ReorderServers {
         id: InstanceID,
@@ -733,6 +740,7 @@ pub enum MessageToFrontend {
         playtime: InstancePlaytime,
         worlds_state: BridgeDataLoadState,
         servers_state: BridgeDataLoadState,
+        screenshots_state: BridgeDataLoadState,
         content_states: enum_map::EnumMap<ContentFolder, BridgeDataLoadState>,
     },
     InstanceDeletionStarted {
@@ -776,6 +784,10 @@ pub enum MessageToFrontend {
     /// The Hytale account, sent whole when it or a sign-in changes.
     HytaleAccountUpdated {
         state: HytaleAccountState,
+    },
+    InstanceScreenshotsUpdated {
+        id: InstanceID,
+        screenshots: Arc<[InstanceScreenshotSummary]>,
     },
     InstanceContentUpdated {
         id: InstanceID,

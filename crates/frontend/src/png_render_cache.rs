@@ -114,6 +114,7 @@ pub struct CachedImage {
     content: ImageContent,
     style: StyleRefinement,
     grayscale: bool,
+    object_fit: Option<gpui::ObjectFit>,
 }
 
 enum ImageContent {
@@ -130,6 +131,7 @@ impl CachedImage {
             content: ImageContent::Still(image),
             style: StyleRefinement::default(),
             grayscale: false,
+            object_fit: None,
         }
     }
 
@@ -139,6 +141,7 @@ impl CachedImage {
             content: ImageContent::Animated(animation),
             style: StyleRefinement::default(),
             grayscale: false,
+            object_fit: None,
         }
     }
 
@@ -148,12 +151,20 @@ impl CachedImage {
             content: ImageContent::Embedded(path.into()),
             style: StyleRefinement::default(),
             grayscale: false,
+            object_fit: None,
         }
     }
 
     /// Mirrors `gpui::img(..).grayscale(..)`.
     pub fn grayscale(mut self, grayscale: bool) -> Self {
         self.grayscale = grayscale;
+        self
+    }
+
+    /// Mirrors `gpui::img(..).object_fit(..)`: how the image fills its box
+    /// when the box's aspect ratio is not the image's (`Cover` crops to fill).
+    pub fn object_fit(mut self, object_fit: gpui::ObjectFit) -> Self {
+        self.object_fit = Some(object_fit);
         self
     }
 }
@@ -169,19 +180,31 @@ impl IntoElement for CachedImage {
 
     fn into_element(self) -> Self::Element {
         let grayscale = self.grayscale;
+        let object_fit = self.object_fit;
         let fit = ImageFit::of(&self.style);
         let content = match self.content {
-            ImageContent::Still(image) => fit.apply(gpui::img(image)).grayscale(grayscale).into_any_element(),
+            ImageContent::Still(image) => {
+                let image = fit.apply(gpui::img(image));
+                let image = match object_fit {
+                    Some(object_fit) => image.object_fit(object_fit),
+                    None => image,
+                };
+                image.grayscale(grayscale).into_any_element()
+            },
             ImageContent::Animated(animation) => AnimatedImage {
                 animation,
                 grayscale,
                 fit,
+                object_fit,
             }
             .into_any_element(),
             ImageContent::Embedded(path) => {
-                fit.apply(gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(path))))
-                    .grayscale(grayscale)
-                    .into_any_element()
+                let image = fit.apply(gpui::img(gpui::ImageSource::Resource(gpui::Resource::Embedded(path))));
+                let image = match object_fit {
+                    Some(object_fit) => image.object_fit(object_fit),
+                    None => image,
+                };
+                image.grayscale(grayscale).into_any_element()
             },
         };
 
@@ -240,6 +263,7 @@ struct AnimatedImage {
     animation: Arc<Animation>,
     grayscale: bool,
     fit: ImageFit,
+    object_fit: Option<gpui::ObjectFit>,
 }
 
 impl IntoElement for AnimatedImage {
@@ -302,8 +326,10 @@ impl Element for AnimatedImage {
             window.request_animation_frame();
         }
 
-        // Letterboxed like a still image, rather than stretched to the box
-        let fitted = gpui::ObjectFit::Contain.get_bounds(bounds, frame.size(0));
+        // Letterboxed like a still image, rather than stretched to the box,
+        // unless the caller asked the image to fill (or otherwise fit) the box
+        let object_fit = self.object_fit.as_ref().unwrap_or(&gpui::ObjectFit::Contain);
+        let fitted = object_fit.get_bounds(bounds, frame.size(0));
         _ = window.paint_image(bounds, fitted, gpui::Corners::default(), frame, 0, self.grayscale);
     }
 }

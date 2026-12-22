@@ -251,6 +251,9 @@ pub enum WatchTarget {
     InstanceSavesDir {
         id: InstanceID,
     },
+    InstanceScreenshotsDir {
+        id: InstanceID,
+    },
     InstanceContentDir {
         id: InstanceID,
         folder: ContentFolder,
@@ -568,6 +571,7 @@ impl BackendState {
                 playtime: instance.playtime(),
                 worlds_state: instance.worlds_state.clone(),
                 servers_state: instance.servers_state.clone(),
+                screenshots_state: instance.screenshots_state.clone(),
                 content_states: enum_map::EnumMap::from_fn(|folder| instance.content_state[folder].load_state.clone()),
             };
             self.send.send(message);
@@ -2167,6 +2171,7 @@ impl BackendStateFileWatching {
             WatchTarget::InstanceDotMinecraftDir { id },
             WatchTarget::InstanceWorldDir { id },
             WatchTarget::InstanceSavesDir { id },
+            WatchTarget::InstanceScreenshotsDir { id },
         ];
         let content_folder_targets = ContentFolder::iter().map(|folder| WatchTarget::InstanceContentDir { id, folder });
         for target in targets.into_iter().chain(content_folder_targets) {

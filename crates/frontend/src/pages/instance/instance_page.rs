@@ -21,7 +21,8 @@ use crate::{
     pages::{
         instance::{
             content_subpage::InstanceContentSubpage, logs_subpage::InstanceLogsSubpage,
-            quickplay_subpage::InstanceQuickplaySubpage, settings_subpage::InstanceSettingsSubpage,
+            quickplay_subpage::InstanceQuickplaySubpage, screenshots_subpage::InstanceScreenshotsSubpage,
+            settings_subpage::InstanceSettingsSubpage,
         },
         page::Page,
     },
@@ -208,6 +209,7 @@ impl Render for InstancePage {
             InstanceSubpageType::Logs,
             InstanceSubpageType::Mods,
             InstanceSubpageType::ResourcePacks,
+            InstanceSubpageType::Screenshots,
             InstanceSubpageType::Shaders,
             InstanceSubpageType::Datapacks,
             InstanceSubpageType::Settings,
@@ -232,7 +234,7 @@ impl Render for InstancePage {
                         }
                     })),
             )
-            .child(self.subpage.clone().into_any_element())
+            .child(v_flex().flex_1().min_h_0().size_full().child(self.subpage.clone().into_any_element()))
     }
 }
 
@@ -244,6 +246,7 @@ pub enum InstanceSubpageType {
     Logs,
     Mods,
     ResourcePacks,
+    Screenshots,
     Shaders,
     Datapacks,
     Settings,
@@ -257,6 +260,7 @@ impl InstanceSubpageType {
             InstanceSubpageType::Logs => t::instance::logs::title(),
             InstanceSubpageType::Mods => t::instance::content::mods(),
             InstanceSubpageType::ResourcePacks => t::instance::content::resourcepacks(),
+            InstanceSubpageType::Screenshots => t::instance::screenshots(),
             InstanceSubpageType::Shaders => t::instance::content::shaders(),
             InstanceSubpageType::Datapacks => t::instance::content::datapacks(),
             InstanceSubpageType::Settings => t::settings::title(),
@@ -289,6 +293,9 @@ impl InstanceSubpageType {
             InstanceSubpageType::ResourcePacks => InstanceSubpage::ResourcePacks(cx.new(|cx| {
                 InstanceContentSubpage::new(instance, ContentType::ResourcePacks, data, backend_handle, window, cx)
             })),
+            InstanceSubpageType::Screenshots => InstanceSubpage::Screenshots(cx.new(|cx| {
+                InstanceScreenshotsSubpage::new(instance, data, window, cx)
+            })),
             InstanceSubpageType::Shaders => InstanceSubpage::Shaders(cx.new(|cx| {
                 InstanceContentSubpage::new(instance, ContentType::Shaders, data, backend_handle, window, cx)
             })),
@@ -315,6 +322,7 @@ pub enum InstanceSubpage {
     Logs(Entity<InstanceLogsSubpage>),
     Mods(Entity<InstanceContentSubpage>),
     ResourcePacks(Entity<InstanceContentSubpage>),
+    Screenshots(Entity<InstanceScreenshotsSubpage>),
     Shaders(Entity<InstanceContentSubpage>),
     Datapacks(Entity<InstanceContentSubpage>),
     Settings(Entity<InstanceSettingsSubpage>),
@@ -328,6 +336,7 @@ impl InstanceSubpage {
             InstanceSubpage::Logs(_) => InstanceSubpageType::Logs,
             InstanceSubpage::Mods(_) => InstanceSubpageType::Mods,
             InstanceSubpage::ResourcePacks(_) => InstanceSubpageType::ResourcePacks,
+            InstanceSubpage::Screenshots(_) => InstanceSubpageType::Screenshots,
             InstanceSubpage::Shaders(_) => InstanceSubpageType::Shaders,
             InstanceSubpage::Datapacks(_) => InstanceSubpageType::Datapacks,
             InstanceSubpage::Settings(_) => InstanceSubpageType::Settings,
@@ -341,6 +350,7 @@ impl InstanceSubpage {
             Self::Logs(entity) => entity.into_any_element(),
             Self::Mods(entity) => entity.into_any_element(),
             Self::ResourcePacks(entity) => entity.into_any_element(),
+            Self::Screenshots(entity) => entity.into_any_element(),
             Self::Shaders(entity) => entity.into_any_element(),
             Self::Datapacks(entity) => entity.into_any_element(),
             Self::Settings(entity) => entity.into_any_element(),

@@ -70,6 +70,10 @@ pub struct InterfaceConfig {
     pub font_size: Option<i32>,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub show_settings_descriptions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "schema::try_deserialize")]
+    pub background_image: Option<String>,
+    #[serde(default = "default_background_opacity", deserialize_with = "schema::try_deserialize")]
+    pub background_opacity: i32,
 
     // Window state
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -723,6 +727,8 @@ impl Default for InterfaceConfig {
             font_family: None,
             font_size: None,
             show_settings_descriptions: true,
+            background_image: None,
+            background_opacity: default_background_opacity(),
             main_window_bounds: Default::default(),
             settings_separate_window: true,
             game_output_window_bounds: Default::default(),
@@ -801,6 +807,10 @@ impl Default for InterfaceConfig {
             snow_effect: false,
         }
     }
+}
+
+fn default_background_opacity() -> i32 {
+    35
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]

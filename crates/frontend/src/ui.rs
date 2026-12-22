@@ -737,6 +737,7 @@ impl Render for LauncherUI {
         }
 
         let config = InterfaceConfig::get(cx);
+        let has_background = config.background_image.is_some();
         let effective = workspace_route(&config.main_page, config);
         if effective != config.main_page {
             self.switch_page_without_history(effective, [].into(), window, cx);
@@ -941,7 +942,7 @@ impl Render for LauncherUI {
             .size_full()
             .min_size_full()
             .max_size_full()
-            .bg(cx.theme().sidebar)
+            .bg(if has_background { cx.theme().sidebar.opacity(0.66) } else { cx.theme().sidebar })
             .text_color(cx.theme().sidebar_foreground)
             .child(header)
             .child(sidebar_pages)

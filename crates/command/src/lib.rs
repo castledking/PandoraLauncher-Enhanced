@@ -32,6 +32,13 @@ pub fn linux_sandbox_available() -> bool {
     }
 }
 
+/// Non-Linux platforms sandbox through their own mechanisms; callers that
+/// branch on `cfg!(target_os = "linux")` still need this name to resolve.
+#[cfg(not(target_os = "linux"))]
+pub fn linux_sandbox_available() -> bool {
+    true
+}
+
 pub fn get_command_path(command: &'static str) -> Option<Arc<Path>> {
     path_cache::get_command_path(OsStr::new(command))
 }

@@ -29,6 +29,8 @@ pub struct PandoraCommand {
     pub(crate) sandbox_profile: Option<std::ffi::CString>,
     #[cfg(target_os = "macos")]
     pub(crate) sandbox_params: Option<RawStringVec>,
+    #[cfg(target_os = "linux")]
+    pub(crate) landlock_ruleset_fd: Option<std::os::fd::OwnedFd>,
 }
 
 impl PandoraCommand {
@@ -52,6 +54,8 @@ impl PandoraCommand {
             sandbox_profile: None,
             #[cfg(target_os = "macos")]
             sandbox_params: None,
+            #[cfg(target_os = "linux")]
+            landlock_ruleset_fd: None,
         }
     }
 

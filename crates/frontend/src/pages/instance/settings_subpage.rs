@@ -153,7 +153,7 @@ impl InstanceSettingsSubpage {
         let skip_integrity_checks = entry.configuration.skip_integrity_checks;
 
         let sandbox_available = if cfg!(target_os = "linux") {
-            command::is_command_available("bwrap") && command::is_command_available("xdg-dbus-proxy")
+            command::linux_sandbox_available()
         } else {
             true
         };

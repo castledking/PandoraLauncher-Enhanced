@@ -21,6 +21,17 @@ pub fn is_command_available(command: &'static str) -> bool {
     path_cache::get_command_path_cached(OsStr::new(command)).is_some()
 }
 
+/// Whether a sandboxed spawn can work on Linux: nested `bwrap` outside a
+/// Flatpak, Landlock inside one.
+#[cfg(target_os = "linux")]
+pub fn linux_sandbox_available() -> bool {
+    if crate::unix::linux::flatpak::inside_flatpak() {
+        crate::unix::linux::landlock::available()
+    } else {
+        is_command_available("bwrap") && is_command_available("xdg-dbus-proxy")
+    }
+}
+
 pub fn get_command_path(command: &'static str) -> Option<Arc<Path>> {
     path_cache::get_command_path(OsStr::new(command))
 }

@@ -113,6 +113,9 @@ pub fn spawn(mut command: PandoraCommand, context: &mut SpawnContext) -> std::io
         None
     };
 
+    #[cfg(target_os = "linux")]
+    let landlock_ruleset_fd = command.landlock_ruleset_fd.as_ref().map(|fd| fd.as_raw_fd());
+
     let pid = unsafe { cvt(libc::fork())? };
 
     argv.ensure_null_terminated();
@@ -136,6 +139,8 @@ pub fn spawn(mut command: PandoraCommand, context: &mut SpawnContext) -> std::io
             command.sandbox_profile,
             #[cfg(target_os = "macos")]
             command.sandbox_params.map(|v| v.into_null_terminated_ptr().cast()),
+            #[cfg(target_os = "linux")]
+            landlock_ruleset_fd,
         );
         unsafe { libc::_exit(1) }
     }
@@ -159,6 +164,7 @@ fn exec(
     pass_fds: &[OwnedFd],
     #[cfg(target_os = "macos")] sandbox_profile: Option<CString>,
     #[cfg(target_os = "macos")] sandbox_params: Option<*const *const c_char>,
+    #[cfg(target_os = "linux")] landlock_ruleset_fd: Option<RawFd>,
 ) -> std::io::Result<()> {
     unsafe {
         *environ() = env;
@@ -192,6 +198,11 @@ fn exec(
 
         #[cfg(target_os = "linux")]
         cvt_r(|| libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0))?;
+
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = landlock_ruleset_fd {
+            crate::unix::linux::landlock::apply_in_child(fd)?;
+        }
 
         #[cfg(target_os = "macos")]
         if let Some(sandbox_profile) = sandbox_profile {

@@ -116,7 +116,11 @@ fn handle_spawn(
         },
         SpawnType::Sandboxed(sandbox) => {
             #[cfg(target_os = "linux")]
-            return crate::unix::linux::bwrap::spawn(command, sandbox, context);
+            return if crate::unix::linux::flatpak::inside_flatpak() {
+                crate::unix::linux::landlock::spawn(command, sandbox, context)
+            } else {
+                crate::unix::linux::bwrap::spawn(command, sandbox, context)
+            };
 
             #[cfg(windows)]
             {

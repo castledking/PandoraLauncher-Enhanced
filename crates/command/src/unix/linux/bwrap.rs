@@ -11,7 +11,7 @@ use rustc_hash::FxHashSet;
 
 use crate::{PandoraArg, PandoraChild, PandoraCommand, PandoraSandbox, spawner::SpawnContext, unix::unix_helpers::cvt};
 
-const DEV_BINDS: &[&str] = &[
+pub(crate) const DEV_BINDS: &[&str] = &[
     // Graphics
     "/dev/dri",
     "/dev/udmabuf",
@@ -97,7 +97,7 @@ static ALLOWED_ENV_VARS: Lazy<FxHashSet<&'static OsStr>> = Lazy::new(|| {
 
 /// The number in a local X display name such as `:12` or `unix:12.0`.
 /// Remote TCP displays have no local socket to bind.
-fn local_display_number(display: &OsStr) -> Option<u32> {
+pub(crate) fn local_display_number(display: &OsStr) -> Option<u32> {
     let display = display.to_str()?.trim();
     if display.contains("::") {
         return None;

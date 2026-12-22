@@ -2794,12 +2794,10 @@ impl LaunchContext {
 
         let mut child = if self.configuration.sandbox {
             #[cfg(target_os = "linux")]
-            if !command::is_command_available("bwrap") {
-                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "missing 'bwrap' command for sandbox"));
-            } else if !command::is_command_available("xdg-dbus-proxy") {
+            if !command::linux_sandbox_available() {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::NotFound,
-                    "missing 'xdg-dbus-proxy' command for sandbox",
+                    "sandbox unavailable: missing 'bwrap'/'xdg-dbus-proxy', or Landlock inside Flatpak",
                 ));
             }
 

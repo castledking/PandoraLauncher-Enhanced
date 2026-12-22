@@ -31,6 +31,7 @@ use crate::{
         named_dropdown::DropdownName,
     },
     pages::instance::instance_page::InstanceSubpageType,
+    skin_renderer::BodyPartType,
     themes::LauncherThemes,
     ui::PageType,
     workspace::WorkspaceNavigation,
@@ -238,6 +239,8 @@ pub struct InterfaceConfig {
     pub player_model_zoom: i32,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub player_model_animate: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub disabled_layers: Vec<BodyPartType>,
 
     // Quickplay
     /// The preset the old quickplay page last had picked. Only read to tell which preset the old
@@ -796,6 +799,7 @@ impl Default for InterfaceConfig {
             instance_group_assignments: Default::default(),
             player_model_zoom: default_zoom(),
             player_model_animate: true,
+            disabled_layers: vec![],
             quickplay_preset: QuickplayPreset::Vanilla,
             created_preset_instances: false,
             background_effect: BackgroundEffect::default(),

@@ -6,7 +6,10 @@ use gpui::{
 };
 use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
 
-use crate::{interface_config::InterfaceConfig, skin_renderer::IdlePose};
+use crate::{
+    interface_config::InterfaceConfig,
+    skin_renderer::{BodyPartType, IdlePose},
+};
 
 pub const DEFAULT_YAW: f64 = 22.5;
 pub const DEFAULT_PITCH: f64 = 10.5;
@@ -22,6 +25,7 @@ struct RenderedPlayerModel {
     animation: f64,
     pose: IdlePose,
     nameplate: Option<SharedString>,
+    disabled_layers: Vec<BodyPartType>,
     zoom: f64,
     width: u32,
     height: u32,
@@ -75,7 +79,7 @@ impl PlayerModelState {
         })
     }
 
-    pub fn needs_rerender(&self, width: u32, height: u32, zoom: f64) -> bool {
+    pub fn needs_rerender(&self, width: u32, height: u32, zoom: f64, disabled_layers: &Vec<BodyPartType>) -> bool {
         let Some(rendered) = &self.rendered else {
             return true;
         };
@@ -89,7 +93,8 @@ impl PlayerModelState {
             || rendered.variant != self.variant
             || rendered.skin != self.skin
             || rendered.cape != self.cape
-            || rendered.zoom != zoom;
+            || rendered.zoom != zoom
+            || &rendered.disabled_layers != disabled_layers;
     }
 }
 
@@ -198,8 +203,9 @@ impl Element for PlayerModel {
         let zoom = self
             .zoom
             .unwrap_or_else(|| InterfaceConfig::get(cx).player_model_zoom.clamp(50, 400) as f64 / 100.0);
+        let disabled_layers = InterfaceConfig::get(cx).disabled_layers.clone();
         self.state.update(cx, |state, cx| {
-            if state.render_task.is_none() && state.needs_rerender(image_width, image_height, zoom) {
+            if state.render_task.is_none() && state.needs_rerender(image_width, image_height, zoom, &disabled_layers) {
                 let skin = state.skin.clone();
                 let cape = state.cape.clone();
                 let yaw = state.yaw;
@@ -208,6 +214,7 @@ impl Element for PlayerModel {
                 let pose = state.pose;
                 let nameplate = state.nameplate.clone();
                 let variant = state.variant;
+                let disabled_layers_clone = disabled_layers.clone();
 
                 let (send, recv) = tokio::sync::oneshot::channel();
 
@@ -228,12 +235,14 @@ impl Element for PlayerModel {
                             nameplate.as_deref(),
                             0.0,
                             zoom,
+                            disabled_layers_clone,
                         ))
                     })
                     .detach();
 
                 let skin = state.skin.clone();
                 let cape = state.cape.clone();
+                
                 state.render_task = Some(cx.spawn(async move |state, cx| {
                     let Ok(Some(mut data)) = recv.await else {
                         return;
@@ -260,6 +269,7 @@ impl Element for PlayerModel {
                             pose,
                             nameplate,
                             zoom,
+                            disabled_layers,
                             width: image_width,
                             height: image_height,
                         });

@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::{VecDeque}, sync::Arc};
 
 use gpui::{App, AppContext, Context, Entity, RenderImage, Task};
 use rustc_hash::FxHashMap;

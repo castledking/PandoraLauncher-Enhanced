@@ -78,7 +78,7 @@ impl Mat3 {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(serde::Deserialize, serde::Serialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum BodyPartType {
     Head,
     Body,
@@ -954,6 +954,7 @@ fn collect_quads(
     pitch_deg: f64,
     sway_progress: f64,
     pose: &IdlePose,
+    disabled_layers: &Vec<BodyPartType>,
 ) -> Vec<ProjectedQuad> {
     let rot = Mat3::rotation_yx(yaw_deg.to_radians(), pitch_deg.to_radians());
 
@@ -968,8 +969,11 @@ fn collect_quads(
 
     let light0 = V3::new(0.16169041669088866, 0.8084520834544432, -0.5659164584181102);
     let light1 = V3::new(-0.16169041669088866, 0.8084520834544432, 0.5659164584181102);
-
+    
     for part in parts.iter() {
+        if disabled_layers.contains(&part.part_type) {
+            continue;
+        }
         part.add_projected_quads(&mut projected_quads, &rot, light0, light1, sway_progress, pose);
     }
 
@@ -1047,6 +1051,7 @@ pub fn render_skin_3d(
     nameplate: Option<&str>,
     y_offset: f64,
     zoom: f64,
+    disabled_layers: Vec<BodyPartType>,
 ) -> Option<RgbaImage> {
     let skin = image::load_from_memory_with_format(skin_png_bytes, ImageFormat::Png).ok()?;
     let cape = cape_png_bytes
@@ -1071,7 +1076,7 @@ pub fn render_skin_3d(
     };
 
     let mut projected_quads =
-        collect_quads(is_legacy, is_slim, cape.is_some(), yaw_deg, pitch_deg, sway_progress, pose);
+        collect_quads(is_legacy, is_slim, cape.is_some(), yaw_deg, pitch_deg, sway_progress, pose, &disabled_layers);
 
     let nameplate = nameplate
         .filter(|text| !text.is_empty())
@@ -1179,6 +1184,7 @@ pub fn brute_force_bounds() {
     let pitch_acc = 128;
     let mut yaw_offset = 0.0;
     let mut pitch_offset = 0.0;
+    let disabled_layers = vec![];
 
     log::info!("Calculating largest width");
     loop {
@@ -1188,8 +1194,16 @@ pub fn brute_force_bounds() {
                 let yaw = y as f64 / yaw_acc as f64 * scale + yaw_offset;
                 let pitch = p as f64 / pitch_acc as f64 * scale + pitch_offset;
 
-                let projected_quads =
-                    collect_quads(false, true, true, yaw, pitch, MAX_CAPE_ANGLE_SWAY_PROGRESS, &IdlePose::default());
+                let projected_quads = collect_quads(
+                    false,
+                    true,
+                    true,
+                    yaw,
+                    pitch,
+                    MAX_CAPE_ANGLE_SWAY_PROGRESS,
+                    &IdlePose::default(),
+                    &disabled_layers,
+                );
                 let mut w = f64::MIN;
                 for quad in &projected_quads {
                     for vert in &quad.verts {
@@ -1241,8 +1255,16 @@ pub fn brute_force_bounds() {
                 let yaw = y as f64 / yaw_acc as f64 * scale + yaw_offset;
                 let pitch = p as f64 / pitch_acc as f64 * scale + pitch_offset;
 
-                let projected_quads =
-                    collect_quads(false, true, true, yaw, pitch, MAX_CAPE_ANGLE_SWAY_PROGRESS, &IdlePose::default());
+                let projected_quads = collect_quads(
+                    false,
+                    true,
+                    true,
+                    yaw,
+                    pitch,
+                    MAX_CAPE_ANGLE_SWAY_PROGRESS,
+                    &IdlePose::default(),
+                    &disabled_layers,
+                );
                 let mut h = f64::MIN;
                 for quad in &projected_quads {
                     for vert in &quad.verts {

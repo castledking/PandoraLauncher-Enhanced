@@ -237,6 +237,7 @@ impl InstanceList {
 
     pub fn render_cards(&self, cx: &mut Context<TableState<Self>>) -> AnyElement {
         let is_server = self.kind == InstanceKind::DedicatedServer;
+        let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
         let mut members = IndexMap::<Option<Arc<str>>, Vec<&InstanceEntry>>::default();
         for item in &self.items {
             members.entry(item.configuration.group.clone()).or_default().push(item);
@@ -254,7 +255,8 @@ impl InstanceList {
                     },
                 );
             }
-            let cards = items.into_iter().map(|item| self.render_card(item, cx).into_any_element()).collect();
+            let cards =
+                items.into_iter().map(|item| self.render_card(item, cx, bg_opacity).into_any_element()).collect();
             by_group.insert(group, cards);
         }
 
@@ -502,12 +504,12 @@ impl InstanceList {
             .into_any_element()
     }
 
-    fn render_card(&self, item: &InstanceEntry, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
+    fn render_card(&self, item: &InstanceEntry, cx: &mut Context<TableState<Self>>, bg_opacity: f32) -> Stateful<Div> {
         let is_server = self.kind == InstanceKind::DedicatedServer;
         let card = if is_server {
             servers_page::render_server_card(item, &self.data, cx)
         } else {
-            self.render_instance_card(item, cx)
+            self.render_instance_card(item, cx, bg_opacity)
         };
         let target_id = item.id;
         let target_name = item.name.clone();
@@ -547,7 +549,7 @@ impl InstanceList {
             }))
     }
 
-    fn render_instance_card(&self, item: &InstanceEntry, cx: &mut App) -> Stateful<Div> {
+    fn render_instance_card(&self, item: &InstanceEntry, cx: &mut App, bg_opacity: f32) -> Stateful<Div> {
         let index = item.id.index;
         let loader_and_version = format!(
             "{} {}",
@@ -633,6 +635,7 @@ impl InstanceList {
             .min_w_0()
             .border_1()
             .border_color(theme.border)
+            .bg(theme.group_box.opacity(bg_opacity * 0.4))
             .rounded(theme.radius_lg)
             .child(div().absolute().right_2().top_2().child(menu))
             .child(

@@ -739,6 +739,8 @@ impl ModrinthSearchPage {
     }
 
     fn render_items(&mut self, visible_range: Range<usize>, _window: &mut Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let theme = cx.theme();
+        let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
         let background = cx.theme().background;
         let border = cx.theme().border;
         let muted_foreground = cx.theme().muted_foreground;
@@ -983,8 +985,8 @@ impl ModrinthSearchPage {
                     .py_2()
                     .gap_4()
                     .h_32()
-                    .bg(background)
                     .border_color(border)
+                    .bg(theme.group_box.opacity(bg_opacity * 0.4))
                     .border_1()
                     .size_full()
                     .child(image.rounded_lg().size_16().min_w_16().min_h_16())
@@ -1304,18 +1306,25 @@ impl Render for ModrinthSearchPage {
         }
 
         let theme = cx.theme();
+        let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
         let content = v_flex().size_full().gap_3().p_3().pl_0().child(top_bar).child(
-            div().size_full().rounded_lg().border_1().border_color(theme.border).when_else(
-                item_count == 0 && !self.pending_clear,
-                |this| {
-                    this.flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(theme.muted_foreground)
-                        .child(t::common::no_results())
-                },
-                |this| this.child(list),
-            ),
+            div()
+                .size_full()
+                .rounded_lg()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.group_box.opacity(bg_opacity * 0.4))
+                .when_else(
+                    item_count == 0 && !self.pending_clear,
+                    |this| {
+                        this.flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(theme.muted_foreground)
+                            .child(t::common::no_results())
+                    },
+                    |this| this.child(list),
+                ),
         );
 
         let disabled_color = cx.theme().button_foreground.opacity(0.5);

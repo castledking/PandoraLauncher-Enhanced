@@ -120,6 +120,7 @@ impl InstanceQuickplaySubpage {
 impl Render for InstanceQuickplaySubpage {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         let theme = cx.theme();
+        let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
         let instance = self.instance.read(cx);
         let playtime = instance.playtime;
         let instance_id = instance.id;
@@ -152,8 +153,18 @@ impl Render for InstanceQuickplaySubpage {
             .child(
                 h_flex()
                     .gap_4()
-                    .child(card(t::instance::current_session(), current_session.into(), theme))
-                    .child(card(t::instance::total_playtime(), total_playtime, theme)),
+                    .child(card(
+                        t::instance::current_session(),
+                        current_session.into(),
+                        theme,
+                        bg_opacity,
+                    ))
+                    .child(card(
+                        t::instance::total_playtime(),
+                        total_playtime,
+                        theme,
+                        bg_opacity,
+                    )),
             )
             .child(
                 h_flex()
@@ -167,6 +178,7 @@ impl Render for InstanceQuickplaySubpage {
                                 .border_1()
                                 .rounded(theme.radius)
                                 .border_color(theme.border)
+                                .bg(theme.group_box.opacity(bg_opacity * 0.4))
                                 .child(List::new(&self.world_list).search_placeholder(t::common::search())),
                         ),
                     )
@@ -178,6 +190,7 @@ impl Render for InstanceQuickplaySubpage {
                                 .border_1()
                                 .rounded(theme.radius)
                                 .border_color(theme.border)
+                                .bg(theme.group_box.opacity(bg_opacity * 0.4))
                                 .child(List::new(&self.server_list).search_placeholder(t::common::search())),
                         ),
                     ),
@@ -185,7 +198,7 @@ impl Render for InstanceQuickplaySubpage {
     }
 }
 
-fn card(label: impl Into<SharedString>, value: SharedString, theme: &Theme) -> Div {
+fn card(label: impl Into<SharedString>, value: SharedString, theme: &Theme, bg_opacity: f32) -> Div {
     v_flex()
         .gap_1()
         .px_3()
@@ -193,6 +206,7 @@ fn card(label: impl Into<SharedString>, value: SharedString, theme: &Theme) -> D
         .min_w_40()
         .border_1()
         .border_color(theme.border)
+        .bg(theme.group_box.opacity(bg_opacity * 0.4))
         .rounded(theme.radius)
         .child(div().text_sm().text_color(theme.muted_foreground).child(label.into()))
         .child(div().text_lg().child(value))

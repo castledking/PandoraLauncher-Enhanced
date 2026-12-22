@@ -434,9 +434,9 @@ impl Render for InstanceContentSubpage {
                 cx.notify();
             });
         }
-        let (source, sort_enabled_first) = {
+        let (source, sort_enabled_first, bg_opacity) = {
             let config = InterfaceConfig::get(cx);
-            (config.preferred_add_content_source, self.content_type.sort_enabled_first(config))
+            (config.preferred_add_content_source, self.content_type.sort_enabled_first(config), config.bg_opacity())
         };
 
         self.content_states.observe(self.content_type.content_folder());
@@ -662,6 +662,7 @@ impl Render for InstanceContentSubpage {
                 .border_1()
                 .rounded(theme.radius)
                 .border_color(theme.border)
+                .bg(theme.group_box.opacity(bg_opacity * 0.4))
                 .child(List::new(&self.content_list).search_placeholder(t::common::search()))
                 .child(filter_bar_controls)
                 .when(self.file_drag_over && cx.has_active_drag(), |this| {

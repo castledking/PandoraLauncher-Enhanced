@@ -315,6 +315,16 @@ impl BackendState {
                     });
                 }
             },
+            MessageToBackend::SetInstanceSandboxNetworkAccess {
+                id,
+                sandbox_network_access,
+            } => {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    instance.configuration.modify(|configuration| {
+                        configuration.sandbox_network_access = sandbox_network_access;
+                    });
+                }
+            },
             MessageToBackend::SetInstanceSkipIntegrityChecks {
                 id,
                 skip_integrity_checks,
@@ -1523,6 +1533,11 @@ impl BackendState {
             MessageToBackend::SetAllowModifyWhileRunning { value } => {
                 self.config.lock().modify(|backend_config| {
                     backend_config.allow_modify_while_running = value;
+                });
+            },
+            MessageToBackend::SetSandboxByDefault { value } => {
+                self.config.lock().modify(|backend_config| {
+                    backend_config.sandbox_by_default = value;
                 });
             },
             MessageToBackend::GetJavaRuntimes { channel } => {

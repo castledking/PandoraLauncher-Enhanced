@@ -2828,7 +2828,7 @@ impl LaunchContext {
                         self.assets_root.clone(),
                     ],
                     is_jvm: true,
-                    grant_network_access: true,
+                    grant_network_access: self.configuration.sandbox_network_access,
                     #[cfg(target_os = "linux")]
                     sandbox_dir: self.sandbox_dir.clone(),
                     #[cfg(windows)]

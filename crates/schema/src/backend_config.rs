@@ -36,6 +36,14 @@ pub struct BackendConfig {
         deserialize_with = "crate::try_deserialize"
     )]
     pub allow_modify_while_running: bool,
+    /// Whether instances created from now on start with the sandbox enabled.
+    /// Existing instances keep whatever they already have.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::skip_if_default",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub sandbox_by_default: bool,
     #[serde(
         default,
         deserialize_with = "crate::try_deserialize",

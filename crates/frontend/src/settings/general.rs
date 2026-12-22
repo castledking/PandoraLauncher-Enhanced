@@ -63,6 +63,20 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
                         })),
                         ..Default::default()
                     },
+                    SettingItem {
+                        title: t::settings::general::general::sandbox_by_default,
+                        description: t::settings::general::general::sandbox_by_default_desc,
+                        widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                            Switch::new("sandbox-by-default")
+                                .checked(backend.sandbox_by_default)
+                                .on_click(cx.listener(|root, value: &bool, _, cx| {
+                                    let value = *value;
+                                    root.update_sandbox_by_default(cx, value);
+                                }))
+                                .into_any_element()
+                        })),
+                        ..Default::default()
+                    },
                 ]
                 .into(),
                 searched_items: None,

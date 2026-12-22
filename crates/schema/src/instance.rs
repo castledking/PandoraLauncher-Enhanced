@@ -92,6 +92,10 @@ pub struct InstanceConfiguration {
     pub show_shader_tab: bool,
     #[serde(default, deserialize_with = "crate::try_deserialize")]
     pub sandbox: bool, // Default sandbox to false when loading old configuration json
+    /// Whether a sandboxed instance may use the network. Defaults to true so
+    /// configurations written before this existed keep their network access.
+    #[serde(default = "crate::default_true", deserialize_with = "crate::try_deserialize")]
+    pub sandbox_network_access: bool,
     /// Use the game files already downloaded as they are, rather than hashing every one of them
     /// on each launch. Anything missing or the wrong size is still downloaded and checked.
     #[serde(
@@ -163,6 +167,7 @@ impl InstanceConfiguration {
             created_shortcuts: Vec::new(),
             show_shader_tab: false,
             sandbox: false, // todo: for now, off by default. In the future, turn this on by default
+            sandbox_network_access: true,
             skip_integrity_checks: false,
             group: None,
             server: None,

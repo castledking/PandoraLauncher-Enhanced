@@ -1628,6 +1628,9 @@ impl BackendState {
         let instance_dir = parent_dir.join(name);
         let info_path = instance_dir.join("info_v1.json");
         let mut instance_info = InstanceConfiguration::new(version.into(), loader);
+        if !is_server {
+            instance_info.sandbox = self.config.lock().get().sandbox_by_default;
+        }
         configure(&mut instance_info);
         if instance_info.game != schema::game::GameId::Minecraft {
             self.send.send_error(format!("Unable to create {kind} in the Minecraft registry"));

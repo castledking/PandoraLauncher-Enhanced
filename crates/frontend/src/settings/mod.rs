@@ -206,6 +206,31 @@ impl SettingsRoot {
         cx.notify();
     }
 
+    /// Changes whether new instances start with the sandbox enabled, and saves it.
+    pub fn update_sandbox_by_default(&mut self, cx: &mut Context<Self>, value: bool) {
+        let Some(current) = self.backend_config().map(|config| config.sandbox_by_default) else {
+            return;
+        };
+        if current == value {
+            return;
+        }
+
+        self.on_receive_backend_config = if self.temp_backend_config.is_some() {
+            OnReceiveBackendConfig::RequestAgainThenClearTemp
+        } else {
+            OnReceiveBackendConfig::ClearTemp
+        };
+        let pending = self
+            .temp_backend_config
+            .get_or_insert_with(|| self.actual_backend_config.clone().unwrap_or_default());
+        pending.sandbox_by_default = value;
+
+        self.backend_handle.send(MessageToBackend::SetSandboxByDefault { value });
+
+        self.update_backend_configuration(cx);
+        cx.notify();
+    }
+
     pub fn select_file(
         &mut self,
         message: &'static str,

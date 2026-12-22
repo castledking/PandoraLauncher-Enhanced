@@ -147,6 +147,10 @@ pub enum MessageToBackend {
         id: InstanceID,
         sandbox: bool,
     },
+    SetInstanceSandboxNetworkAccess {
+        id: InstanceID,
+        sandbox_network_access: bool,
+    },
     SetInstanceSkipIntegrityChecks {
         id: InstanceID,
         skip_integrity_checks: bool,
@@ -350,6 +354,10 @@ pub enum MessageToBackend {
     /// Whether mods may be added, removed and toggled while an instance is running. Changes made
     /// outside the launcher (straight into the live mods folder) are still wiped when it stops.
     SetAllowModifyWhileRunning {
+        value: bool,
+    },
+    /// Whether new instances start with the sandbox enabled.
+    SetSandboxByDefault {
         value: bool,
     },
     /// The Java runtimes Mojang publishes for this platform, for the runtime override

@@ -2809,6 +2809,10 @@ hu = "Izolálja a példányt, lekorlátozva a hozzáférését fájlokhoz és re
 ru = "Изолировать экземпляр, ограничив доступ к файлам и системам, которые не требуются для его работы"
 fr = "Mettre l'instance en sandbox, afin d'empêcher l'accès aux fichiers et aux systèmes auxquels elle ne devrait pas avoir accès"
 it = "Isola l'istanza per impedire l'accesso ai file e ai sistemi a cui non dovrebbe avere accesso"
+[instance.security.sandbox_network]
+en = "Allow internet access"
+[instance.security.sandbox_network.tooltip]
+en = "Let a sandboxed instance use the network. Turn this off to cut it off from the internet and multiplayer servers"
 [instance.security.sandbox.not_available]
 en = "Cannot sandbox: missing bwrap and xdg-dbus-proxy commands"
 tr = "Korumalı alan kullanılamıyor: bwrap ve xdg-dbus-proxy komutları eksik"
@@ -4961,6 +4965,10 @@ en = "Allow modifying mods while instance is running"
 de = "Erlaube Änderungen an Mods während die Instanz läuft"
 [settings.general.general.allow_modify_while_running_desc]
 en = "Allow adding, removing and toggling mods while the instance is running"
+[settings.general.general.sandbox_by_default]
+en = "Sandbox new instances by default"
+[settings.general.general.sandbox_by_default_desc]
+en = "New instances start with the sandbox enabled. Instances you already have keep their current setting"
 [settings.general.general.live_game_output_display]
 en = "Live game output display"
 tr = "Canlı oyun çıktısı görünümü"

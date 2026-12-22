@@ -53,9 +53,15 @@ const RESOLVE_UNIX: u64 = 1 << 16;
 const CREATE_RULESET_VERSION: u64 = 1 << 0;
 const RULE_PATH_BENEATH: u64 = 1;
 
+const NET_BIND_TCP: u64 = 1 << 0;
+const NET_CONNECT_TCP: u64 = 1 << 1;
+const NET_BIND_UDP: u64 = 1 << 2;
+const NET_CONNECT_SEND_UDP: u64 = 1 << 3;
+
 #[repr(C)]
 struct RulesetAttr {
     handled_access_fs: u64,
+    handled_access_net: u64,
 }
 
 #[repr(C, packed)]
@@ -110,15 +116,22 @@ fn handled_mask(abi: u64) -> u64 {
     handled
 }
 
-fn create_ruleset(handled: u64) -> std::io::Result<OwnedFd> {
+fn create_ruleset(handled: u64, handled_net: u64) -> std::io::Result<OwnedFd> {
     let attr = RulesetAttr {
         handled_access_fs: handled,
+        handled_access_net: handled_net,
+    };
+    // Only pass the net field when handling network rights (Landlock ABI 4+).
+    let attr_size = if handled_net != 0 {
+        std::mem::size_of::<RulesetAttr>()
+    } else {
+        std::mem::size_of::<u64>()
     };
     let fd = unsafe {
         cvt(libc::syscall(
             libc::SYS_landlock_create_ruleset,
             &attr as *const RulesetAttr,
-            std::mem::size_of::<RulesetAttr>(),
+            attr_size,
             0,
         ))?
     };
@@ -337,7 +350,26 @@ pub fn spawn(
 
     command.inherit_env = Some(should_pass_env_var);
 
-    let ruleset = create_ruleset(handled)?;
+    // With network access denied, handle the TCP (and, where the kernel
+    // knows them, UDP) rights without granting any: every bind and connect
+    // is refused, loopback included. The outer Flatpak sandbox shares the
+    // host network namespace, so this is the only barrier here.
+    let handled_net = if sandbox.grant_network_access {
+        0
+    } else if abi >= 4 {
+        let mut net = NET_BIND_TCP | NET_CONNECT_TCP;
+        if abi >= 10 {
+            net |= NET_BIND_UDP | NET_CONNECT_SEND_UDP;
+        }
+        net
+    } else {
+        return Err(Error::new(
+            ErrorKind::Unsupported,
+            "Landlock ABI too old to deny network access in the sandbox",
+        ));
+    };
+
+    let ruleset = create_ruleset(handled, handled_net)?;
     for path in &read_paths {
         add_rule(&ruleset, path, read_mask)?;
     }

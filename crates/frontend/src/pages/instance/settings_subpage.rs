@@ -80,6 +80,7 @@ pub struct InstanceSettingsSubpage {
     disable_file_syncing: bool,
     sandbox_available: bool,
     sandbox: bool,
+    sandbox_network_access: bool,
     skip_integrity_checks: bool,
 
     memory_override_enabled: bool,
@@ -150,6 +151,7 @@ impl InstanceSettingsSubpage {
         let account = entry.configuration.preferred_account;
         let disable_file_syncing = entry.configuration.disable_file_syncing;
         let sandbox = entry.configuration.sandbox;
+        let sandbox_network_access = entry.configuration.sandbox_network_access;
         let skip_integrity_checks = entry.configuration.skip_integrity_checks;
 
         let sandbox_available = if cfg!(target_os = "linux") {
@@ -321,6 +323,7 @@ impl InstanceSettingsSubpage {
             disable_file_syncing,
             sandbox_available,
             sandbox,
+            sandbox_network_access,
             skip_integrity_checks,
             memory_override_enabled: memory.enabled,
             memory_min_input_state,
@@ -1101,22 +1104,40 @@ impl Render for InstanceSettingsSubpage {
             ))
             .child(crate::labelled(
                 t::instance::security::label(),
-                Checkbox::new("sandbox")
-                    .label(t::instance::security::sandbox())
-                    .disabled(!self.sandbox && !self.sandbox_available)
-                    .tooltip(if self.sandbox_available {
-                        t::instance::security::sandbox::tooltip()
-                    } else {
-                        t::instance::security::sandbox::not_available()
-                    })
-                    .checked(self.sandbox)
-                    .on_click(cx.listener(|page, value, _, _| {
-                        page.sandbox = *value;
-                        page.backend_handle.send(MessageToBackend::SetInstanceSandboxing {
-                            id: page.instance_id,
-                            sandbox: *value,
-                        });
-                    })),
+                v_flex()
+                    .gap_1()
+                    .child(
+                        Checkbox::new("sandbox")
+                            .label(t::instance::security::sandbox())
+                            .disabled(!self.sandbox && !self.sandbox_available)
+                            .tooltip(if self.sandbox_available {
+                                t::instance::security::sandbox::tooltip()
+                            } else {
+                                t::instance::security::sandbox::not_available()
+                            })
+                            .checked(self.sandbox)
+                            .on_click(cx.listener(|page, value, _, _| {
+                                page.sandbox = *value;
+                                page.backend_handle.send(MessageToBackend::SetInstanceSandboxing {
+                                    id: page.instance_id,
+                                    sandbox: *value,
+                                });
+                            })),
+                    )
+                    .child(
+                        Checkbox::new("sandbox-network")
+                            .label(t::instance::security::sandbox_network())
+                            .disabled(!self.sandbox)
+                            .tooltip(t::instance::security::sandbox_network::tooltip())
+                            .checked(self.sandbox_network_access)
+                            .on_click(cx.listener(|page, value, _, _| {
+                                page.sandbox_network_access = *value;
+                                page.backend_handle.send(MessageToBackend::SetInstanceSandboxNetworkAccess {
+                                    id: page.instance_id,
+                                    sandbox_network_access: *value,
+                                });
+                            })),
+                    ),
             ));
 
         let runtime_content = v_flex()

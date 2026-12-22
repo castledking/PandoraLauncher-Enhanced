@@ -326,13 +326,12 @@ fn observe_window_bounds<T: 'static>(
     set: fn(&mut InterfaceConfig, interface_config::WindowBounds),
 ) {
     cx.observe_window_bounds(window, move |_, window, cx| {
-        let origin = window.bounds().origin;
-        let size = window.viewport_size();
+        let bounds = window.inner_window_bounds().get_bounds();
         let new_bounds = (
-            origin.x.to_f64() as f32,
-            origin.y.to_f64() as f32,
-            size.width.to_f64() as f32,
-            size.height.to_f64() as f32,
+            bounds.origin.x.to_f64() as f32,
+            bounds.origin.y.to_f64() as f32,
+            bounds.size.width.to_f64() as f32,
+            bounds.size.height.to_f64() as f32,
         );
 
         let old_window_bounds = get(InterfaceConfig::get(cx));

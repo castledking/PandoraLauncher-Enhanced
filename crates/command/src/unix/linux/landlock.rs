@@ -339,6 +339,15 @@ pub fn spawn(
         extra_rules.push((runtime_dir.to_path_buf(), handled & (MAKE_SOCK | MAKE_FIFO)));
     }
 
+    // systemd-resolved's socket, which the `resolve` NSS module connects to
+    // for hostname lookups. The bwrap sandbox binds the whole directory
+    // read-only for the same reason (see SYSTEM_FILES_RO there); without
+    // access here, a JVM in this sandbox cannot resolve any name on
+    // systemd-resolved hosts and every server fails with
+    // UnknownHostException, while the launcher outside the sandbox is fine.
+    // add_rule skips the path when the host has no resolved socket.
+    push_unique(&mut socket_paths, PathBuf::from("/run/systemd/resolve/io.systemd.Resolve"));
+
     if let Some(display_index) = command.env_or_process("DISPLAY").and_then(|display| local_display_number(&display)) {
         push_unique(&mut socket_paths, PathBuf::from(format!("/tmp/.X11-unix/X{display_index}")));
     }
@@ -388,4 +397,79 @@ pub fn spawn(
 
     command.landlock_ruleset_fd = Some(ruleset);
     crate::unix::unix_spawn::spawn(command, _context)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::ErrorKind, io::Read, sync::Arc};
+
+    use super::{available, spawn};
+    use crate::{PandoraCommand, PandoraSandbox, PandoraStdioReadMode, spawner::SpawnContext};
+
+    /// The path glibc's NSS `resolve` module connects to on systemd-resolved
+    /// hosts. The bwrap sandbox binds its directory read-only; the Landlock
+    /// sandbox must grant the socket or JVMs in it cannot resolve names on
+    /// such hosts (UnknownHostException for every server, while the
+    /// launcher itself downloads fine).
+    const RESOLVED_SOCKET: &str = "/run/systemd/resolve/io.systemd.Resolve";
+    const PROBE_ENV: &str = "PANDORA_LANDLOCK_RESOLVED_PROBE";
+
+    #[test]
+    fn resolved_socket_reachable_under_landlock() {
+        if std::env::var_os(PROBE_ENV).is_some() {
+            // Child mode (re-exec of this test binary under the Landlock
+            // ruleset): the socket must be connectable. Absent is fine on
+            // hosts without systemd-resolved; denied is the bug.
+            match std::os::unix::net::UnixStream::connect(RESOLVED_SOCKET) {
+                Ok(_) => {},
+                Err(error) if error.kind() == ErrorKind::NotFound => {},
+                Err(error) => panic!("resolved socket denied under landlock: {error:?}"),
+            }
+            return;
+        }
+
+        if !available() {
+            return;
+        }
+
+        let exe = std::env::current_exe().expect("current exe");
+        let sandbox_dir: Arc<std::path::Path> =
+            std::env::temp_dir().join(format!("pandora-landlock-probe-{}", std::process::id())).into();
+        let _ = std::fs::create_dir_all(&sandbox_dir);
+
+        let mut command = PandoraCommand::new(exe.clone().into_os_string());
+        command.arg("--exact");
+        command.arg("unix::linux::landlock::tests::resolved_socket_reachable_under_landlock");
+        command.arg("--nocapture");
+        command.env(PROBE_ENV, "1");
+        command.stdout(PandoraStdioReadMode::Pipe);
+        command.stderr(PandoraStdioReadMode::Pipe);
+
+        let mut child = spawn(
+            command,
+            PandoraSandbox {
+                allow_read: vec![exe.into()],
+                allow_write: vec![],
+                is_jvm: false,
+                grant_network_access: true,
+                sandbox_dir,
+            },
+            &mut SpawnContext::default(),
+        )
+        .expect("landlock spawn of probe child");
+
+        let mut out = String::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            let _ = stdout.read_to_string(&mut out);
+        }
+        let mut err = String::new();
+        if let Some(mut stderr) = child.stderr.take() {
+            let _ = stderr.read_to_string(&mut err);
+        }
+        let status = child.process.wait().expect("wait for probe child");
+        assert!(
+            status.success(),
+            "probe child failed under landlock (status {status}): stdout={out:?} stderr={err:?}"
+        );
+    }
 }

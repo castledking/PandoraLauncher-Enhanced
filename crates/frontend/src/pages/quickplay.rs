@@ -593,7 +593,9 @@ impl Render for QuickplayPage {
             .left_0()
             .size_full()
             .when_some(custom_background.clone(), |this, path| {
-                this.child(img(path).absolute().size_full().object_fit(ObjectFit::Cover))
+                // The id is what lets gpui step through a GIF's frames; without one
+                // it keeps (and repaints) frame zero only
+                this.child(img(path).absolute().size_full().object_fit(ObjectFit::Cover).id("quickplay-background"))
                     // Darkened so the nameplate and button stay readable on any picture
                     .child(div().absolute().size_full().bg(gpui::black().opacity(0.3)))
             })

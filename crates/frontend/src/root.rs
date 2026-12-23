@@ -174,10 +174,13 @@ impl Render for LauncherRoot {
 
         if let Some(path) = config.background_image.as_deref() {
             let opacity = config.background_opacity as f32 / 100.0;
+            // The id is what lets gpui step through a GIF's frames; without one it
+            // keeps (and repaints) frame zero only
             let image = img(ImageSource::from(PathBuf::from(path)))
                 .size_full()
                 .absolute()
-                .object_fit(ObjectFit::Cover);
+                .object_fit(ObjectFit::Cover)
+                .id("launcher-background");
             v_flex()
                 .relative()
                 .size_full()

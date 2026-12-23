@@ -523,7 +523,9 @@ impl BackendState {
                         let relative_path = &instance_mod.relative_path;
                         let new_relative_path = relative_path.with_toggled_extension("disabled");
 
-                        let folder_path = if folder == ContentFolder::Mods && let Some(ref orig) = original_mods_dir {
+                        let folder_path = if folder == ContentFolder::Mods
+                            && let Some(ref orig) = original_mods_dir
+                        {
                             orig
                         } else {
                             &*instance.content_state[folder].path
@@ -533,7 +535,9 @@ impl BackendState {
                         let new_path = new_relative_path.to_path(folder_path);
 
                         if std::fs::rename(&current_path, &new_path).is_ok() {
-                            if folder == ContentFolder::Mods && let Some(changes) = &mut original_mod_changes {
+                            if folder == ContentFolder::Mods
+                                && let Some(changes) = &mut original_mod_changes
+                            {
                                 changes.dirty_path(relative_path.clone());
                                 changes.dirty_path(new_relative_path);
                             }
@@ -728,15 +732,13 @@ impl BackendState {
                     target: InstallTarget::NewInstance { name: Some(name) },
                     loader,
                     minecraft_version: minecraft_version.into(),
-                    files: Arc::from([
-                        ContentInstallFile {
-                            replace_old: None,
-                            path: ContentInstallPath::automatic(),
-                            download: ContentDownload::File { path: file },
-                            content_source: ContentSource::Manual,
-                            reason: ContentInstallReason::Standalone,
-                        }
-                    ]),
+                    files: Arc::from([ContentInstallFile {
+                        replace_old: None,
+                        path: ContentInstallPath::automatic(),
+                        download: ContentDownload::File { path: file },
+                        content_source: ContentSource::Manual,
+                        reason: ContentInstallReason::Standalone,
+                    }]),
                 };
 
                 let this = self.clone();
@@ -783,7 +785,9 @@ impl BackendState {
                         _ = std::fs::remove_file(aux_path);
                     }
 
-                    if folder == ContentFolder::Mods && let Some(changes) = &mut original_mod_changes {
+                    if folder == ContentFolder::Mods
+                        && let Some(changes) = &mut original_mod_changes
+                    {
                         changes.dirty_path(instance_mod.relative_path.clone());
                     }
                 }
@@ -1172,7 +1176,8 @@ impl BackendState {
                                 continue;
                             },
                             ContentUpdateAction::Modrinth { file, project_id } => {
-                                let Some(mut new_path) = mod_summary.relative_path.with_file_name(&*file.filename) else {
+                                let Some(mut new_path) = mod_summary.relative_path.with_file_name(&*file.filename)
+                                else {
                                     continue;
                                 };
                                 if !mod_summary.enabled {
@@ -1207,7 +1212,8 @@ impl BackendState {
                                 });
                             },
                             ContentUpdateAction::Curseforge { file, project_id } => {
-                                let Some(mut new_path) = mod_summary.relative_path.with_file_name(&file.file_name) else {
+                                let Some(mut new_path) = mod_summary.relative_path.with_file_name(&file.file_name)
+                                else {
                                     continue;
                                 };
                                 if !mod_summary.enabled {
@@ -1270,26 +1276,36 @@ impl BackendState {
                 modal_action.set_finished();
                 self.send.send(MessageToFrontend::Refresh);
             },
-            MessageToBackend::UnzipModpack { id, content_id, modal_action } => {
-                let (summary, loader, minecraft_version, directories) = if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    let Some((summary, _)) = instance.try_get_content(content_id) else {
+            MessageToBackend::UnzipModpack {
+                id,
+                content_id,
+                modal_action,
+            } => {
+                let (summary, loader, minecraft_version, directories) =
+                    if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                        let Some((summary, _)) = instance.try_get_content(content_id) else {
+                            return;
+                        };
+                        let summary = summary.clone();
+
+                        let cfg = instance.configuration.get();
+                        (summary, cfg.loader, cfg.minecraft_version, instance.get_active_content_directories())
+                    } else {
                         return;
                     };
-                    let summary = summary.clone();
-
-                    let cfg = instance.configuration.get();
-                    (summary, cfg.loader, cfg.minecraft_version, instance.get_active_content_directories())
-                } else {
-                    return;
-                };
 
                 let modpack_path = directories.resolve(summary.instance_path());
 
-                let mod_copies = self.apply_modpack_and_collect_mods(loader, minecraft_version,
-                    &[summary], &directories, &modal_action).await;
+                let mod_copies = self
+                    .apply_modpack_and_collect_mods(loader, minecraft_version, &[summary], &directories, &modal_action)
+                    .await;
 
                 let copy_tracker = modal_action.push_tracker("Copying mod files".into());
-                self.apply_copies_to_mods_dir(mod_copies, &directories.content_folders[ContentFolder::Mods], &copy_tracker);
+                self.apply_copies_to_mods_dir(
+                    mod_copies,
+                    &directories.content_folders[ContentFolder::Mods],
+                    &copy_tracker,
+                );
                 copy_tracker.set_finished(ProgressTrackerFinishType::Normal);
 
                 if let Err(err) = std::fs::remove_file(modpack_path) {
@@ -2732,9 +2748,9 @@ impl BackendState {
             MessageToBackend::SetLauncherRootFolder(folder) => {
                 self.relocate_folder(&*self.directories.root_launcher_dir, &folder);
                 self.send.send(MessageToFrontend::RootFolderChanged {
-                    new_path: self.directories.root_launcher_dir.clone()
+                    new_path: self.directories.root_launcher_dir.clone(),
                 });
-            }
+            },
         }
     }
 

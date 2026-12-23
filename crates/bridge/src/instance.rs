@@ -156,7 +156,7 @@ impl ContentFolder {
             "mods" => Some(ContentFolder::Mods),
             "resourcepacks" => Some(ContentFolder::ResourcePacks),
             "shaderpacks" => Some(ContentFolder::Shaders),
-            _ => None
+            _ => None,
         }
     }
 
@@ -177,7 +177,7 @@ pub enum InstancePath {
     InContentFolder {
         folder: ContentFolder,
         path: SafePath,
-    }
+    },
 }
 
 impl InstancePath {
@@ -200,7 +200,7 @@ impl InstancePath {
             InstancePath::InDotMinecraft(path) => Self::InDotMinecraft(path.with_file_name(filename)?),
             InstancePath::InContentFolder { folder, path } => InstancePath::InContentFolder {
                 folder: *folder,
-                path: path.with_file_name(filename)?
+                path: path.with_file_name(filename)?,
             },
         })
     }
@@ -210,7 +210,7 @@ impl InstancePath {
             InstancePath::InDotMinecraft(path) => Self::InDotMinecraft(path.with_added_extension(extension)),
             InstancePath::InContentFolder { folder, path } => InstancePath::InContentFolder {
                 folder: *folder,
-                path: path.with_added_extension(extension)
+                path: path.with_added_extension(extension),
             },
         }
     }
@@ -255,7 +255,10 @@ impl ModpackFilePath {
             ModpackFilePath::Path(path) => {
                 if let Some(first_folder) = path.first_folder() {
                     if let Some(folder) = ContentFolder::from_folder_name(first_folder) {
-                        return Some(InstancePath::InContentFolder { folder, path: path.clone() })
+                        return Some(InstancePath::InContentFolder {
+                            folder,
+                            path: path.clone(),
+                        });
                     }
                 }
                 Some(InstancePath::InDotMinecraft(path.clone()))
@@ -264,7 +267,7 @@ impl ModpackFilePath {
                 let folder = summary?.extra.content_folder()?;
                 Some(InstancePath::InContentFolder {
                     folder,
-                    path: filename.clone()
+                    path: filename.clone(),
                 })
             },
         }
@@ -275,13 +278,17 @@ impl ModpackFilePath {
             ModpackFilePath::Path(path) => {
                 if let Some(first_folder) = path.first_folder() {
                     if let Some(folder) = ContentFolder::from_folder_name(first_folder) {
-                        return ContentInstallPath::InContentFolder { folder: Some(folder), path: Some(path.clone()) }
+                        return ContentInstallPath::InContentFolder {
+                            folder: Some(folder),
+                            path: Some(path.clone()),
+                        };
                     }
                 }
                 ContentInstallPath::InDotMinecraft(path.clone())
             },
-            ModpackFilePath::Filename(path) => {
-                ContentInstallPath::InContentFolder { folder: None, path: Some(path.clone()) }
+            ModpackFilePath::Filename(path) => ContentInstallPath::InContentFolder {
+                folder: None,
+                path: Some(path.clone()),
             },
         }
     }

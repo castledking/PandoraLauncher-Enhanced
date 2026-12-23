@@ -431,7 +431,7 @@ impl InstallDialog {
                     };
                     let path = InstancePath::InContentFolder {
                         folder: content_folder,
-                        path: relative_path_in_content_folder
+                        path: relative_path_in_content_folder,
                     };
 
                     let loader = if let Some(loader) = this.target_loader {

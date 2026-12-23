@@ -6,7 +6,11 @@ use std::{
 };
 
 use bridge::{
-    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget}, instance::{ContentFolder, ContentSummary, ContentType, InstancePath, ModpackFileSource}, manual_download::ManualCurseforgeDownload, modal_action::{ModalAction, ProgressTrackerFinishType}, safe_path::SafePath
+    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
+    instance::{ContentFolder, ContentSummary, ContentType, InstancePath, ModpackFileSource},
+    manual_download::ManualCurseforgeDownload,
+    modal_action::{ModalAction, ProgressTrackerFinishType},
+    safe_path::SafePath,
 };
 use enumset::EnumSet;
 use enum_map::EnumMap;
@@ -28,7 +32,18 @@ use sha1::{Digest, Sha1};
 use strum::IntoEnumIterator;
 use ustr::Ustr;
 
-use crate::{BackendState, fs::FolderChanges, instance::{Instance, InstanceContentDirectories}, metadata::{items::{CurseforgeGetFilesMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeProjectItem, ModrinthProjectVersionsMetadataItem, ModrinthVersionMetadataItem}, manager::MetaLoadError}};
+use crate::{
+    BackendState,
+    fs::FolderChanges,
+    instance::{Instance, InstanceContentDirectories},
+    metadata::{
+        items::{
+            CurseforgeGetFilesMetadataItem, CurseforgeGetModFilesMetadataItem, CurseforgeProjectItem,
+            ModrinthProjectVersionsMetadataItem, ModrinthVersionMetadataItem,
+        },
+        manager::MetaLoadError,
+    },
+};
 
 #[derive(thiserror::Error, Debug)]
 pub enum ContentInstallError {
@@ -277,13 +292,11 @@ impl BackendState {
             let dot_minecraft_dir = self.create_instance_sanitized(&name, &minecraft_version, loader, None, None)
                 .map(|v| v.join(".minecraft"));
 
-            dot_minecraft_dir.map(|dot_minecraft_dir| {
-                InstanceContentDirectories {
-                    content_folders: EnumMap::from_fn(|folder: ContentFolder| {
-                        dot_minecraft_dir.join(folder.folder_name()).into()
-                    }),
-                    dot_minecraft: dot_minecraft_dir.into(),
-                }
+            dot_minecraft_dir.map(|dot_minecraft_dir| InstanceContentDirectories {
+                content_folders: EnumMap::from_fn(|folder: ContentFolder| {
+                    dot_minecraft_dir.join(folder.folder_name()).into()
+                }),
+                dot_minecraft: dot_minecraft_dir.into(),
             })
         } else {
             None
@@ -632,10 +645,15 @@ impl BackendState {
 
                 let mut install_path = content_file.path.clone();
                 if let ContentInstallPath::InContentFolder { folder, .. } = &mut install_path {
-                    if folder.is_none() && mod_summary.extra.content_folder().is_none() && let Some(loaders) = &version.loaders {
+                    if folder.is_none()
+                        && mod_summary.extra.content_folder().is_none()
+                        && let Some(loaders) = &version.loaders
+                    {
                         for loader in loaders.iter() {
                             let folder_from_loader = match loader {
-                                ModrinthLoader::Fabric | ModrinthLoader::Forge | ModrinthLoader::NeoForge => Some(ContentFolder::Mods),
+                                ModrinthLoader::Fabric | ModrinthLoader::Forge | ModrinthLoader::NeoForge => {
+                                    Some(ContentFolder::Mods)
+                                },
                                 ModrinthLoader::Minecraft => Some(ContentFolder::ResourcePacks),
                                 ModrinthLoader::Iris | ModrinthLoader::Optifine => Some(ContentFolder::Shaders),
                                 ModrinthLoader::Canvas => Some(ContentFolder::ResourcePacks),
@@ -655,9 +673,7 @@ impl BackendState {
                         }
                     }
                 }
-                let install_path = resolve_install_path(install_path, &mod_summary, move || {
-                    Ok(safe_filename)
-                })?;
+                let install_path = resolve_install_path(install_path, &mod_summary, move || Ok(safe_filename))?;
 
                 // Vanilla/Paper placement overrides, as the old folder-base selection did: a
                 // datapack build stays a datapack, and a non-pack file installed onto a Paper
@@ -879,9 +895,8 @@ impl BackendState {
                     Default::default()
                 };
 
-                let install_path = resolve_install_path(content_file.path.clone(), &mod_summary, move || {
-                    Ok(safe_filename)
-                })?;
+                let install_path =
+                    resolve_install_path(content_file.path.clone(), &mod_summary, move || Ok(safe_filename))?;
 
                 // A non-pack file installed onto a Paper server goes to its plugins folder.
                 let install_path = match install_path {
@@ -905,12 +920,14 @@ impl BackendState {
                     dependencies,
                 }
             },
-            ContentDownload::Url { ref url, ref sha1, size } => {
+            ContentDownload::Url {
+                ref url,
+                ref sha1,
+                size,
+            } => {
                 let url_filename;
                 let name: FilenameAndExtension = match &content_file.path {
-                    ContentInstallPath::InDotMinecraft(safe_path) => {
-                        safe_path.into()
-                    },
+                    ContentInstallPath::InDotMinecraft(safe_path) => safe_path.into(),
                     ContentInstallPath::InContentFolder { path, .. } => {
                         if let Some(path) = path {
                             path.into()
@@ -934,9 +951,8 @@ impl BackendState {
                     .await?;
 
                 let url = url.clone();
-                let install_path = resolve_install_path(content_file.path.clone(), &mod_summary, move || {
-                    url_to_filename(&*url)
-                })?;
+                let install_path =
+                    resolve_install_path(content_file.path.clone(), &mod_summary, move || url_to_filename(&*url))?;
 
                 InstallFromContentLibrary {
                     from: path,
@@ -1479,12 +1495,10 @@ fn content_source_from_url(url: &str) -> Option<ContentSource> {
 fn resolve_install_path(
     install_path: ContentInstallPath,
     summary: &ContentSummary,
-    fallback_path: impl FnOnce() -> Result<SafePath, ContentInstallError>
+    fallback_path: impl FnOnce() -> Result<SafePath, ContentInstallError>,
 ) -> Result<InstancePath, ContentInstallError> {
     match install_path {
-        ContentInstallPath::InDotMinecraft(safe_path) => {
-            Ok(InstancePath::InDotMinecraft(safe_path))
-        },
+        ContentInstallPath::InDotMinecraft(safe_path) => Ok(InstancePath::InDotMinecraft(safe_path)),
         ContentInstallPath::InContentFolder { folder, path } => {
             let Some(folder) = folder.or_else(|| summary.extra.content_folder()) else {
                 return Err(ContentInstallError::UnableToDetermineContentType);

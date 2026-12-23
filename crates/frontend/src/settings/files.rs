@@ -3,26 +3,28 @@ use std::{cell::RefCell, rc::Rc};
 use bridge::message::MessageToBackend;
 use gpui::*;
 
-use crate::{FrontendDirectories, component::path_label::PathLabel, settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage}};
+use crate::{
+    FrontendDirectories,
+    component::path_label::PathLabel,
+    settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage},
+};
 
 pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
     SettingPage {
         title: t::settings::files,
-        groups: vec![
-            SettingGroup {
-                title: None,
-                items: vec![
-                    SettingItem {
-                        title: t::settings::files::root_folder,
-                        description: t::settings::files::root_folder_desc,
-                        widget: create_root_folder_widget(window, cx),
-                        ..Default::default()
-                    },
-                ].into(),
-                searched_items: None
-            },
-        ].into(),
-        searched_groups: None
+        groups: vec![SettingGroup {
+            title: None,
+            items: vec![SettingItem {
+                title: t::settings::files::root_folder,
+                description: t::settings::files::root_folder_desc,
+                widget: create_root_folder_widget(window, cx),
+                ..Default::default()
+            }]
+            .into(),
+            searched_items: None,
+        }]
+        .into(),
+        searched_groups: None,
     }
 }
 

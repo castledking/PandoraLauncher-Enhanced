@@ -34,14 +34,14 @@ pub enum ContentInstallPath {
     InContentFolder {
         folder: Option<ContentFolder>,
         path: Option<SafePath>,
-    }
+    },
 }
 
 impl ContentInstallPath {
     pub fn automatic() -> Self {
         Self::InContentFolder {
             folder: None,
-            path: None
+            path: None,
         }
     }
 }
@@ -52,7 +52,7 @@ impl From<InstancePath> for ContentInstallPath {
             InstancePath::InDotMinecraft(safe_path) => ContentInstallPath::InDotMinecraft(safe_path),
             InstancePath::InContentFolder { folder, path } => ContentInstallPath::InContentFolder {
                 folder: Some(folder),
-                path: Some(path)
+                path: Some(path),
             },
         }
     }

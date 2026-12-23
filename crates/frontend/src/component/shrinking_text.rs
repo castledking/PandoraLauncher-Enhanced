@@ -64,7 +64,6 @@ impl Element for ShrinkingText {
         });
 
         (layout_id, shaped)
-
     }
 
     fn prepaint(

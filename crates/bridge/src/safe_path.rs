@@ -101,7 +101,7 @@ impl SafePath {
                     }
                     first = Some(component);
                 },
-                _ => {}
+                _ => {},
             }
         }
         None

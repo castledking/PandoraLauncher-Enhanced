@@ -157,9 +157,7 @@ impl InstanceContentDirectories {
     pub fn resolve(&self, instance_path: InstancePath) -> PathBuf {
         match instance_path {
             InstancePath::InDotMinecraft(safe_path) => safe_path.to_path(&self.dot_minecraft),
-            InstancePath::InContentFolder { folder, path } => {
-                path.to_path(&self.content_folders[folder])
-            },
+            InstancePath::InContentFolder { folder, path } => path.to_path(&self.content_folders[folder]),
         }
     }
 }
@@ -271,10 +269,7 @@ impl Instance {
         }
     }
 
-    pub async fn load_worlds(
-        backend: Arc<BackendState>,
-        id: InstanceID,
-    ) -> Option<Arc<[InstanceWorldSummary]>> {
+    pub async fn load_worlds(backend: Arc<BackendState>, id: InstanceID) -> Option<Arc<[InstanceWorldSummary]>> {
         Self::load_worlds_inner(backend, id).await
     }
 
@@ -309,19 +304,17 @@ impl Instance {
 
                 let (all_dirty, dirty_paths) = this.dirty_worlds.take();
                 let saves_path = this.saves_path.clone();
-                let future = if let Some(last) = &this.worlds && !all_dirty {
+                let future = if let Some(last) = &this.worlds
+                    && !all_dirty
+                {
                     if !dirty_paths.is_empty() {
                         let last = last.clone();
-                        tokio::task::spawn_blocking(move || {
-                            Self::load_worlds_dirty(&saves_path, dirty_paths, last)
-                        })
+                        tokio::task::spawn_blocking(move || Self::load_worlds_dirty(&saves_path, dirty_paths, last))
                     } else {
                         return Some(last.clone());
                     }
                 } else {
-                    tokio::task::spawn_blocking(move || {
-                        Self::load_worlds_all(&saves_path)
-                    })
+                    tokio::task::spawn_blocking(move || Self::load_worlds_all(&saves_path))
                 };
 
                 let keep_alive = KeepAliveNotifySignal::new();
@@ -350,9 +343,7 @@ impl Instance {
             let mut file_watching = backend.file_watching.write();
             for summary in worlds.iter() {
                 let path = summary.path(&saves_path);
-                file_watching.watch_filesystem(path.into(), WatchTarget::InstanceWorldDir {
-                    id,
-                });
+                file_watching.watch_filesystem(path.into(), WatchTarget::InstanceWorldDir { id });
             }
             drop(file_watching);
 
@@ -414,7 +405,11 @@ impl Instance {
         summaries.into()
     }
 
-    fn load_worlds_dirty(folder: &Path, dirty: FxHashSet<SafePath>, last: Arc<[InstanceWorldSummary]>) -> Arc<[InstanceWorldSummary]> {
+    fn load_worlds_dirty(
+        folder: &Path,
+        dirty: FxHashSet<SafePath>,
+        last: Arc<[InstanceWorldSummary]>,
+    ) -> Arc<[InstanceWorldSummary]> {
         log::debug!("Loading changed worlds");
         log::trace!("Changed worlds: {:?}", dirty);
 
@@ -793,7 +788,9 @@ impl Instance {
                     state.path.clone()
                 };
 
-                let future = if let Some(last) = &state.summaries && !all_dirty {
+                let future = if let Some(last) = &state.summaries
+                    && !all_dirty
+                {
                     if !dirty_paths.is_empty() {
                         let mod_metadata_manager = backend.mod_metadata_manager.clone();
                         let last = last.clone();
@@ -801,7 +798,15 @@ impl Instance {
                         let for_loader = config.loader;
                         let for_version = config.minecraft_version;
                         tokio::task::spawn_blocking(move || {
-                            Self::load_content_dirty(&folder, content_folder, dirty_paths, mod_metadata_manager, last, for_loader, for_version)
+                            Self::load_content_dirty(
+                                &folder,
+                                content_folder,
+                                dirty_paths,
+                                mod_metadata_manager,
+                                last,
+                                for_loader,
+                                for_version,
+                            )
                         })
                     } else {
                         return Some(last.clone());
@@ -930,7 +935,14 @@ impl Instance {
                 continue;
             };
 
-            if let Some(summary) = create_instance_content_summary(folder, content_folder, relative_path, &mod_metadata_manager, for_loader, for_version) {
+            if let Some(summary) = create_instance_content_summary(
+                folder,
+                content_folder,
+                relative_path,
+                &mod_metadata_manager,
+                for_loader,
+                for_version,
+            ) {
                 summaries.push(summary);
             }
         }
@@ -964,10 +976,24 @@ impl Instance {
         for path in dirty.iter() {
             let alternate_path = path.with_toggled_extension("disabled");
 
-            if let Some(summary) = create_instance_content_summary(folder, content_folder, path.clone(), &mod_metadata_manager, for_loader, for_version) {
+            if let Some(summary) = create_instance_content_summary(
+                folder,
+                content_folder,
+                path.clone(),
+                &mod_metadata_manager,
+                for_loader,
+                for_version,
+            ) {
                 summaries.push(summary);
             } else if !dirty.contains(&alternate_path) {
-                if let Some(summary) = create_instance_content_summary(folder, content_folder, alternate_path.clone(), &mod_metadata_manager, for_loader, for_version) {
+                if let Some(summary) = create_instance_content_summary(
+                    folder,
+                    content_folder,
+                    alternate_path.clone(),
+                    &mod_metadata_manager,
+                    for_loader,
+                    for_version,
+                ) {
                     summaries.push(summary);
                 }
             }
@@ -1413,7 +1439,14 @@ fn unix_time_ms_now() -> Option<i64> {
     i64::try_from(duration.as_millis()).ok()
 }
 
-fn create_instance_content_summary(folder: &Path, folder_type: ContentFolder, relative_path: SafePath, mod_metadata_manager: &Arc<ModMetadataManager>, for_loader: Loader, for_version: Ustr) -> Option<InstanceContentSummary> {
+fn create_instance_content_summary(
+    folder: &Path,
+    folder_type: ContentFolder,
+    relative_path: SafePath,
+    mod_metadata_manager: &Arc<ModMetadataManager>,
+    for_loader: Loader,
+    for_version: Ustr,
+) -> Option<InstanceContentSummary> {
     let path = relative_path.to_path(folder);
     if !path.is_file() {
         // Special case for loading a resourcepack folder

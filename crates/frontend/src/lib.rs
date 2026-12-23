@@ -124,15 +124,15 @@ pub fn start(
             Assets.load("fonts/PortalPixel-Regular.ttf").unwrap().unwrap(),
         ]);
 
-        gpui_component::init(cx);
-        gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
+            gpui_component::init(cx);
+            gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
 
-        init_launcher_dir(cx, launcher_dir);
+            init_launcher_dir(cx, launcher_dir);
 
-        t::set_lang(&InterfaceConfig::get(cx).language);
-        InterfaceConfig::apply_theme(cx, false);
+            t::set_lang(&InterfaceConfig::get(cx).language);
+            InterfaceConfig::apply_theme(cx, false);
 
-        cx.set_quit_mode(QuitMode::Explicit);
+            cx.set_quit_mode(QuitMode::Explicit);
 
         cx.on_app_quit(|cx| {
             InterfaceConfig::force_save(cx);
@@ -140,7 +140,7 @@ pub fn start(
         })
         .detach();
 
-        let main_window_hidden = Arc::new(AtomicBool::new(false));
+            let main_window_hidden = Arc::new(AtomicBool::new(false));
 
         cx.on_window_closed({
             let main_window_hidden = main_window_hidden.clone();

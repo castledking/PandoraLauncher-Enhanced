@@ -168,7 +168,11 @@ pub(crate) fn pandora_aux_path(id: &Option<Arc<str>>, name: &Option<Arc<str>>, p
     Some(new_path)
 }
 
-pub(crate) fn pandora_relative_aux_path(id: &Option<Arc<str>>, name: &Option<Arc<str>>, path: &SafePath) -> Option<SafePath> {
+pub(crate) fn pandora_relative_aux_path(
+    id: &Option<Arc<str>>,
+    name: &Option<Arc<str>>,
+    path: &SafePath,
+) -> Option<SafePath> {
     let name = id.as_ref().or(name.as_ref());
 
     if let Some(name) = name {
@@ -191,7 +195,10 @@ pub(crate) fn pandora_relative_aux_path(id: &Option<Arc<str>>, name: &Option<Arc
     new_path.with_file_name(&new_filename)
 }
 
-pub(crate) fn pandora_aux_path_for_content(directories: &InstanceContentDirectories, content: &InstanceContentSummary) -> Option<PathBuf> {
+pub(crate) fn pandora_aux_path_for_content(
+    directories: &InstanceContentDirectories,
+    content: &InstanceContentSummary,
+) -> Option<PathBuf> {
     let relative = pandora_relative_aux_path_for_content(content)?;
     Some(relative.to_path(&directories.content_folders[content.content_folder]))
 }
@@ -272,7 +279,10 @@ impl FolderChanges {
     pub fn single(path: SafePath) -> Self {
         let mut paths = FxHashSet::with_capacity_and_hasher(1, Default::default());
         paths.insert(path);
-        Self { all_dirty: false, paths }
+        Self {
+            all_dirty: false,
+            paths,
+        }
     }
 
     pub fn is_empty(&self) -> bool {

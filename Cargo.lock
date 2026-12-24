@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "auth"
-version = "4.3.11"
+version = "4.3.12"
 dependencies = [
  "chrono",
  "httparse",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "backend"
-version = "4.3.11"
+version = "4.3.12"
 dependencies = [
  "anyhow",
  "auth",
@@ -951,7 +951,7 @@ dependencies = [
 
 [[package]]
 name = "bridge"
-version = "4.3.11"
+version = "4.3.12"
 dependencies = [
  "atomic-time",
  "atomic_enum",
@@ -1392,7 +1392,7 @@ dependencies = [
 
 [[package]]
 name = "command"
-version = "4.3.11"
+version = "4.3.12"
 dependencies = [
  "directories",
  "junction",
@@ -2621,7 +2621,7 @@ dependencies = [
 
 [[package]]
 name = "frontend"
-version = "4.3.11"
+version = "4.3.12"
 dependencies = [
  "anyhow",
  "atomic-time",
@@ -5011,7 +5011,7 @@ dependencies = [
 
 [[package]]
 name = "nbt"
-version = "4.3.11"
+version = "4.3.12"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -5903,7 +5903,7 @@ dependencies = [
 
 [[package]]
 name = "pandora_launcher"
-version = "4.3.11"
+version = "4.3.12"
 dependencies = [
  "backend",
  "backtrace",
@@ -7326,7 +7326,7 @@ dependencies = [
 
 [[package]]
 name = "schema"
-version = "4.3.11"
+version = "4.3.12"
 dependencies = [
  "chrono",
  "enum-map",
@@ -8271,7 +8271,7 @@ dependencies = [
 
 [[package]]
 name = "t"
-version = "4.3.11"
+version = "4.3.12"
 dependencies = [
  "indexmap 2.14.0",
  "serde",

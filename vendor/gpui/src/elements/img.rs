@@ -329,8 +329,17 @@ impl Element for Img {
                                             if elapsed >= frame_duration {
                                                 state.frame_index =
                                                     (state.frame_index + 1) % frame_count;
+                                                // Carry over what's left of a frame to keep the pace, but no
+                                                // more. Nothing is drawn while the window is hidden, such as on
+                                                // another workspace, and catching up on all that time would
+                                                // play the animation at full speed until it got there.
+                                                let overshoot = elapsed - frame_duration;
                                                 state.last_frame_time =
-                                                    Some(current_time - (elapsed - frame_duration));
+                                                    Some(if overshoot < frame_duration {
+                                                        current_time - overshoot
+                                                    } else {
+                                                        current_time
+                                                    });
                                             }
                                         } else {
                                             state.last_frame_time = Some(current_time);

@@ -472,4 +472,55 @@ mod tests {
             "probe child failed under landlock (status {status}): stdout={out:?} stderr={err:?}"
         );
     }
+
+    const EGL_PLATFORM_DIRS: &str = "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS";
+
+    #[test]
+    fn egl_platform_dirs_reach_the_game() {
+        if !available() {
+            return;
+        }
+
+        let Ok(dirs) = std::env::var(EGL_PLATFORM_DIRS) else {
+            // Only the Flatpak runtime sets this, so elsewhere run again with it set
+            let status = std::process::Command::new(std::env::current_exe().expect("current exe"))
+                .args([
+                    "--exact",
+                    "unix::linux::landlock::tests::egl_platform_dirs_reach_the_game",
+                ])
+                .env(EGL_PLATFORM_DIRS, "/usr/share/egl/egl_external_platform.d")
+                .status()
+                .expect("run test again");
+            assert!(status.success());
+            return;
+        };
+
+        let sandbox_dir: Arc<std::path::Path> =
+            std::env::temp_dir().join(format!("pandora-landlock-env-{}", std::process::id())).into();
+
+        let mut command = PandoraCommand::new("/usr/bin/env");
+        command.stdout(PandoraStdioReadMode::Pipe);
+
+        let mut child = spawn(
+            command,
+            PandoraSandbox {
+                allow_read: vec![],
+                allow_write: vec![],
+                is_jvm: false,
+                grant_network_access: true,
+                sandbox_dir: sandbox_dir.clone(),
+            },
+            &mut SpawnContext::default(),
+        )
+        .expect("landlock spawn of env");
+
+        let mut out = String::new();
+        child.stdout.take().expect("stdout").read_to_string(&mut out).expect("read env");
+        let status = child.process.wait().expect("wait for env");
+        let _ = std::fs::remove_dir_all(&sandbox_dir);
+
+        assert!(status.success());
+        let expected = format!("{EGL_PLATFORM_DIRS}={dirs}");
+        assert!(out.lines().any(|line| line == expected), "missing from the sandbox: {out}");
+    }
 }

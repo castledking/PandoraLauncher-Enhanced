@@ -89,6 +89,9 @@ static ALLOWED_ENV_VARS: Lazy<FxHashSet<&'static OsStr>> = Lazy::new(|| {
         "XAUTHORITY",
         "WAYLAND_DISPLAY",
         "PULSE_SERVER",
+        // Set by the Flatpak runtime. NVIDIA's EGL finds its Wayland support through it, and without it
+        // OpenGL games on native Wayland end up on the integrated GPU
+        "__EGL_EXTERNAL_PLATFORM_CONFIG_DIRS",
     ]
     .iter()
     .map(OsStr::new)

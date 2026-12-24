@@ -1018,9 +1018,9 @@ fn choose_backend(
         LinuxGraphicsBackend::Automatic => {
             if matches!(stack, WindowingStack::Sdl) && wayland_ok && !(nvidia_offload && x11_ok) {
                 // SDL-era Minecraft already prefers native Wayland upstream. The exception is OpenGL on an
-                // NVIDIA GPU that isn't driving the display: its driver doesn't reliably offload that on
-                // native Wayland, so the game ends up on the integrated GPU, while XWayland does get the
-                // NVIDIA one. Vulkan picks its GPU itself and works either way.
+                // NVIDIA GPU that isn't driving the display: on native Wayland, NVIDIA's EGL needs its
+                // external platform library, and when it can't find that the game silently ends up on the
+                // integrated GPU. XWayland doesn't need it, and Vulkan picks its GPU itself.
                 Some(choose_native(None))
             } else if x11_ok {
                 Some(choose_x11(None))

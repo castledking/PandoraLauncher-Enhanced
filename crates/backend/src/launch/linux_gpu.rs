@@ -39,7 +39,7 @@ struct GpuDevice {
 }
 
 pub fn use_discrete_gpu(command: &mut command::PandoraCommand) -> std::io::Result<()> {
-    let Some(best_gpu) = determine_best_gpu()? else {
+    let Some(best_gpu) = best_gpu(find_gpus()?) else {
         return Ok(());
     };
 
@@ -103,7 +103,22 @@ pub fn use_discrete_gpu(command: &mut command::PandoraCommand) -> std::io::Resul
     Ok(())
 }
 
-fn determine_best_gpu() -> std::io::Result<Option<GpuDevice>> {
+/// Whether the game will run on an NVIDIA GPU while another GPU drives the display, as on most
+/// laptops with two GPUs
+pub fn offloads_to_nvidia() -> bool {
+    match find_gpus() {
+        Ok(gpus) => {
+            gpus.len() > 1
+                && best_gpu(gpus).is_some_and(|best| best.driver == GpuDriver::Nvidia && !is_default_gpu(&best))
+        },
+        Err(err) => {
+            log::warn!("Unable to look for an NVIDIA GPU: {err:?}");
+            false
+        },
+    }
+}
+
+fn find_gpus() -> std::io::Result<Vec<GpuDevice>> {
     let mut enumerator = udev::Enumerator::new()?;
     enumerator.match_subsystem("drm")?;
     let devices = enumerator.scan_devices()?;
@@ -132,19 +147,18 @@ fn determine_best_gpu() -> std::io::Result<Option<GpuDevice>> {
         });
     }
 
-    if gpus.is_empty() {
-        return Ok(None);
-    } else if gpus.len() == 1 {
-        return Ok(Some(gpus.remove(0)));
+    Ok(gpus)
+}
+
+fn best_gpu(mut gpus: Vec<GpuDevice>) -> Option<GpuDevice> {
+    if gpus.len() <= 1 {
+        return gpus.pop();
     }
 
-    let best_device = gpus
-        .into_iter()
+    gpus.into_iter()
         .map(|device| (determine_gpu_priority(&device), device))
         .max_by_key(|(prio, _)| *prio)
-        .map(|(_, device)| device);
-
-    Ok(best_device)
+        .map(|(_, device)| device)
 }
 
 static SWITCHEROO_DISCRETE_GPU_TAG: once_cell::sync::Lazy<std::ffi::CString> =

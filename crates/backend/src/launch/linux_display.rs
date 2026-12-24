@@ -920,6 +920,17 @@ fn native_capability(
     }
 }
 
+/// Whether Minecraft will draw with OpenGL instead of Vulkan: the Graphics API picked in its video
+/// settings, or else the version's default, which became Vulkan in 26.4
+fn renders_with_opengl(minecraft_version: &str, options: &str) -> bool {
+    let picked = options.lines().find_map(|line| line.strip_prefix("preferredGraphicsBackend:"));
+    match picked.map(|value| value.trim().trim_matches('"')) {
+        Some("opengl") => true,
+        Some("vulkan") => false,
+        _ => !version_at_least(&version_numbers(minecraft_version), &[26, 4]),
+    }
+}
+
 /// The SDL video driver to ask for, or `None` to leave the choice to SDL
 fn sdl_video_driver(
     preference: LinuxGraphicsBackend,
@@ -1006,9 +1017,10 @@ fn choose_backend(
         },
         LinuxGraphicsBackend::Automatic => {
             if matches!(stack, WindowingStack::Sdl) && wayland_ok && !(nvidia_offload && x11_ok) {
-                // SDL-era Minecraft already prefers native Wayland upstream. The exception is an NVIDIA
-                // GPU that isn't driving the display: its driver doesn't reliably offload native Wayland
-                // OpenGL, so the game ends up on the integrated GPU, while XWayland does get the NVIDIA one.
+                // SDL-era Minecraft already prefers native Wayland upstream. The exception is OpenGL on an
+                // NVIDIA GPU that isn't driving the display: its driver doesn't reliably offload that on
+                // native Wayland, so the game ends up on the integrated GPU, while XWayland does get the
+                // NVIDIA one. Vulkan picks its GPU itself and works either way.
                 Some(choose_native(None))
             } else if x11_ok {
                 Some(choose_x11(None))
@@ -1086,6 +1098,7 @@ fn display_error(
 pub fn plan_launch(
     configuration: &InstanceConfiguration,
     version: &MinecraftVersion,
+    game_dir: &Path,
 ) -> Result<LinuxDisplayPlan, String> {
     let preference = configuration.linux_wrapper.map(|wrapper| wrapper.graphics_backend).unwrap_or_default();
     let stack = classify_windowing_stack(configuration, version);
@@ -1097,6 +1110,10 @@ pub fn plan_launch(
         && preference == LinuxGraphicsBackend::Automatic
         && present_env("SDL_VIDEO_DRIVER").is_none()
         && configuration.linux_wrapper.unwrap_or_default().use_discrete_gpu
+        && renders_with_opengl(
+            configuration.minecraft_version.as_str(),
+            &fs::read_to_string(game_dir.join("options.txt")).unwrap_or_default(),
+        )
         && super::linux_gpu::offloads_to_nvidia();
 
     let choice = match choose_backend(
@@ -1134,7 +1151,7 @@ pub fn plan_launch(
         SelectedBackend::NativeWayland => "native Wayland",
     };
     let summary = format!(
-        "Linux display plan: backend={selected_name}, X11={}, Wayland={}, NVIDIA offload={nvidia_offload}, recovered={}, env={}",
+        "Linux display plan: backend={selected_name}, X11={}, Wayland={}, NVIDIA OpenGL offload={nvidia_offload}, recovered={}, env={}",
         repaired.x11.describe(),
         repaired.wayland.describe(),
         repaired.recovered,
@@ -1339,6 +1356,19 @@ mod tests {
         let wrapper = wrapper_fallback_choice(LinuxGraphicsBackend::Automatic, &WindowingStack::Lwjgl2, &unsupported);
         assert_eq!(wrapper.selected, SelectedBackend::X11);
         assert!(wrapper.warning.unwrap().contains("custom wrapper command"));
+    }
+
+    #[test]
+    fn opengl_is_expected_by_version_unless_the_player_picked_an_api() {
+        // No options.txt yet, or one that leaves it to the game
+        for options in ["", "version:4790\npreferredGraphicsBackend:\"default\"\nfov:0.0\n"] {
+            assert!(renders_with_opengl("26.3", options));
+            assert!(!renders_with_opengl("26.4", options));
+            assert!(!renders_with_opengl("26.4.1", options));
+            assert!(!renders_with_opengl("27.1", options));
+        }
+        assert!(renders_with_opengl("26.4.1", "preferredGraphicsBackend:\"opengl\"\r\n"));
+        assert!(!renders_with_opengl("26.3", "preferredGraphicsBackend:\"vulkan\"\n"));
     }
 
     #[test]

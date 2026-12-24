@@ -10,7 +10,7 @@ use auth::{credentials::AccountCredentials, models::MinecraftAccessToken, secret
 use bridge::{
     hytale::HytaleModChange,
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
-    instance::{ContentFolder, ContentSummary, ContentType, InstanceID},
+    instance::{ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceID},
     keep_alive::KeepAlive,
     message::{
         AccountCapesResult, AccountSkinResult, EmbeddedOrRaw, GameOutputMsg, LogFiles, MessageToBackend,
@@ -20,16 +20,19 @@ use bridge::{
     modal_action::{ModalAction, ModalActionVisitUrl, ProgressTrackerFinishType},
     serial::AtomicOptionSerial,
 };
+use enum_map::EnumMap;
 use futures::TryFutureExt;
 use rand::RngCore;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use schema::{
     auxiliary::AuxiliaryContentMeta,
     content::{ContentInstallReason, ContentSource},
-    curseforge::CurseforgeGetModFilesRequest,
+    curseforge::{
+        CachedCurseforgeFileInfo, CurseforgeFingerprintRequest, CurseforgeGetModFilesRequest, CurseforgeHashAlgo,
+    },
     loader::Loader,
     minecraft_profile::{MinecraftProfileResponse, SkinVariant},
-    modrinth::ModrinthLoader,
+    modrinth::{ModrinthLoader, ModrinthVersionsFromHashesRequest},
     version::{LaunchArgument, LaunchArgumentValue},
 };
 use serde::{Deserialize, Serialize};
@@ -53,13 +56,14 @@ use crate::{
     log_reader,
     metadata::{
         items::{
-            AssetsIndexMetadataItem, CurseforgeChangelogMetadataItem, CurseforgeGetModFilesMetadataItem,
-            CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem,
-            MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, ModrinthChangelogMetadataItem,
-            ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem, ModrinthSearchMetadataItem,
-            ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem,
-            MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem,
-            VersionUpdateParameters, VersionV3LoaderFields, VersionV3UpdateParameters,
+            AssetsIndexMetadataItem, CurseforgeChangelogMetadataItem, CurseforgeFingerprintMetadataItem,
+            CurseforgeGetModFilesMetadataItem, CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem,
+            ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem,
+            ModrinthChangelogMetadataItem, ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem,
+            ModrinthSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem,
+            ModrinthVersionsFromHashesMetadataItem, MojangJavaRuntimeComponentMetadataItem,
+            MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem, VersionUpdateParameters,
+            VersionV3LoaderFields, VersionV3UpdateParameters,
         },
         manager::MetaLoadError,
     },
@@ -1067,7 +1071,7 @@ impl BackendState {
                                     }
 
                                     let sha1 = file.hashes.iter()
-                                        .find(|hash| hash.algo == 1).map(|hash| &hash.value);
+                                        .find(|hash| hash.algo == CurseforgeHashAlgo::Sha1).map(|hash| &hash.value);
                                     let Some(sha1) = sha1 else {
                                         return Ok(ContentUpdateAction::ErrorInvalidHash);
                                     };
@@ -1220,7 +1224,11 @@ impl BackendState {
                                     new_path = new_path.with_added_extension("disabled");
                                 }
 
-                                let sha1 = file.hashes.iter().find(|hash| hash.algo == 1).map(|hash| &hash.value);
+                                let sha1 = file
+                                    .hashes
+                                    .iter()
+                                    .find(|hash| hash.algo == CurseforgeHashAlgo::Sha1)
+                                    .map(|hash| &hash.value);
                                 let Some(sha1) = sha1 else {
                                     self.send.send_error("Can't update mod in instance, missing sha1 hash");
                                     continue;
@@ -1313,6 +1321,212 @@ impl BackendState {
                 }
 
                 modal_action.set_finished();
+            },
+            MessageToBackend::AssociateSource {
+                instance_id,
+                ids,
+                origin,
+            } => match origin {
+                schema::content::ContentSourceOrigin::Manual => {
+                    if let Some(instance) = self.instance_state.write().instances.get_mut(instance_id) {
+                        for content_id in ids {
+                            let Some((summary, _)) = instance.try_get_content(content_id) else {
+                                self.send.send_error("Can't associate content with source, unknown content id");
+                                continue;
+                            };
+
+                            self.mod_metadata_manager
+                                .set_content_source(summary.content_summary.hash, ContentSource::Manual);
+                        }
+                    } else {
+                        self.send.send_error("Can't associate content with source, unknown instance id");
+                        return;
+                    }
+                },
+                schema::content::ContentSourceOrigin::Modrinth => {
+                    let mut hashes: FxHashMap<Arc<str>, Vec<(InstanceContentID, [u8; 20])>> = FxHashMap::default();
+                    let mut changes: EnumMap<ContentFolder, FolderChanges> =
+                        EnumMap::from_fn(|_| FolderChanges::no_changes());
+
+                    if let Some(instance) = self.instance_state.write().instances.get_mut(instance_id) {
+                        let content_directories = instance.get_active_content_directories();
+
+                        for content_id in ids {
+                            let Some((summary, folder)) = instance.try_get_content(content_id) else {
+                                self.send.send_error("Can't associate content with source, unknown content id");
+                                continue;
+                            };
+
+                            let Ok(sha512) =
+                                crate::fs::get_sha512_hash(&content_directories.resolve(summary.instance_path()))
+                            else {
+                                self.send.send_error("Unable to get sha512 hash for content file");
+                                continue;
+                            };
+
+                            changes[folder].dirty_path(summary.relative_path.clone());
+                            hashes
+                                .entry(hex::encode(sha512).into())
+                                .or_default()
+                                .push((content_id, summary.content_summary.hash));
+                        }
+                    } else {
+                        self.send.send_error("Can't associate content with source, unknown instance id");
+                        return;
+                    }
+
+                    let request = ModrinthVersionsFromHashesRequest {
+                        hashes: hashes.keys().cloned().collect(),
+                        algorithm: "sha512".into(),
+                    };
+
+                    let response = self.meta.fetch(ModrinthVersionsFromHashesMetadataItem(&request)).await;
+
+                    let response = match response {
+                        Ok(response) => response,
+                        Err(err) => {
+                            self.send.send_error(format!("Unable to get modrinth files from hashes: {err}"));
+                            return;
+                        },
+                    };
+
+                    for (sha512, version) in &response.0 {
+                        let Some(version) = version else {
+                            continue;
+                        };
+                        let Some(entries) = hashes.remove(sha512) else {
+                            continue;
+                        };
+                        for (_, sha1) in entries.iter() {
+                            self.mod_metadata_manager.set_content_source(
+                                *sha1,
+                                ContentSource::ModrinthProject {
+                                    project_id: version.project_id.clone(),
+                                },
+                            );
+                        }
+                    }
+
+                    if let Some(instance) = self.instance_state.write().instances.get_mut(instance_id) {
+                        for remaining in hashes.values() {
+                            for (content_id, _) in remaining {
+                                let Some((summary, _)) = instance.try_get_content(*content_id) else {
+                                    continue;
+                                };
+
+                                self.send.send_error(format!("Unable to find file on Modrinth: {}", &summary.filename));
+                            }
+                        }
+                        // The source is only read when content loads, so the rows need reloading to show it
+                        for (folder, changes) in changes {
+                            instance.mark_content_dirty(self, folder, changes, true);
+                        }
+                    }
+                },
+                schema::content::ContentSourceOrigin::Curseforge => {
+                    let mut fingerprints: FxHashMap<u32, FxHashMap<[u8; 20], InstanceContentID>> = FxHashMap::default();
+                    let mut changes: EnumMap<ContentFolder, FolderChanges> =
+                        EnumMap::from_fn(|_| FolderChanges::no_changes());
+
+                    if let Some(instance) = self.instance_state.write().instances.get_mut(instance_id) {
+                        let content_directories = instance.get_active_content_directories();
+
+                        for content_id in ids {
+                            let Some((summary, folder)) = instance.try_get_content(content_id) else {
+                                self.send.send_error("Can't associate content with source, unknown content id");
+                                continue;
+                            };
+
+                            let Ok(curseforge) =
+                                crate::fs::get_curseforge_hash(&content_directories.resolve(summary.instance_path()))
+                            else {
+                                self.send.send_error("Unable to get curseforge hash for content file");
+                                continue;
+                            };
+
+                            changes[folder].dirty_path(summary.relative_path.clone());
+                            fingerprints
+                                .entry(curseforge)
+                                .or_default()
+                                .insert(summary.content_summary.hash, content_id);
+                        }
+                    } else {
+                        self.send.send_error("Can't associate content with source, unknown instance id");
+                        return;
+                    }
+
+                    let request = CurseforgeFingerprintRequest {
+                        fingerprints: fingerprints.keys().cloned().collect(),
+                    };
+
+                    let response = self.meta.fetch(CurseforgeFingerprintMetadataItem(&request)).await;
+
+                    let response = match response {
+                        Ok(response) => response,
+                        Err(err) => {
+                            self.send.send_error(format!("Unable to get curseforge files from fingerprints: {err}"));
+                            return;
+                        },
+                    };
+
+                    for fingerprint_match in response.data.exact_matches.iter() {
+                        let file = &fingerprint_match.file;
+                        let sha1 = file
+                            .hashes
+                            .iter()
+                            .find(|hash| hash.algo == CurseforgeHashAlgo::Sha1)
+                            .map(|hash| &hash.value);
+                        let Some(sha1) = sha1 else {
+                            continue;
+                        };
+
+                        let mut hash = [0_u8; 20];
+                        if hex::decode_to_slice(&**sha1, &mut hash).is_err() {
+                            continue;
+                        }
+
+                        let Some(expected_sha1_set) = fingerprints.get_mut(&fingerprint_match.file.file_fingerprint)
+                        else {
+                            continue;
+                        };
+
+                        if expected_sha1_set.remove(&hash).is_none() {
+                            continue;
+                        }
+
+                        self.mod_metadata_manager.set_content_source(
+                            hash,
+                            ContentSource::CurseforgeProject {
+                                project_id: file.mod_id,
+                            },
+                        );
+                        self.mod_metadata_manager.set_cached_curseforge_info(
+                            file.id,
+                            CachedCurseforgeFileInfo {
+                                hash,
+                                filename: file.file_name.clone(),
+                                disabled_third_party_downloads: file.download_url.is_none(),
+                            },
+                        );
+                    }
+
+                    if let Some(instance) = self.instance_state.write().instances.get_mut(instance_id) {
+                        for remaining in fingerprints.values() {
+                            for (_, content_id) in remaining {
+                                let Some((summary, _)) = instance.try_get_content(*content_id) else {
+                                    continue;
+                                };
+
+                                self.send
+                                    .send_error(format!("Unable to find file on CurseForge: {}", &summary.filename));
+                            }
+                        }
+                        // The source is only read when content loads, so the rows need reloading to show it
+                        for (folder, changes) in changes {
+                            instance.mark_content_dirty(self, folder, changes, true);
+                        }
+                    }
+                },
             },
             MessageToBackend::Sleep5s => {
                 tokio::time::sleep(Duration::from_secs(5)).await;

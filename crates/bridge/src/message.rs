@@ -7,6 +7,7 @@ use std::{
 
 use schema::{
     backend_config::{BackendConfig, ProxyConfig, ServerDefaults},
+    content::ContentSourceOrigin,
     content_label::ContentLabelEdit,
     instance::{
         InstanceConfiguration, InstanceJavaRuntimeConfiguration, InstanceJvmBinaryConfiguration,
@@ -327,6 +328,11 @@ pub enum MessageToBackend {
         id: InstanceID,
         content_id: InstanceContentID,
         modal_action: ModalAction,
+    },
+    AssociateSource {
+        instance_id: InstanceID,
+        ids: Vec<InstanceContentID>,
+        origin: ContentSourceOrigin,
     },
     Sleep5s,
     ReadLog {

@@ -16,7 +16,7 @@ use bridge::{
 use futures::StreamExt;
 use schema::{
     content::{ContentInstallReason, ContentSource},
-    curseforge::CurseforgeGetModFilesRequest,
+    curseforge::{CurseforgeGetModFilesRequest, CurseforgeHashAlgo},
     instance::UpdateChannel,
     loader::Loader,
     modrinth::ModrinthLoader,
@@ -364,7 +364,7 @@ async fn find_for_version(
                 return Ok(Retarget::Missing);
             }
 
-            let Some(sha1) = file.hashes.iter().find(|hash| hash.algo == 1) else {
+            let Some(sha1) = file.hashes.iter().find(|hash| hash.algo == CurseforgeHashAlgo::Sha1) else {
                 return Ok(Retarget::Missing);
             };
             let mut hash = [0u8; 20];

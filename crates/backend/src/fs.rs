@@ -17,6 +17,7 @@ use rand::RngCore;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
+use sha2::Sha512;
 use uuid::Uuid;
 
 use crate::instance::InstanceContentDirectories;
@@ -668,4 +669,15 @@ impl FileMetadata {
     pub fn number_of_links(&self) -> u64 {
         self.number_of_links as u64
     }
+}
+
+pub fn get_sha512_hash(path: &Path) -> std::io::Result<[u8; 64]> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha512::new();
+    let _ = std::io::copy(&mut file, &mut hasher)?;
+    Ok(hasher.finalize().try_into().expect("expected sha512 hash to be 64 bytes"))
+}
+
+pub fn get_curseforge_hash(path: &Path) -> std::io::Result<u32> {
+    Ok(schema::curseforge::fingerprint(&std::fs::read(path)?))
 }

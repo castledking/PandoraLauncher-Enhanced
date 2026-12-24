@@ -338,8 +338,8 @@ fn create_jvm_binary_widget() -> SettingItemWidget {
             .min_w_0()
             .flex_shrink(1.0)
             .on_click(cx.listener(|root, _, window, cx| {
-                root.select_file(
-                    t::settings::java::defaults::select_jvm_binary(),
+                root.select_path(
+                    java_runtime_picker::jvm_binary_prompt(t::settings::java::defaults::select_jvm_binary()),
                     |root, path, cx| {
                         let Some(backend) = root.backend_config().cloned() else {
                             return;

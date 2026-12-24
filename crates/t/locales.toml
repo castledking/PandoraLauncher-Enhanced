@@ -2731,6 +2731,8 @@ sv = "Välj JVM programfil"
 ru = "Выбрать исполняемый файл JVM"
 fr = "Sélectionner le fichier binaire JVM"
 it = "Seleziona il binario JVM"
+[instance.select_java_folder]
+en = "Select Java Folder"
 [instance.java_runtime]
 en = "Override Java Runtime"
 [instance.java_runtime_desc]

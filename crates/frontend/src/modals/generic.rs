@@ -102,7 +102,9 @@ impl ModalRoot {
 
         let (content, footer, confirm_to_dismiss, opacity) =
             if let Some(error) = self.modal_action.get_error_message() {
-                let error_widget = ErrorAlert::new(self.error_title.clone(), error.clone().into());
+                // The window grows to fit its content, and text only wraps inside a known width, so
+                // without one a long error becomes a single line that runs off the screen
+                let error_widget = ErrorAlert::new(self.error_title.clone(), error.clone().into()).w(px(560.0).into());
                 let dismiss = Button::new("ok").label(t::common::ok()).on_click(|_, window, _| window.remove_window());
 
                 (error_widget.into_any_element(), dismiss.into_any_element(), true, 1.0)

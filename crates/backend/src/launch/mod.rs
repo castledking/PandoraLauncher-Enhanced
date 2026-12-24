@@ -67,6 +67,8 @@ pub use defaults::apply_global_launch_defaults;
 mod linux_display;
 #[cfg(target_os = "linux")]
 mod linux_gpu;
+mod portal_java;
+pub use portal_java::PortalJavaError;
 
 /// A Java chosen in place of the one the game would get: a binary of the user's own, or another
 /// of Mojang's runtimes. Taken apart from any one game's settings so that a Hytale server can
@@ -1229,7 +1231,7 @@ impl Launcher {
             if jvm_binary.enabled
                 && let Some(path) = &jvm_binary.path
             {
-                if let Some(binary) = Self::search_for_java_binary(&path) {
+                if let Some(binary) = Self::find_chosen_java_binary(path)? {
                     return Ok(binary);
                 }
             }
@@ -1713,6 +1715,16 @@ impl Launcher {
         })
     }
 
+    /// Finds the Java binary at a path the user picked, which can be the binary itself or the folder
+    /// Java is installed in. Inside a Flatpak, it's an error if too little of that Java was handed
+    /// over for it to run.
+    pub(crate) fn find_chosen_java_binary(path: &Path) -> Result<Option<PathBuf>, PortalJavaError> {
+        if portal_java::is_document(path) {
+            return portal_java::resolve(path).map(Some);
+        }
+        Ok(Self::search_for_java_binary(path))
+    }
+
     pub(crate) fn search_for_java_binary(path: &Path) -> Option<PathBuf> {
         if path.is_file() {
             return Some(path.to_path_buf());
@@ -1885,6 +1897,8 @@ pub enum LoadJavaRuntimeError {
     UnableToFindBinary,
     #[error("Unable to find external binary, needed Java {0}, got Java {1:?}")]
     UnableToFindExternalBinary(u32, Vec<u32>),
+    #[error("{0}\n\nOr turn this Java off and use Override Java Runtime to run on one of Minecraft's own.")]
+    PortalJava(#[from] PortalJavaError),
 }
 
 /// How the files a launch needs, already downloaded, are checked before they're used.

@@ -238,12 +238,23 @@ impl SettingsRoot {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
+        let options = PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(message.into()),
-        });
+        };
+        self.select_path(options, handle, window, cx);
+    }
+
+    pub fn select_path(
+        &mut self,
+        options: PathPromptOptions,
+        handle: impl FnOnce(&mut Self, Option<Arc<Path>>, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = cx.prompt_for_paths(options);
 
         let this_entity = cx.entity();
         self._select_file_task = window.spawn(cx, async move |cx| {

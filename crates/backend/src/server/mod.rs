@@ -747,12 +747,14 @@ impl BackendState {
             && jvm_binary.enabled
             && let Some(path) = &jvm_binary.path
         {
-            return crate::launch::Launcher::search_for_java_binary(path).ok_or_else(|| {
-                format!(
-                    "The configured Java binary ({}) could not be found. Update it in Server Settings -> Java.",
-                    path.display()
-                )
-            });
+            return crate::launch::Launcher::find_chosen_java_binary(path)
+                .map_err(|error| crate::launch::LoadJavaRuntimeError::from(error).to_string())?
+                .ok_or_else(|| {
+                    format!(
+                        "The configured Java binary ({}) could not be found. Update it in Server Settings -> Java.",
+                        path.display()
+                    )
+                });
         }
 
         let jar_req = match jar_path {

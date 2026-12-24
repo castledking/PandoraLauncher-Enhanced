@@ -336,7 +336,7 @@ impl InstanceSettingsSubpage {
             jvm_binary_path: jvm_binary.path.clone().map(|path| PathLabel::new(path, false)),
             java_runtime_enabled: java_runtime.enabled,
             java_runtime_select: NamedDropdown::create_and_select(
-                vec![java_runtime_picker::default_choice_item()],
+                java_runtime_picker::initial_items(java_runtime.component),
                 java_runtime.component,
                 window,
                 cx,
@@ -812,21 +812,14 @@ impl InstanceSettingsSubpage {
         });
 
         cx.subscribe(&self.java_runtime_select, |this, _, event: &SelectEvent<_>, cx| {
-            let SelectEvent::Confirm(Some(component)) = event else {
+            let SelectEvent::Confirm(Some(_)) = event else {
                 return;
             };
-            let java_runtime = this.get_java_runtime_configuration(cx);
-            if java_runtime.enabled && java_runtime.component == *component {
-                return;
-            }
-            // Turning the override on isn't choosing a runtime, so an unchanged component
-            // leaves the checkbox wherever the user had it
+            // The picker already holds the new choice by the time it's confirmed, so there is
+            // nothing here to tell a changed choice from an unchanged one
             this.backend_handle.send(MessageToBackend::SetInstanceJavaRuntime {
                 id: this.instance_id,
-                java_runtime: InstanceJavaRuntimeConfiguration {
-                    component: *component,
-                    ..java_runtime
-                },
+                java_runtime: this.get_java_runtime_configuration(cx),
             });
         })
         .detach();
@@ -879,12 +872,23 @@ impl InstanceSettingsSubpage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let receiver = cx.prompt_for_paths(PathPromptOptions {
+        let options = PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: Some(message.into()),
-        });
+        };
+        self.select_path(options, handle, window, cx);
+    }
+
+    pub fn select_path(
+        &mut self,
+        options: PathPromptOptions,
+        handle: impl FnOnce(&mut Self, Option<Arc<Path>>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let receiver = cx.prompt_for_paths(options);
 
         let this_entity = cx.entity();
         self._select_file_task = window.spawn(cx, async move |cx| {
@@ -1231,8 +1235,8 @@ impl Render for InstanceSettingsSubpage {
                         PathLabel::button_opt(&self.jvm_binary_path, "select_jvm_binary")
                             .disabled(!jvm_binary_enabled)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_file(
-                                    t::instance::select_jvm_binary(),
+                                this.select_path(
+                                    java_runtime_picker::jvm_binary_prompt(t::instance::select_jvm_binary()),
                                     |this, path| {
                                         this.jvm_binary_path = path.map(|path| PathLabel::new(path, false));
                                         this.backend_handle.send(MessageToBackend::SetInstanceJvmBinary {

@@ -143,7 +143,7 @@ impl ServerSettingsSubpage {
         let software_version = cx.new(|cx| SelectState::new(VersionList::default(), None, window, cx).searchable(true));
 
         let java_runtime_select = NamedDropdown::create_and_select(
-            vec![java_runtime_picker::default_choice_item()],
+            java_runtime_picker::initial_items(java_runtime.component),
             java_runtime.component,
             window,
             cx,

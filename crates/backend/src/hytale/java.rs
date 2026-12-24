@@ -52,7 +52,11 @@ impl BackendState {
     ) -> Result<PathBuf, String> {
         let required = required_java(&files.server_dir.join(hytale::SERVER_JAR));
         if let Some(binary) = configuration.jvm_binary.as_ref().filter(|b| b.enabled) {
-            let path = binary.path.as_deref().and_then(Launcher::search_for_java_binary).ok_or_else(|| {
+            let path = match binary.path.as_deref() {
+                Some(path) => Launcher::find_chosen_java_binary(path).map_err(|error| error.to_string())?,
+                None => None,
+            };
+            let path = path.ok_or_else(|| {
                 format!("Select Java {required} or newer in Server Settings → Java, or choose Automatic.")
             })?;
             let major = self.launcher.get_major_java_version(&path).ok_or_else(|| {

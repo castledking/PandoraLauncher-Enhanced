@@ -20,6 +20,10 @@
         "name": { "type": "string", "minLength": 1 },
         "mode": { "enum": ["light", "dark"], "default": "light" },
         "colors": { "type": "object" },
+        "launch_button": {
+          "$ref": "#/$defs/hexColor",
+          "description": "Color of the Quickplay launch button. Defaults to the default background effect color, then the theme's base.blue."
+        },
         "background_effects": { "$ref": "#/$defs/backgroundEffects" }
       }
     },

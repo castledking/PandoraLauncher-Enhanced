@@ -31,7 +31,7 @@ use schema::{
     forge::{ForgeInstallProfile, ForgeInstallProfileLegacy, ForgeSide},
     instance::{
         AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceJavaRuntimeConfiguration,
-        InstanceJvmBinaryConfiguration, InstanceWrapperCommandConfiguration,
+        InstanceJvmBinaryConfiguration,
     },
     java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest},
     loader::Loader,
@@ -62,6 +62,7 @@ use crate::{
 
 mod defaults;
 pub use defaults::apply_global_launch_defaults;
+pub mod hooks;
 
 #[cfg(target_os = "linux")]
 mod linux_display;
@@ -1217,6 +1218,34 @@ impl Launcher {
         .await
     }
 
+    /// The Java an instance is going to run with, for a hook that runs before the launch gets to it.
+    pub async fn java_for_hook(
+        &self,
+        http_client: &reqwest::Client,
+        configuration: &InstanceConfiguration,
+        modal_action: &ModalAction,
+    ) -> Result<PathBuf, LaunchError> {
+        let tracker = modal_action.push_tracker("Finding Java for the pre-launch hook".into());
+        tracker.set_total(1);
+
+        // A mod loader runs on whichever Java its Minecraft version does
+        let result = async {
+            let versions = self.meta.fetch(MinecraftVersionManifestMetadataItem).await?;
+            let Some(version) = versions.versions.iter().find(|v| v.id == configuration.minecraft_version) else {
+                return Err(LaunchError::CantFindVersion(configuration.minecraft_version.as_str()));
+            };
+            let version_info = self.meta.fetch(MinecraftVersionMetadataItem(version)).await?;
+            let java = self
+                .load_mojang_java_binary(&self.meta, http_client, configuration, &version_info, modal_action, &tracker)
+                .await?;
+            Ok(java)
+        }
+        .await;
+
+        tracker.set_finished(ProgressTrackerFinishType::from_err(result.is_err()));
+        result
+    }
+
     async fn load_mojang_java_binary_for_requirement(
         &self,
         meta: &MetadataManager,
@@ -1942,9 +1971,9 @@ async fn do_java_runtime_load(
 ) -> Result<PathBuf, LoadJavaRuntimeError> {
     let mut links = HashMap::new();
 
-    // Limit max concurrent connections to 8 to avoid ratelimiting issues
-    let download_semaphore = tokio::sync::Semaphore::new(8);
-    let disk_semaphore = tokio::sync::Semaphore::new(32);
+    // Limit concurrent connections to avoid ratelimiting issues
+    let download_semaphore = crate::limits::downloads();
+    let disk_semaphore = crate::limits::writes();
     let started_downloading = AtomicBool::new(fresh_install);
 
     let mut tasks = Vec::new();
@@ -2067,7 +2096,9 @@ async fn do_java_runtime_load(
                     if let Some(parent) = path.parent() {
                         _ = std::fs::create_dir_all(parent);
                     }
+                    let permit = disk_semaphore.acquire().await.unwrap();
                     tokio::fs::write(&path, bytes).await?;
+                    drop(permit);
 
                     #[cfg(unix)]
                     if *executable {
@@ -2152,9 +2183,9 @@ async fn do_asset_objects_load(
     file_check: FileCheck,
     assets_tracker: &ProgressTracker,
 ) -> Result<(), LoadAssetObjectsError> {
-    // Limit max concurrent connections to 8 to avoid ratelimiting issues
-    let download_semaphore = tokio::sync::Semaphore::new(8);
-    let disk_semaphore = tokio::sync::Semaphore::new(32);
+    // Limit concurrent connections to avoid ratelimiting issues
+    let download_semaphore = crate::limits::downloads();
+    let disk_semaphore = crate::limits::writes();
     let started_downloading = AtomicBool::new(false);
 
     let mut total_size = 0;
@@ -2231,7 +2262,9 @@ async fn do_asset_objects_load(
                 return Err(LoadAssetObjectsError::WrongHash);
             }
 
+            let permit = disk_semaphore.acquire().await.unwrap();
             tokio::fs::write(path.clone(), &*bytes).await?;
+            drop(permit);
             assets_tracker.add_count(asset.size as usize);
             Ok(())
         };
@@ -2268,9 +2301,9 @@ async fn do_libraries_load(
     file_check: FileCheck,
     libraries_tracker: &ProgressTracker,
 ) -> Result<Vec<(Ustr, PathBuf)>, LoadLibrariesError> {
-    // Limit max concurrent connections to 8 to avoid ratelimiting issues
-    let download_semaphore = tokio::sync::Semaphore::new(8);
-    let disk_semaphore = tokio::sync::Semaphore::new(32);
+    // Limit concurrent connections to avoid ratelimiting issues
+    let download_semaphore = crate::limits::downloads();
+    let disk_semaphore = crate::limits::writes();
     let started_downloading = AtomicBool::new(false);
 
     let mut total_size = 0;
@@ -2365,7 +2398,9 @@ async fn do_libraries_load(
                 return Err(LoadLibrariesError::WrongHash);
             }
 
+            let permit = disk_semaphore.acquire().await.unwrap();
             tokio::fs::write(artifact_path.clone(), &*bytes).await?;
+            drop(permit);
             libraries_tracker.add_count(tracker_size as usize);
             Ok((artifact.path, artifact_path))
         };
@@ -2628,18 +2663,18 @@ impl LaunchContext {
     ) -> std::io::Result<PandoraChild> {
         let mut wrapping_command: Vec<Cow<'static, OsStr>> = Vec::new();
 
-        if let Some(InstanceWrapperCommandConfiguration {
-            enabled: true,
-            ref flags,
-        }) = self.configuration.wrapper_command
-        {
-            let split = match shell_words::split(&flags) {
-                Ok(split) => split,
-                Err(_) => flags.split_whitespace().map(|f| f.to_string()).collect(),
-            };
-            for arg in split {
-                wrapping_command.push(Cow::Owned(OsString::from(arg)));
-            }
+        let mut wrapper_variables = None;
+        if let Some(wrapper) = hooks::command_of(&self.configuration.wrapper_command) {
+            let root = self.game_dir.parent().unwrap_or(&self.game_dir);
+            let variables = hooks::HookVariables::new(
+                &root.file_name().unwrap_or_default().to_string_lossy(),
+                root,
+                &self.game_dir,
+                &self.java_path,
+                &hooks::java_args(&self.configuration),
+            );
+            wrapping_command.extend(variables.split(wrapper).into_iter().map(Cow::Owned));
+            wrapper_variables = Some(variables);
         }
 
         #[cfg(target_os = "linux")]
@@ -2681,6 +2716,9 @@ impl LaunchContext {
         let mut command = PandoraCommand::new(iter.next().unwrap().to_os_string());
         for arg in iter {
             command.arg(arg.to_os_string());
+        }
+        for (name, value) in wrapper_variables.iter().flat_map(hooks::HookVariables::iter) {
+            command.env(name, value.to_os_string());
         }
 
         #[cfg(target_os = "linux")]

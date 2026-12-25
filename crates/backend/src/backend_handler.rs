@@ -37,10 +37,7 @@ use schema::{
 };
 use serde::{Deserialize, Serialize};
 use strum::IntoEnumIterator;
-use tokio::{
-    io::AsyncBufReadExt,
-    sync::{Semaphore, TryAcquireError},
-};
+use tokio::{io::AsyncBufReadExt, sync::TryAcquireError};
 use ustr::Ustr;
 use uuid::Uuid;
 
@@ -52,7 +49,7 @@ use crate::{
     arcfactory::ArcStrFactory,
     fs::FolderChanges,
     instance::Instance,
-    launch::{ArgumentExpansionKey, LaunchError},
+    launch::{ArgumentExpansionKey, LaunchError, hooks},
     log_reader,
     metadata::{
         items::{
@@ -369,6 +366,18 @@ impl BackendState {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     instance.configuration.modify(|configuration| {
                         configuration.wrapper_command = Some(wrapper_command);
+                    });
+                }
+            },
+            MessageToBackend::SetInstanceLaunchHooks {
+                id,
+                pre_launch,
+                post_exit,
+            } => {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    instance.configuration.modify(|configuration| {
+                        configuration.pre_launch_hook = Some(pre_launch);
+                        configuration.post_exit_hook = Some(post_exit);
                     });
                 }
             },
@@ -916,7 +925,7 @@ impl BackendState {
                 let tracker = modal_action.push_tracker("Checking content".into());
                 tracker.set_total(content.len());
 
-                let semaphore = Semaphore::new(8);
+                let semaphore = crate::limits::downloads();
 
                 let meta = self.meta.clone();
 
@@ -1774,6 +1783,71 @@ impl BackendState {
                     backend_config.jvm_flags = jvm_flags;
                     backend_config.jvm_binary = jvm_binary;
                     backend_config.java_runtime = java_runtime;
+                });
+            },
+            MessageToBackend::SetLaunchHooks { hooks } => {
+                self.config.lock().modify(|backend_config| {
+                    backend_config.launch_hooks = hooks;
+                });
+            },
+            MessageToBackend::SetResourceLimits { limits } => {
+                self.config.lock().modify(|backend_config| {
+                    backend_config.resources = limits;
+                });
+                crate::limits::apply(&limits);
+                self.meta.download_limit_changed();
+            },
+            MessageToBackend::GetStorageUsage { channel } => {
+                let backend = self.clone();
+                tokio::task::spawn(async move {
+                    _ = channel.send(backend.storage_usage().await);
+                });
+            },
+            MessageToBackend::ClearUnusedContent { channel } => {
+                let backend = self.clone();
+                tokio::task::spawn(async move {
+                    let freed = backend.clear_unused_content(0).await;
+                    _ = channel.send(freed.map_err(|error| error.to_string().into()));
+                });
+            },
+            MessageToBackend::ClearCache { channel } => {
+                let backend = self.clone();
+                tokio::task::spawn(async move {
+                    _ = channel.send(backend.clear_cache().await);
+                });
+            },
+            MessageToBackend::BackUpAppData { channel } => {
+                let directories = self.directories.clone();
+                tokio::task::spawn_blocking(move || {
+                    use crate::backups::{BackupReason, back_up};
+
+                    let reason = if channel.is_some() {
+                        BackupReason::Asked
+                    } else {
+                        BackupReason::Startup
+                    };
+                    let result = back_up(&directories, reason);
+                    match &result {
+                        Ok(Some(backup)) => log::info!("Backed up the launcher's data to {backup:?}"),
+                        Ok(None) => {},
+                        Err(error) => log::error!("Unable to back up the launcher's data: {error:?}"),
+                    }
+                    if let Some(channel) = channel {
+                        _ = channel.send(match result {
+                            Ok(backup) => Ok(backup.unwrap_or_default().into()),
+                            Err(error) => Err(error.to_string().into()),
+                        });
+                    }
+                });
+            },
+            MessageToBackend::ExportDebugInfo { output, channel } => {
+                let backend = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = crate::debug_info::write(backend.debug_info(), &backend.directories, &output);
+                    if let Err(error) = &result {
+                        log::error!("Unable to export debug info: {error:?}");
+                    }
+                    _ = channel.send(result.map_err(|error| error.to_string().into()));
                 });
             },
             MessageToBackend::SetServerDefaults { defaults } => {
@@ -2658,34 +2732,12 @@ impl BackendState {
                     return;
                 };
 
-                #[derive(Serialize)]
-                struct SessionJoinRequest {
-                    #[serde(rename = "accessToken")]
-                    access_token: String,
-                    #[serde(rename = "selectedProfile")]
-                    selected_profile: String,
-                    #[serde(rename = "serverId")]
-                    server_id: String,
-                }
-
                 let mut server_id_bytes = [0u8; 16];
                 rand::thread_rng().fill_bytes(&mut server_id_bytes);
                 let server_id: String = server_id_bytes.iter().map(|byte| format!("{byte:02x}")).collect();
 
-                let response = self
-                    .http_client_provider
-                    .client()
-                    .post("https://sessionserver.mojang.com/session/minecraft/join")
-                    .json(&SessionJoinRequest {
-                        access_token: access_token.secret().to_owned(),
-                        selected_profile: profile.id.to_string(),
-                        server_id: server_id.clone(),
-                    })
-                    .send()
-                    .await;
-
-                match response {
-                    Ok(response) if response.status() == reqwest::StatusCode::NO_CONTENT => {
+                match self.join_session(&profile, &access_token, &server_id).await {
+                    Ok(()) => {
                         let url = format!(
                             "https://optifine.net/capeChange?u={}&n={}&s={}",
                             profile.id.simple(),
@@ -2694,18 +2746,55 @@ impl BackendState {
                         );
                         let _ = self.send.send(bridge::message::MessageToFrontend::OpenUrl { url: url.into() });
                     },
-                    Ok(response) => {
-                        let status = response.status();
-                        let body = response.text().await.unwrap_or_default();
-                        log::error!("Session join failed with status {status}: {body}");
+                    Err(Some(status)) => {
                         self.send
                             .send_error(format!("Failed to authenticate for OptiFine cape editor ({status})"));
                     },
-                    Err(err) => {
-                        log::error!("Error while making session join request: {:?}", err);
+                    Err(None) => {
                         self.send.send_error("Failed to authenticate for OptiFine cape editor");
                     },
                 }
+            },
+            MessageToBackend::FetchCape { source, result } => {
+                let client = self.http_client_provider.client();
+                tokio::spawn(async move {
+                    _ = result.send(crate::cape_sites::fetch(&client, source).await);
+                });
+            },
+            MessageToBackend::GetCommunityCapes { search, result } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    _ = result.send(backend.community_capes(search).await);
+                });
+            },
+            MessageToBackend::PublishCape {
+                account,
+                name,
+                cape,
+                result,
+            } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    _ = result.send(backend.publish_cape(account, &name, &cape).await);
+                });
+            },
+            MessageToBackend::UnpublishCape { account, cape, result } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    _ = result.send(backend.unpublish_cape(account, &cape).await);
+                });
+            },
+            MessageToBackend::ReportCape {
+                account,
+                cape,
+                reason,
+                details,
+                result,
+            } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    _ = result.send(backend.report_cape(account, &cape, reason, &details).await);
+                });
             },
             MessageToBackend::RequestSkinLibrary => {
                 SkinManager::load_skin_library(&self);
@@ -2802,6 +2891,13 @@ impl BackendState {
                     log::error!("Error while saving skin: {:?}", err);
                     self.send.send_error("Error while saving skin, see logs for more details");
                 }
+            },
+            MessageToBackend::SaveToSkinLibrary {
+                skin,
+                destination,
+                result,
+            } => {
+                _ = result.send(SkinManager::save_skin(&self, &skin, &destination));
             },
             MessageToBackend::CopyPlayerSkin { username } => {
                 let lookup_url = format!("https://api.mojang.com/minecraft/profile/lookup/name/{}", username);
@@ -3022,6 +3118,56 @@ impl BackendState {
         }
         modal_action.clear_trackers();
 
+        // Before the launcher sets up the mods folder, so that a hook that changes mods is changing
+        // the instance's own
+        let mut post_exit_hook = None;
+        if hooks::command_of(&configuration.pre_launch_hook).is_some()
+            || hooks::command_of(&configuration.post_exit_hook).is_some()
+        {
+            let http_client = self.http_client_provider.redirecting();
+            let java = tokio::select! {
+                java = self.launcher.java_for_hook(&http_client, &configuration, &modal_action) => java,
+                _ = modal_action.request_cancel.cancelled() => return,
+            };
+            let java = match java {
+                Ok(java) => java,
+                Err(error) => {
+                    log::error!("Unable to find Java for the launch hooks: {error:?}");
+                    modal_action.set_finished_with_error(error.to_string().into());
+                    return;
+                },
+            };
+            let java_args = hooks::java_args(&configuration);
+
+            if let Some(command) = hooks::command_of(&configuration.pre_launch_hook) {
+                let Some(variables) = self.hook_variables(id, &java, &java_args) else {
+                    return;
+                };
+                let tracker = modal_action.push_tracker("Running the pre-launch hook".into());
+                let result = tokio::select! {
+                    result = hooks::run_pre_launch(command, &variables, &dot_minecraft) => result,
+                    _ = modal_action.request_cancel.cancelled() => return,
+                };
+                tracker.set_finished(ProgressTrackerFinishType::from_err(result.is_err()));
+                if let Err(error) = result {
+                    log::error!("{error}");
+                    modal_action.set_finished_with_error(error.to_string().into());
+                    return;
+                }
+                // The launch goes by what it knows about the instance's files, which might be old now
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    instance.mark_all_dirty(self, false);
+                }
+                modal_action.clear_trackers();
+            }
+
+            post_exit_hook = hooks::command_of(&configuration.post_exit_hook).map(|command| hooks::PostExitHook {
+                command: command.into(),
+                java,
+                java_args,
+            });
+        }
+
         tokio::select! {
             _ = self.prelaunch(id, &modal_action) => {},
             _ = modal_action.request_cancel.cancelled() => {
@@ -3101,6 +3247,7 @@ impl BackendState {
 
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     instance.processes.push(child.process);
+                    instance.post_exit_hook = post_exit_hook;
                     instance.update_session();
                     self.quit_coordinator.set_can_quit(false);
                 }
@@ -3114,6 +3261,57 @@ impl BackendState {
         launch_tracker.set_finished(ProgressTrackerFinishType::from_err(is_err));
     }
 
+    /// What the hooks of an instance can use, going by where the instance is right now.
+    fn hook_variables(&self, id: InstanceID, java: &std::path::Path, java_args: &str) -> Option<hooks::HookVariables> {
+        let instances = self.instance_state.read();
+        let instance = instances.instances.get(id)?;
+        Some(hooks::HookVariables::new(
+            &instance.name,
+            &instance.root_path,
+            &instance.dot_minecraft_path,
+            java,
+            java_args,
+        ))
+    }
+
+    /// Starts the hook of an instance whose game has just closed, and lets it run on its own.
+    pub(crate) fn run_post_exit_hook(&self, id: InstanceID, hook: hooks::PostExitHook) {
+        let Some(variables) = self.hook_variables(id, &hook.java, &hook.java_args) else {
+            return;
+        };
+        let Some(dot_minecraft) = self
+            .instance_state
+            .read()
+            .instances
+            .get(id)
+            .map(|instance| instance.dot_minecraft_path.clone())
+        else {
+            return;
+        };
+
+        match hooks::start_post_exit(&hook.command, &variables, &dot_minecraft) {
+            Ok(mut child) => {
+                let send = self.send.clone();
+                tokio::task::spawn(async move {
+                    match child.wait().await {
+                        Ok(status) if status.success() => log::info!("Post-exit hook finished"),
+                        Ok(status) => {
+                            log::warn!("Post-exit hook failed: {status}");
+                            send.send_warning(format!(
+                                "The post-exit hook failed ({status}). Its output is in logs/post-exit-hook.log"
+                            ));
+                        },
+                        Err(error) => log::error!("Unable to wait for the post-exit hook: {error:?}"),
+                    }
+                });
+            },
+            Err(error) => {
+                log::error!("{error}");
+                self.send.send_error(error.to_string());
+            },
+        }
+    }
+
     /// Starts the instance, first installing its preset's mods if it's a preset instance that
     /// hasn't been launched yet. That download runs off the message loop, like the launch itself.
     async fn start_instance_installing_preset(
@@ -3123,17 +3321,30 @@ impl BackendState {
         live_game_output: Option<tokio::sync::oneshot::Sender<tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>>>,
         modal_action: ModalAction,
     ) {
-        if !self.has_pending_preset(id) {
+        let has_pending_preset = self.has_pending_preset(id);
+        if !has_pending_preset && !self.has_pre_launch_hook(id) {
             self.start_instance(id, quick_play, live_game_output, modal_action).await;
             return;
         }
 
         let backend = self.clone();
         tokio::task::spawn(async move {
-            if backend.install_pending_preset(id, &modal_action).await {
+            if !has_pending_preset || backend.install_pending_preset(id, &modal_action).await {
                 backend.start_instance(id, quick_play, live_game_output, modal_action).await;
             }
         });
+    }
+
+    /// Whether launching runs a command of the user's first, which can take as long as it likes.
+    fn has_pre_launch_hook(&self, id: InstanceID) -> bool {
+        let mut instances = self.instance_state.write();
+        let Some(instance) = instances.instances.get_mut(id) else {
+            return false;
+        };
+        let mut configuration = instance.configuration.get().clone();
+        drop(instances);
+        crate::launch::apply_global_launch_defaults(&mut configuration, self.config.lock().get());
+        hooks::command_of(&configuration.pre_launch_hook).is_some()
     }
 
     fn extract_skin_url_from_profile(profile_json: &str) -> Option<Arc<str>> {
@@ -3266,6 +3477,42 @@ impl BackendState {
         let credentials = secret_storage.read_credentials(account).await.ok().flatten().unwrap_or_default();
 
         Some(self.noninteractive_login_flow_inner(account, credentials).await?.0)
+    }
+
+    /// Tells Mojang that a player is joining a server, which that server can then ask about.
+    /// Fails with the status, if there was an answer.
+    pub async fn join_session(
+        &self,
+        profile: &MinecraftProfileResponse,
+        access_token: &MinecraftAccessToken,
+        server_id: &str,
+    ) -> Result<(), Option<reqwest::StatusCode>> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct SessionJoinRequest<'a> {
+            access_token: &'a str,
+            selected_profile: String,
+            server_id: &'a str,
+        }
+
+        let request = SessionJoinRequest {
+            access_token: access_token.secret(),
+            selected_profile: profile.id.to_string(),
+            server_id,
+        };
+        let url = "https://sessionserver.mojang.com/session/minecraft/join";
+        let response = self.http_client_provider.client().post(url).json(&request).send().await;
+        let response = response.map_err(|error| {
+            log::error!("Error while making session join request: {error:?}");
+            None
+        })?;
+        let status = response.status();
+        if status != reqwest::StatusCode::NO_CONTENT {
+            let body = response.text().await.unwrap_or_default();
+            log::error!("Session join failed with status {status}: {body}");
+            return Err(Some(status));
+        }
+        Ok(())
     }
 
     pub async fn noninteractive_login_flow(

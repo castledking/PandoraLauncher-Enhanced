@@ -1,7 +1,7 @@
 use std::{collections::HashMap, io::Cursor, path::Path, sync::Arc, time::SystemTime};
 
 use bridge::{
-    message::{AccountSkinResult, BridgeDataLoadState, MessageToFrontend, SkinLibrary},
+    message::{AccountSkinResult, BridgeDataLoadState, MessageToFrontend, SkinDestination, SkinLibrary},
     safe_path::SafePath,
 };
 use image::{DynamicImage, RgbaImage};
@@ -71,6 +71,40 @@ impl SkinManager {
             log::warn!("Unable to delete skin at {}", skin_path.display());
             return;
         };
+    }
+
+    /// Writes a skin into the library, and returns the name of its file.
+    pub fn save_skin(
+        backend: &BackendState,
+        skin: &UniqueBytes,
+        destination: &SkinDestination,
+    ) -> Result<Arc<str>, Arc<str>> {
+        let valid = image::load_from_memory_with_format(skin, image::ImageFormat::Png)
+            .is_ok_and(|image| Self::is_valid_size(&image));
+        if !valid {
+            return Err("Invalid skin. Must be a 64x64 or 64x32 PNG image.".into());
+        }
+
+        let folder = &backend.directories.skin_library_dir;
+        let path = match destination {
+            SkinDestination::New { name } => {
+                folder.join(&*crate::fs::unique_name(folder, &skin_file_name(name), false))
+            },
+            SkinDestination::File { name } => folder.join(skin_file_name(name)),
+            SkinDestination::Replace { skin } => backend
+                .skin_manager
+                .read()
+                .skin_path_map
+                .get(skin)
+                .map(|path| path.to_path(folder))
+                .filter(|path| path.is_file())
+                .ok_or("The skin this was made from isn't in the skin library anymore")?,
+        };
+        crate::fs::write_safe(&path, skin).map_err(|err| {
+            log::error!("Error while saving skin to {}: {err:?}", path.display());
+            Arc::from(format!("Unable to save skin: {err}"))
+        })?;
+        Ok(path.file_name().unwrap_or_default().to_string_lossy().into())
     }
 
     pub fn frontend_request(
@@ -428,6 +462,41 @@ impl SkinManager {
                     SkinManager::load_skin_library(&backend);
                 }
             });
+        }
+    }
+}
+
+/// What a skin of this name is saved as: a PNG directly in the library, whatever's in the name.
+fn skin_file_name(name: &str) -> String {
+    let name = name.trim();
+    let name = name.strip_suffix(".png").unwrap_or(name).trim();
+    let name = sanitize_filename::sanitize_with_options(
+        name,
+        sanitize_filename::Options {
+            windows: true,
+            ..Default::default()
+        },
+    );
+    let name = name.trim_start_matches('.');
+    format!("{}.png", if name.is_empty() { "skin" } else { name })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::skin_file_name;
+
+    #[test]
+    fn skin_names_stay_in_the_library() {
+        for (name, file) in [
+            ("My skin", "My skin.png"),
+            (" knight.png ", "knight.png"),
+            ("", "skin.png"),
+            ("..", "skin.png"),
+            (".png", "skin.png"),
+            ("../../evil", "evil.png"),
+            ("a/b\\c:d", "abcd.png"),
+        ] {
+            assert_eq!(skin_file_name(name), file, "{name}");
         }
     }
 }

@@ -63,6 +63,39 @@ enum NewNameChangeState {
     Pending,
 }
 
+/// A command of the instance's own to run before or after the game.
+struct HookInput {
+    enabled: bool,
+    command: Entity<TextareaState>,
+}
+
+impl HookInput {
+    fn new(
+        saved: InstanceWrapperCommandConfiguration,
+        window: &mut Window,
+        cx: &mut Context<InstanceSettingsSubpage>,
+    ) -> Self {
+        let command = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).default_value(saved.flags));
+        cx.subscribe(&command, |page, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                page.send_launch_hooks(cx);
+            }
+        })
+        .detach();
+        Self {
+            enabled: saved.enabled,
+            command,
+        }
+    }
+
+    fn configuration(&self, cx: &App) -> InstanceWrapperCommandConfiguration {
+        InstanceWrapperCommandConfiguration {
+            enabled: self.enabled,
+            flags: self.command.read(cx).value().into(),
+        }
+    }
+}
+
 pub struct InstanceSettingsSubpage {
     data: DataEntities,
     instance: Entity<InstanceEntry>,
@@ -88,6 +121,8 @@ pub struct InstanceSettingsSubpage {
     memory_max_input_state: Entity<InputState>,
     wrapper_command_enabled: bool,
     wrapper_command_input_state: Entity<TextareaState>,
+    pre_launch_hook: HookInput,
+    post_exit_hook: HookInput,
     jvm_flags_enabled: bool,
     jvm_flags_input_state: Entity<TextareaState>,
     jvm_binary_enabled: bool,
@@ -162,6 +197,8 @@ impl InstanceSettingsSubpage {
 
         let memory = entry.configuration.memory.unwrap_or_default();
         let wrapper_command = entry.configuration.wrapper_command.clone().unwrap_or_default();
+        let pre_launch_hook = entry.configuration.pre_launch_hook.clone().unwrap_or_default();
+        let post_exit_hook = entry.configuration.post_exit_hook.clone().unwrap_or_default();
         let jvm_flags = entry.configuration.jvm_flags.clone().unwrap_or_default();
         let jvm_binary = entry.configuration.jvm_binary.clone().unwrap_or_default();
         let java_runtime = entry.configuration.java_runtime.clone().unwrap_or_default();
@@ -303,6 +340,9 @@ impl InstanceSettingsSubpage {
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).default_value(wrapper_command.flags));
         cx.subscribe(&wrapper_command_input_state, Self::on_wrapper_command_changed).detach();
 
+        let pre_launch_hook = HookInput::new(pre_launch_hook, window, cx);
+        let post_exit_hook = HookInput::new(post_exit_hook, window, cx);
+
         let jvm_flags_input_state =
             cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).default_value(jvm_flags.flags));
         cx.subscribe(&jvm_flags_input_state, Self::on_jvm_flags_changed).detach();
@@ -330,6 +370,8 @@ impl InstanceSettingsSubpage {
             memory_max_input_state,
             wrapper_command_enabled: wrapper_command.enabled,
             wrapper_command_input_state,
+            pre_launch_hook,
+            post_exit_hook,
             jvm_flags_enabled: jvm_flags.enabled,
             jvm_flags_input_state,
             jvm_binary_enabled: jvm_binary.enabled,
@@ -763,6 +805,34 @@ impl InstanceSettingsSubpage {
             enabled: self.wrapper_command_enabled,
             flags: flags.into(),
         }
+    }
+
+    fn send_launch_hooks(&self, cx: &App) {
+        self.backend_handle.send(MessageToBackend::SetInstanceLaunchHooks {
+            id: self.instance_id,
+            pre_launch: self.pre_launch_hook.configuration(cx),
+            post_exit: self.post_exit_hook.configuration(cx),
+        });
+    }
+
+    fn render_hook(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        hook: fn(&mut Self) -> &mut HookInput,
+        current: &HookInput,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        v_flex()
+            .gap_1()
+            .child(Checkbox::new(id).label(label).checked(current.enabled).on_click(cx.listener(
+                move |page, value, _, cx| {
+                    hook(page).enabled = *value;
+                    page.send_launch_hooks(cx);
+                    cx.notify();
+                },
+            )))
+            .child(Textarea::new(&current.command).disabled(!current.enabled))
     }
 
     pub fn on_jvm_flags_changed(&mut self, _: Entity<TextareaState>, event: &InputEvent, cx: &mut Context<Self>) {
@@ -1371,6 +1441,26 @@ impl Render for InstanceSettingsSubpage {
                             })),
                     )
                     .child(Textarea::new(&self.wrapper_command_input_state).disabled(!wrapper_command_enabled)),
+            )
+            // Someone who set these up and went back to the old settings still has to get at them
+            .when(
+                InterfaceConfig::get(cx).new_settings || self.pre_launch_hook.enabled || self.post_exit_hook.enabled,
+                |this| {
+                    this.child(self.render_hook(
+                        "pre_launch_hook",
+                        t::instance::pre_launch_hook(),
+                        |page| &mut page.pre_launch_hook,
+                        &self.pre_launch_hook,
+                        cx,
+                    ))
+                    .child(self.render_hook(
+                        "post_exit_hook",
+                        t::instance::post_exit_hook(),
+                        |page| &mut page.post_exit_hook,
+                        &self.post_exit_hook,
+                        cx,
+                    ))
+                },
             )
             .child(
                 v_flex()

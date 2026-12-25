@@ -1,7 +1,7 @@
 use std::{collections::HashMap, fs, path::Path, rc::Rc, sync::Arc, time::Duration};
 
 use gpui::{App, Global, Hsla, SharedString, Task};
-use gpui_component::{ActiveTheme, ThemeConfig, ThemeRegistry};
+use gpui_component::{ActiveTheme, Colorize, ThemeConfig, ThemeRegistry};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Deserialize;
 
@@ -20,6 +20,13 @@ struct ThemeEntry {
     config: Rc<ThemeConfig>,
     #[serde(default)]
     background_effects: EffectColors,
+    launch_button: Option<Hsla>,
+}
+
+impl ThemeEntry {
+    fn launch_button_color(&self) -> Option<Hsla> {
+        self.launch_button.or(self.background_effects.default)
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -69,6 +76,7 @@ impl LauncherThemes {
                     ThemeEntry {
                         config: config.clone(),
                         background_effects: EffectColors::default(),
+                        launch_button: None,
                     },
                 )
             })
@@ -153,6 +161,11 @@ impl LauncherThemes {
         cx.global::<Self>().entries.get(name).map(|entry| entry.config.clone())
     }
 
+    /// The theme someone means by `name`, which can be a part of its name, such as "arcade".
+    pub(crate) fn find(name: &str, cx: &App) -> Option<SharedString> {
+        find_theme(name, Self::sorted_configs(cx).into_iter().map(|config| &config.name)).cloned()
+    }
+
     pub(crate) fn sorted_configs(cx: &App) -> Vec<&ThemeConfig> {
         let mut configs: Vec<_> = cx.global::<Self>().entries.values().map(|entry| entry.config.as_ref()).collect();
         configs.sort_by_cached_key(|config| (!config.is_default, config.mode, config.name.to_lowercase()));
@@ -174,6 +187,53 @@ impl LauncherThemes {
                     .and_then(|entry| entry.background_effects.color(effect))
             })
             .unwrap_or(theme.blue)
+    }
+
+    pub(crate) fn launch_button_color(cx: &App) -> Hsla {
+        let theme = cx.theme();
+        cx.global::<Self>()
+            .entries
+            .get(theme.theme_name())
+            .and_then(ThemeEntry::launch_button_color)
+            .unwrap_or(theme.blue)
+    }
+}
+
+/// The best match for `wanted`: all of a name, or else the start of one, or else any other part.
+/// Only letters and digits count, so "solar-flare" is "Solar Flare".
+fn find_theme<'a>(wanted: &str, names: impl Iterator<Item = &'a SharedString>) -> Option<&'a SharedString> {
+    let simplify =
+        |name: &str| -> String { name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect() };
+    let wanted = simplify(wanted);
+    if wanted.is_empty() {
+        return None;
+    }
+    names
+        .filter_map(|name| {
+            let simplified = simplify(name);
+            let position = simplified.find(&wanted)?;
+            Some(((simplified != wanted, position != 0), name))
+        })
+        // The first of those that match equally well
+        .min_by_key(|(rank, _)| *rank)
+        .map(|(_, name)| name)
+}
+
+/// The launch button on the quickplay page, tinted by the theme or by what pressing it would do.
+pub(crate) struct LaunchButtonColors {
+    pub background: Hsla,
+    pub hover: Hsla,
+    pub border: Hsla,
+}
+
+impl LaunchButtonColors {
+    pub fn new(tint: Hsla, theme_background: Hsla) -> Self {
+        // Oklab keeps the hue while darkening; mixing in HSL drifts blue towards purple
+        Self {
+            background: tint.mix_oklab(theme_background, 0.4).opacity(0.92),
+            hover: tint.mix_oklab(theme_background, 0.55).opacity(0.95),
+            border: tint.opacity(0.8),
+        }
     }
 }
 
@@ -232,11 +292,7 @@ mod tests {
         assert_eq!(palette.color(BackgroundEffect::NebulaLightning), Some(gpui::rgb(0xbd90ff).into()));
     }
 
-    #[test]
-    fn bundled_themes_keep_primary_button_labels_readable() {
-        let mut entries = ThemeEntries::new();
-        LauncherThemes::add_pack(&mut entries, BUNDLED_THEMES).unwrap();
-
+    fn contrast(one: Hsla, other: Hsla) -> f32 {
         let luminance = |color: Hsla| {
             let gpui::Rgba { r, g, b, .. } = color.into();
             let linear = |channel: f32| {
@@ -248,21 +304,78 @@ mod tests {
             };
             0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
         };
+        let (one, other) = (luminance(one), luminance(other));
+        (one.max(other) + 0.05) / (one.min(other) + 0.05)
+    }
+
+    #[test]
+    fn launch_buttons_match_their_theme_and_stay_readable() {
+        let mut entries = ThemeEntries::new();
+        LauncherThemes::add_pack(&mut entries, BUNDLED_THEMES).unwrap();
+        assert_eq!(entries["Arcade Dusk"].launch_button_color(), Some(gpui::rgb(0xff64c4).into()));
+
+        for (name, entry) in &entries {
+            let mut theme = gpui_component::Theme::default();
+            theme.apply_config(&entry.config);
+            let colors = LaunchButtonColors::new(entry.launch_button_color().unwrap(), theme.background);
+            for (state, background) in [("normal", colors.background), ("hovered", colors.hover)] {
+                let contrast = contrast(gpui::white(), theme.background.blend(background));
+                assert!(contrast >= 4.5, "{name} {state} launch button contrast is {contrast:.2}:1");
+            }
+        }
+
+        LauncherThemes::add_pack(
+            &mut entries,
+            r##"{ "themes": [
+                { "name": "Effects only", "background_effects": { "default": "#ad8bff" } },
+                { "name": "Neither" }
+            ] }"##,
+        )
+        .unwrap();
+        assert_eq!(entries["Effects only"].launch_button_color(), Some(gpui::rgb(0xad8bff).into()));
+        assert_eq!(entries["Neither"].launch_button_color(), None);
+    }
+
+    #[test]
+    fn bundled_themes_keep_primary_button_labels_readable() {
+        let mut entries = ThemeEntries::new();
+        LauncherThemes::add_pack(&mut entries, BUNDLED_THEMES).unwrap();
 
         for (name, entry) in entries {
             let mut theme = gpui_component::Theme::default();
             theme.apply_config(&entry.config);
-            let foreground = luminance(theme.button_primary_foreground);
             for (state, background) in [
                 ("normal", theme.button_primary),
                 ("hovered", theme.button_primary_hover),
                 ("pressed", theme.button_primary_active),
             ] {
-                let background = luminance(theme.background.blend(background));
-                let contrast = (foreground.max(background) + 0.05) / (foreground.min(background) + 0.05);
+                let contrast = contrast(theme.button_primary_foreground, theme.background.blend(background));
                 assert!(contrast >= 4.5, "{name} {state} primary button contrast is {contrast:.2}:1");
             }
         }
+    }
+
+    #[test]
+    fn themes_are_found_by_part_of_their_name() {
+        let names = [
+            "Default Dark",
+            "Default Light",
+            "Arcade Dusk",
+            "Dark",
+            "Phosphor Green",
+            "Solar Flare",
+        ]
+        .map(SharedString::new_static);
+        let find = |wanted: &str| find_theme(wanted, names.iter()).map(|name| name.as_ref());
+        assert_eq!(find("arcade"), Some("Arcade Dusk"));
+        assert_eq!(find("Arcade Dusk"), Some("Arcade Dusk"));
+        assert_eq!(find("solar-flare"), Some("Solar Flare"));
+        assert_eq!(find("PHOSPHOR"), Some("Phosphor Green"));
+        assert_eq!(find("green"), Some("Phosphor Green"));
+        assert_eq!(find("dark"), Some("Dark"));
+        assert_eq!(find("default"), Some("Default Dark"));
+        assert_eq!(find("part"), None);
+        assert_eq!(find(" "), None);
     }
 
     #[test]

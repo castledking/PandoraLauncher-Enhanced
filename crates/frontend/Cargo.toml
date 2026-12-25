@@ -12,6 +12,7 @@ gpui_platform.workspace = true
 gpui-component.workspace = true
 gpui-component-assets.workspace = true
 image.workspace = true
+png.workspace = true
 lexical-sort.workspace = true
 lru.workspace = true
 rust-embed.workspace = true
@@ -47,6 +48,7 @@ command.workspace = true
 hex.workspace = true
 enum-map.workspace = true
 casefold.workspace = true
+video.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true

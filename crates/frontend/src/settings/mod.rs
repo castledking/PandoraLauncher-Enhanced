@@ -14,7 +14,7 @@ use gpui_component::{
     v_flex,
 };
 use schema::{
-    backend_config::{BackendConfig, ProxyConfig, ServerDefaults},
+    backend_config::{BackendConfig, LaunchHooks, ProxyConfig, ResourceLimits, ServerDefaults},
     instance::{
         InstanceJavaRuntimeConfiguration, InstanceJvmBinaryConfiguration, InstanceJvmFlagsConfiguration,
         InstanceMemoryConfiguration,
@@ -37,18 +37,28 @@ mod appearance;
 mod content_labels;
 mod files;
 mod general;
+mod hooks;
 mod java;
 mod network;
+mod previews;
+mod redesign;
+mod resources;
+mod sections;
 mod servers;
+mod troubleshooting;
 
 pub struct SettingsRoot {
     settings: Settings,
+    data: DataEntities,
     search_state: Entity<InputState>,
     group_list_state: ListState,
     descriptions_visible: bool,
     use_custom_titlebar: bool,
     embedded: bool,
+    /// Whether `settings` has the pages of the new layout or those of the old one.
+    redesigned: bool,
     sidebar_state: ResizePanelState,
+    redesign_sidebar_state: ResizePanelState,
     backend_handle: BackendHandle,
     get_configuration_task: Option<Task<()>>,
     actual_backend_config: Option<BackendConfig>,
@@ -71,54 +81,81 @@ impl SettingsRoot {
         window: &mut Window,
         cx: &mut Context<crate::ui::LauncherUI>,
     ) -> Entity<Self> {
-        let use_custom_titlebar = crate::root::should_render_custom_titlebar();
-        let root = cx.new(|cx| {
-            let sidebar_state = ResizePanelState::new(px(175.0), px(150.0), px(225.0));
-            let search_state = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()));
-            cx.subscribe(&search_state, SettingsRoot::on_search).detach();
-            let mut root = SettingsRoot {
-                settings: create_settings(data, window, cx),
-                search_state,
-                use_custom_titlebar,
-                embedded: true,
-                sidebar_state,
-                group_list_state: ListState::new(0, ListAlignment::Top, px(100.)),
-                descriptions_visible: InterfaceConfig::get(cx).show_settings_descriptions,
-                backend_handle: data.backend_handle.clone(),
-                get_configuration_task: None,
-                actual_backend_config: None,
-                temp_backend_config: None,
-                on_receive_backend_config: OnReceiveBackendConfig::DoNothing,
-                _select_file_task: Task::ready(()),
-                _java_runtimes_task: Task::ready(()),
-            };
-            root.update_backend_configuration(cx);
-            root
-        });
+        cx.new(|cx| Self::new(data, true, window, cx))
+    }
+
+    fn new(data: &DataEntities, embedded: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search_state = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()));
+        cx.subscribe(&search_state, Self::on_search).detach();
+
+        let mut root = Self {
+            settings: create_settings(data, window, cx),
+            data: data.clone(),
+            search_state,
+            use_custom_titlebar: crate::root::should_render_custom_titlebar(),
+            embedded,
+            redesigned: InterfaceConfig::get(cx).new_settings,
+            sidebar_state: ResizePanelState::new(px(175.0), px(150.0), px(225.0)),
+            redesign_sidebar_state: ResizePanelState::new(px(210.0), px(180.0), px(280.0)),
+            group_list_state: ListState::new(0, ListAlignment::Top, px(100.)),
+            descriptions_visible: InterfaceConfig::get(cx).show_settings_descriptions,
+            backend_handle: data.backend_handle.clone(),
+            get_configuration_task: None,
+            actual_backend_config: None,
+            temp_backend_config: None,
+            on_receive_backend_config: OnReceiveBackendConfig::DoNothing,
+            _select_file_task: Task::ready(()),
+            _java_runtimes_task: Task::ready(()),
+        };
+        root.update_backend_configuration(cx);
         root
+    }
+
+    /// Moves to the layout the user picked, staying on the same page if it has that one too.
+    fn follow_layout_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let redesigned = InterfaceConfig::get(cx).new_settings;
+        if self.redesigned == redesigned {
+            return;
+        }
+        self.redesigned = redesigned;
+
+        let title = self.settings.selected_page.map(|page| (self.settings.pages[page].title)());
+        let data = self.data.clone();
+        self.settings = create_settings(&data, window, cx);
+        self.settings.selected_page =
+            self.settings.pages.iter().position(|page| Some((page.title)()) == title).or(Some(0));
+        self.search_state.update(cx, |search, cx| search.set_value("", window, cx));
     }
 
     fn backend_config(&self) -> Option<&BackendConfig> {
         self.temp_backend_config.as_ref().or(self.actual_backend_config.as_ref())
     }
 
-    pub fn set_proxy_settings(&mut self, proxy_settings: ProxyConfig, cx: &mut Context<Self>) {
-        if self.actual_backend_config.is_some() {
+    /// Has the backend change its config, and shows the change without waiting for it to answer.
+    fn edit_backend_config(
+        &mut self,
+        message: MessageToBackend,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut BackendConfig),
+    ) {
+        if let Some(mut pending) = self.backend_config().cloned() {
+            edit(&mut pending);
             self.on_receive_backend_config = if self.temp_backend_config.is_some() {
                 OnReceiveBackendConfig::RequestAgainThenClearTemp
             } else {
                 OnReceiveBackendConfig::ClearTemp
             };
-            let pending = self
-                .temp_backend_config
-                .get_or_insert_with(|| self.actual_backend_config.clone().unwrap());
-            pending.proxy = proxy_settings.clone();
+            self.temp_backend_config = Some(pending);
         }
 
-        self.backend_handle
-            .send(MessageToBackend::SetProxyConfiguration { config: proxy_settings });
-
+        self.backend_handle.send(message);
         self.update_backend_configuration(cx);
+        cx.notify();
+    }
+
+    pub fn set_proxy_settings(&mut self, proxy: ProxyConfig, cx: &mut Context<Self>) {
+        let message = MessageToBackend::SetProxyConfiguration { config: proxy.clone() };
+        self.edit_backend_config(message, cx, |config| config.proxy = proxy);
     }
 
     pub fn set_launch_defaults(
@@ -129,122 +166,78 @@ impl SettingsRoot {
         java_runtime: Option<InstanceJavaRuntimeConfiguration>,
         cx: &mut Context<Self>,
     ) {
-        if self.actual_backend_config.is_some() {
-            self.on_receive_backend_config = if self.temp_backend_config.is_some() {
-                OnReceiveBackendConfig::RequestAgainThenClearTemp
-            } else {
-                OnReceiveBackendConfig::ClearTemp
-            };
-            let pending = self
-                .temp_backend_config
-                .get_or_insert_with(|| self.actual_backend_config.clone().unwrap());
-            pending.memory = memory.clone();
-            pending.jvm_flags = jvm_flags.clone();
-            pending.jvm_binary = jvm_binary.clone();
-            pending.java_runtime = java_runtime.clone();
-        }
-
-        self.backend_handle.send(MessageToBackend::SetLaunchDefaults {
-            memory,
-            jvm_flags,
-            jvm_binary,
-            java_runtime,
+        let message = MessageToBackend::SetLaunchDefaults {
+            memory: memory.clone(),
+            jvm_flags: jvm_flags.clone(),
+            jvm_binary: jvm_binary.clone(),
+            java_runtime: java_runtime.clone(),
+        };
+        self.edit_backend_config(message, cx, |config| {
+            config.memory = memory;
+            config.jvm_flags = jvm_flags;
+            config.jvm_binary = jvm_binary;
+            config.java_runtime = java_runtime;
         });
-
-        self.update_backend_configuration(cx);
     }
 
     /// Changes the players and settings new servers start with, and saves them.
     pub fn update_server_defaults(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut ServerDefaults)) {
-        let Some(current) = self.backend_config().map(|config| config.server_defaults.clone()) else {
+        let Some(config) = self.backend_config() else {
             return;
         };
-        let mut defaults = current.clone();
+        let mut defaults = config.server_defaults.clone();
         edit(&mut defaults);
-        if defaults == current {
+        if defaults == config.server_defaults {
             return;
         }
-
-        self.on_receive_backend_config = if self.temp_backend_config.is_some() {
-            OnReceiveBackendConfig::RequestAgainThenClearTemp
-        } else {
-            OnReceiveBackendConfig::ClearTemp
+        let message = MessageToBackend::SetServerDefaults {
+            defaults: defaults.clone(),
         };
-        let pending = self
-            .temp_backend_config
-            .get_or_insert_with(|| self.actual_backend_config.clone().unwrap_or_default());
-        pending.server_defaults = defaults.clone();
-
-        self.backend_handle.send(MessageToBackend::SetServerDefaults { defaults });
-
-        self.update_backend_configuration(cx);
-        cx.notify();
+        self.edit_backend_config(message, cx, |config| config.server_defaults = defaults);
     }
 
     /// Changes whether mods may be modified while an instance is running, and saves it.
     pub fn update_allow_modify_while_running(&mut self, cx: &mut Context<Self>, value: bool) {
-        let Some(current) = self.backend_config().map(|config| config.allow_modify_while_running) else {
-            return;
-        };
-        if current == value {
-            return;
+        if self.backend_config().is_some_and(|config| config.allow_modify_while_running != value) {
+            let message = MessageToBackend::SetAllowModifyWhileRunning { value };
+            self.edit_backend_config(message, cx, |config| config.allow_modify_while_running = value);
         }
-
-        self.on_receive_backend_config = if self.temp_backend_config.is_some() {
-            OnReceiveBackendConfig::RequestAgainThenClearTemp
-        } else {
-            OnReceiveBackendConfig::ClearTemp
-        };
-        let pending = self
-            .temp_backend_config
-            .get_or_insert_with(|| self.actual_backend_config.clone().unwrap_or_default());
-        pending.allow_modify_while_running = value;
-
-        self.backend_handle.send(MessageToBackend::SetAllowModifyWhileRunning { value });
-
-        self.update_backend_configuration(cx);
-        cx.notify();
     }
 
     /// Changes whether new instances start with the sandbox enabled, and saves it.
     pub fn update_sandbox_by_default(&mut self, cx: &mut Context<Self>, value: bool) {
-        let Some(current) = self.backend_config().map(|config| config.sandbox_by_default) else {
-            return;
-        };
-        if current == value {
-            return;
+        if self.backend_config().is_some_and(|config| config.sandbox_by_default != value) {
+            let message = MessageToBackend::SetSandboxByDefault { value };
+            self.edit_backend_config(message, cx, |config| config.sandbox_by_default = value);
         }
-
-        self.on_receive_backend_config = if self.temp_backend_config.is_some() {
-            OnReceiveBackendConfig::RequestAgainThenClearTemp
-        } else {
-            OnReceiveBackendConfig::ClearTemp
-        };
-        let pending = self
-            .temp_backend_config
-            .get_or_insert_with(|| self.actual_backend_config.clone().unwrap_or_default());
-        pending.sandbox_by_default = value;
-
-        self.backend_handle.send(MessageToBackend::SetSandboxByDefault { value });
-
-        self.update_backend_configuration(cx);
-        cx.notify();
     }
 
-    pub fn select_file(
-        &mut self,
-        message: &'static str,
-        handle: impl FnOnce(&mut Self, Option<Arc<Path>>, &mut Context<Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let options = PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some(message.into()),
+    /// Changes the commands run around every instance that has none of its own, and saves them.
+    pub fn update_launch_hooks(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut LaunchHooks)) {
+        let Some(config) = self.backend_config() else {
+            return;
         };
-        self.select_path(options, handle, window, cx);
+        let mut hooks = config.launch_hooks.clone();
+        edit(&mut hooks);
+        if hooks == config.launch_hooks {
+            return;
+        }
+        let message = MessageToBackend::SetLaunchHooks { hooks: hooks.clone() };
+        self.edit_backend_config(message, cx, |config| config.launch_hooks = hooks);
+    }
+
+    /// Changes how much the launcher downloads, writes and keeps, and saves it.
+    pub fn update_resource_limits(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut ResourceLimits)) {
+        let Some(config) = self.backend_config() else {
+            return;
+        };
+        let mut limits = config.resources;
+        edit(&mut limits);
+        if limits == config.resources {
+            return;
+        }
+        let message = MessageToBackend::SetResourceLimits { limits };
+        self.edit_backend_config(message, cx, |config| config.resources = limits);
     }
 
     pub fn select_path(
@@ -310,7 +303,57 @@ impl SettingsRoot {
 }
 
 impl Render for SettingsRoot {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_layout_choice(window, cx);
+        let content = if self.redesigned {
+            self.render_redesign(window, cx)
+        } else {
+            self.render_classic(cx)
+        };
+
+        let mut layers = Vec::new();
+        if !self.embedded {
+            // The main window draws these over whatever page it's on, settings included
+            layers.extend(Root::render_dialog_layer(window, cx).map(IntoElement::into_any_element));
+            layers.extend(Root::render_notification_layer(window, cx).map(IntoElement::into_any_element));
+        }
+        div().size_full().child(content).children(layers)
+    }
+}
+
+impl SettingsRoot {
+    /// Goes to the changelog, which only the main window has.
+    fn open_changelog(embedded: bool, window: &mut Window, cx: &mut App) {
+        Self::open_page(PageType::Changelog, embedded, window, cx);
+    }
+
+    /// Leaves the settings for another page of the launcher.
+    fn open_page(page: PageType, embedded: bool, window: &mut Window, cx: &mut App) {
+        if embedded {
+            // Defer routing because this click comes from Settings, a child entity of LauncherUI,
+            // which owns the page switch.
+            window.defer(cx, |window, cx| crate::root::switch_page(page, &[], window, cx));
+        } else {
+            crate::root::show_in_main_window(page, cx);
+            // Some window managers won't bring the main window forward when asked, and this one
+            // would be in front of the page.
+            window.remove_window();
+        }
+    }
+
+    fn close(embedded: bool, window: &mut Window, cx: &mut App) {
+        if embedded {
+            // Settings is a page in the main window's history, so this returns to whatever was open
+            // before it. Deferred for the same reason as `open_page`.
+            window.defer(cx, |window, cx| crate::root::go_back(window, cx));
+        } else {
+            // A separate settings window has nowhere to go back to, and the page that opened it is
+            // still open behind it
+            window.remove_window();
+        }
+    }
+
+    fn render_classic(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let version = option_env!("PANDORA_RELEASE_VERSION").unwrap_or("Dev");
         let version_icon = if version == "Dev" {
             PandoraIcon::GitBranch
@@ -342,20 +385,7 @@ impl Render for SettingsRoot {
                             .child(version)
                             .on_click({
                                 let embedded = self.embedded;
-                                move |_, window, cx| {
-                                    if embedded {
-                                        // Defer routing because this click comes from Settings, a
-                                        // child entity of LauncherUI, which owns the page switch.
-                                        window.defer(cx, |window, cx| {
-                                            crate::root::switch_page(PageType::Changelog, &[], window, cx);
-                                        });
-                                    } else {
-                                        crate::root::show_in_main_window(PageType::Changelog, cx);
-                                        // Some window managers won't bring the main window forward
-                                        // when asked, and this one would be in front of the changelog.
-                                        window.remove_window();
-                                    }
-                                }
+                                move |_, window, cx| Self::open_changelog(embedded, window, cx)
                             }),
                     )
                     .child(div().flex_1())
@@ -372,18 +402,7 @@ impl Render for SettingsRoot {
                             })
                             .on_click({
                                 let embedded = self.embedded;
-                                move |_, window, cx| {
-                                    if embedded {
-                                        // Settings is a page in the main window's history, so this
-                                        // returns to whatever was open before it. Deferred for the
-                                        // same reason as the changelog link above.
-                                        window.defer(cx, |window, cx| crate::root::go_back(window, cx));
-                                    } else {
-                                        // A separate settings window has nowhere to go back to, and
-                                        // the page that opened it is still open behind it
-                                        window.remove_window();
-                                    }
-                                }
+                                move |_, window, cx| Self::close(embedded, window, cx)
                             }),
                     ),
             );
@@ -410,11 +429,9 @@ impl Render for SettingsRoot {
             })
             .child(self.render_page(cx));
 
-        ResizePanel::new(&self.sidebar_state, sidebar, content)
+        ResizePanel::new(&self.sidebar_state, sidebar, content).into_any_element()
     }
-}
 
-impl SettingsRoot {
     pub fn render_sidebar_items(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let (pages, mut page_elements) = if let Some(searched) = &self.settings.searched_pages {
             (itertools::Either::Left(searched.iter().copied()), Vec::with_capacity(searched.len()))
@@ -567,95 +584,14 @@ impl SettingsRoot {
                     let item = &group.items[item_ix];
                     let description = show_descriptions.then(item.description).filter(|text| !text.is_empty());
 
-                    let widget = match &item.widget {
-                        SettingItemWidget::None => {
+                    let widget = match root.render_widget(item, page_ix * 10000 + group_ix * 100 + item_ix, window, cx)
+                    {
+                        None => {
+                            has_backend_missing = true;
                             continue;
                         },
-                        SettingItemWidget::Switch(get, set) => {
-                            let value = (get)(InterfaceConfig::get(cx));
-                            let set = *set;
-                            Switch::new(("switch-element", page_ix * 10000 + group_ix * 100 + item_ix))
-                                .checked(value)
-                                .on_click(move |value, _, cx| {
-                                    (set)(InterfaceConfig::get_mut(cx), *value);
-                                    cx.refresh_windows();
-                                })
-                                .into_any_element()
-                        },
-                        SettingItemWidget::Integer { get, set, min, max } => {
-                            let mut initialized = false;
-                            let state = window.use_keyed_state(
-                                ("integer-element", page_ix * 10000 + group_ix * 100 + item_ix),
-                                cx,
-                                |window, cx| {
-                                    initialized = true;
-                                    let mut state = InputState::new(window, cx);
-                                    if let Some(min) = min {
-                                        state = state.min(*min as f64);
-                                    }
-                                    if let Some(max) = max {
-                                        state = state.max(*max as f64);
-                                    }
-                                    let value = (get)(cx);
-                                    state.set_value(format!("{}", value), window, cx);
-                                    state
-                                },
-                            );
-                            if initialized {
-                                let get = *get;
-                                let set = *set;
-                                let min = *min;
-                                let max = *max;
-                                cx.subscribe_in(&state, window, move |_, entity, event: &InputEvent, window, cx| {
-                                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                                        return;
-                                    }
-
-                                    let value = entity.read(cx).value();
-
-                                    if let Ok(val) = value.parse::<f64>() {
-                                        let mut val = val.round() as i32;
-                                        if let Some(min) = min {
-                                            val = val.max(min);
-                                        }
-                                        if let Some(max) = max {
-                                            val = val.min(max);
-                                        }
-                                        (set)(val, cx);
-                                    }
-
-                                    let new_value = format!("{}", (get)(cx));
-                                    if new_value != value {
-                                        entity.update(cx, |input, cx| {
-                                            input.set_value(new_value, window, cx);
-                                        });
-                                    }
-                                })
-                                .detach();
-                            }
-                            gpui_component::input::NumberInput::new(&state).w(px(200.0)).into_any_element()
-                        },
-                        SettingItemWidget::Backend(func) => {
-                            let Some(backend_config) = root.backend_config() else {
-                                has_backend_missing = true;
-                                continue;
-                            };
-
-                            (func)(backend_config, window, cx)
-                        },
-                        SettingItemWidget::Any(func) => (func)(window, cx),
-                        SettingItemWidget::FullWidth(_) | SettingItemWidget::BackendFullWidth(_) => {
-                            let widget = match &item.widget {
-                                SettingItemWidget::BackendFullWidth(func) => {
-                                    let Some(backend_config) = root.backend_config().cloned() else {
-                                        has_backend_missing = true;
-                                        continue;
-                                    };
-                                    (func)(&backend_config, window, cx)
-                                },
-                                SettingItemWidget::FullWidth(func) => (func)(window, cx),
-                                _ => unreachable!(),
-                            };
+                        Some(RenderedWidget::Beside(widget)) => widget,
+                        Some(RenderedWidget::Below(widget)) => {
                             item_elements.push(
                                 v_flex()
                                     .w_full()
@@ -719,9 +655,96 @@ impl SettingsRoot {
         .into_any_element()
     }
 
+    /// The widget that shows and changes an item, or `None` until the backend has sent its config.
+    /// `id` tells the item apart from every other one.
+    fn render_widget(
+        &mut self,
+        item: &SettingItem,
+        id: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<RenderedWidget> {
+        let widget = match &item.widget {
+            SettingItemWidget::None => Empty.into_any_element(),
+            SettingItemWidget::Switch(get, set) => {
+                let value = (get)(InterfaceConfig::get(cx));
+                let set = *set;
+                Switch::new(("switch-element", id))
+                    .checked(value)
+                    .on_click(move |value, _, cx| {
+                        (set)(InterfaceConfig::get_mut(cx), *value);
+                        cx.refresh_windows();
+                    })
+                    .into_any_element()
+            },
+            SettingItemWidget::Integer { get, set, min, max } => {
+                let mut initialized = false;
+                let state = window.use_keyed_state(("integer-element", id), cx, |window, cx| {
+                    initialized = true;
+                    let mut state = InputState::new(window, cx);
+                    if let Some(min) = min {
+                        state = state.min(*min as f64);
+                    }
+                    if let Some(max) = max {
+                        state = state.max(*max as f64);
+                    }
+                    let value = (get)(cx);
+                    state.set_value(format!("{}", value), window, cx);
+                    state
+                });
+                if initialized {
+                    let get = *get;
+                    let set = *set;
+                    let min = *min;
+                    let max = *max;
+                    cx.subscribe_in(&state, window, move |_, entity, event: &InputEvent, window, cx| {
+                        if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                            return;
+                        }
+
+                        let value = entity.read(cx).value();
+
+                        if let Ok(val) = value.parse::<f64>() {
+                            let mut val = val.round() as i32;
+                            if let Some(min) = min {
+                                val = val.max(min);
+                            }
+                            if let Some(max) = max {
+                                val = val.min(max);
+                            }
+                            (set)(val, cx);
+                        }
+
+                        let new_value = format!("{}", (get)(cx));
+                        if new_value != value {
+                            entity.update(cx, |input, cx| {
+                                input.set_value(new_value, window, cx);
+                            });
+                        }
+                    })
+                    .detach();
+                }
+                gpui_component::input::NumberInput::new(&state).w(px(200.0)).into_any_element()
+            },
+            SettingItemWidget::Backend(func) => (func)(self.backend_config()?, window, cx),
+            SettingItemWidget::Any(func) => (func)(window, cx),
+            SettingItemWidget::FullWidth(func) => return Some(RenderedWidget::Below((func)(window, cx))),
+            SettingItemWidget::BackendFullWidth(func) => {
+                return Some(RenderedWidget::Below((func)(self.backend_config()?, window, cx)));
+            },
+        };
+        Some(RenderedWidget::Beside(widget))
+    }
+
     pub fn on_search(&mut self, entity: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
         if let InputEvent::Change = event {
+            let page = self.settings.selected_page;
             self.settings.search(&*entity.read(cx).value());
+            if self.redesigned {
+                // Results from every page show at once there, so the page to return to stays picked
+                self.settings.selected_page = page;
+            }
+            cx.notify();
         }
     }
 }
@@ -746,10 +769,19 @@ enum SettingItemWidget {
     BackendFullWidth(Rc<dyn Fn(&BackendConfig, &mut Window, &mut Context<SettingsRoot>) -> AnyElement>),
 }
 
+/// Where a widget goes in relation to its item's title and description.
+enum RenderedWidget {
+    Beside(AnyElement),
+    Below(AnyElement),
+}
+
 struct SettingItem {
     title: fn() -> &'static str,
     description: fn() -> &'static str,
     widget: SettingItemWidget,
+    /// Tells whether the item does anything with the current settings. The new layout leaves it out
+    /// otherwise, unless it's searched for.
+    shown: Option<fn(&BackendConfig, &InterfaceConfig) -> bool>,
     casefolded_title: Option<String>,
     casefolded_description: Option<String>,
 }
@@ -760,6 +792,7 @@ impl Clone for SettingItem {
             title: self.title.clone(),
             description: self.description.clone(),
             widget: self.widget.clone(),
+            shown: self.shown,
             casefolded_title: None,
             casefolded_description: None,
         }
@@ -772,6 +805,7 @@ impl Default for SettingItem {
             title: || "",
             description: || "",
             widget: SettingItemWidget::default(),
+            shown: None,
             casefolded_title: None,
             casefolded_description: None,
         }
@@ -779,6 +813,11 @@ impl Default for SettingItem {
 }
 
 impl SettingItem {
+    fn shown_if(mut self, shown: fn(&BackendConfig, &InterfaceConfig) -> bool) -> Self {
+        self.shown = Some(shown);
+        self
+    }
+
     pub fn matches_search(&self, query: &str) -> bool {
         if let Some(casefolded_title) = &self.casefolded_title
             && casefolded_title.contains(query)
@@ -802,6 +841,14 @@ struct SettingGroup {
 }
 
 impl SettingGroup {
+    fn new(title: Option<fn() -> &'static str>, items: impl Into<Rc<[SettingItem]>>) -> Self {
+        Self {
+            title,
+            items: items.into(),
+            searched_items: None,
+        }
+    }
+
     pub fn reset_search(&mut self) {
         self.searched_items = None;
     }
@@ -847,9 +894,41 @@ struct SettingPage {
     title: fn() -> &'static str,
     groups: Rc<[SettingGroup]>,
     searched_groups: Option<Rc<[usize]>>,
+    look: PageLook,
+}
+
+/// What the new layout shows of a page besides its settings.
+#[derive(Clone)]
+struct PageLook {
+    /// The heading the page is listed under, along with those around it that have the same one.
+    section: fn() -> &'static str,
+    icon: PandoraIcon,
+    description: fn() -> &'static str,
 }
 
 impl SettingPage {
+    fn new(title: fn() -> &'static str, groups: Vec<SettingGroup>) -> Self {
+        Self {
+            title,
+            groups: groups.into(),
+            searched_groups: None,
+            look: PageLook {
+                section: || "",
+                icon: PandoraIcon::Settings,
+                description: || "",
+            },
+        }
+    }
+
+    fn look(mut self, section: fn() -> &'static str, icon: PandoraIcon, description: fn() -> &'static str) -> Self {
+        self.look = PageLook {
+            section,
+            icon,
+            description,
+        };
+        self
+    }
+
     pub fn reset_search(&mut self) {
         let groups = Rc::make_mut(&mut self.groups);
         for group in groups {
@@ -1019,41 +1098,16 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
         ..Default::default()
     };
     _ = cx.open_window(options, |window, cx| {
-        let settings_root = cx.new(|cx| {
-            let sidebar_state = ResizePanelState::new(px(175.0), px(150.0), px(225.0));
-
-            let search_state = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()));
-
-            cx.subscribe(&search_state, SettingsRoot::on_search).detach();
-
-            let mut root = SettingsRoot {
-                settings: create_settings(data, window, cx),
-                search_state,
-                use_custom_titlebar,
-                embedded: false,
-                sidebar_state,
-                group_list_state: ListState::new(0, ListAlignment::Top, px(100.)),
-                descriptions_visible: InterfaceConfig::get(cx).show_settings_descriptions,
-                backend_handle: data.backend_handle.clone(),
-                get_configuration_task: None,
-                actual_backend_config: None,
-                temp_backend_config: None,
-                on_receive_backend_config: OnReceiveBackendConfig::DoNothing,
-                _select_file_task: Task::ready(()),
-                _java_runtimes_task: Task::ready(()),
-            };
-
-            root.update_backend_configuration(cx);
-
-            root
-        });
+        let settings_root = cx.new(|cx| SettingsRoot::new(data, false, window, cx));
         cx.new(|cx| Root::new(settings_root, window, cx))
     });
 }
 
 fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Settings {
-    Settings {
-        pages: vec![
+    let pages = if InterfaceConfig::get(cx).new_settings {
+        sections::create_pages(data, window, cx)
+    } else {
+        vec![
             general::create_page(window, cx),
             files::create_page(window, cx),
             appearance::create_page(window, cx),
@@ -1061,8 +1115,11 @@ fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Se
             java::create_page(),
             servers::create_page(data),
             network::create_page(),
+            previews::create_page(),
         ]
-        .into_boxed_slice(),
+    };
+    Settings {
+        pages: pages.into_boxed_slice(),
         selected_page: Some(0),
         selected_group: None,
         deferred_scroll_to_group: false,

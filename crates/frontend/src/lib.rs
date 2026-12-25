@@ -8,7 +8,7 @@ use std::{
 
 use bridge::{
     handle::{BackendHandle, FrontendHandle, FrontendReceiver},
-    message::MessageToFrontend,
+    message::{MessageToBackend, MessageToFrontend},
     quit::QuitCoordinator,
 };
 use gpui::*;
@@ -29,6 +29,9 @@ use crate::{
     root::{LauncherRoot, LauncherRootGlobal},
 };
 
+pub mod backgrounds;
+pub mod cape;
+mod cape_library;
 pub mod component;
 pub mod data_asset_loader;
 #[cfg(test)]
@@ -38,6 +41,7 @@ pub mod game_output;
 pub mod hytale_renderer;
 pub mod icon;
 pub mod interface_config;
+mod minecraft_capes;
 pub mod modals;
 pub mod pages;
 pub mod pixel_font;
@@ -45,6 +49,7 @@ pub mod png_render_cache;
 pub mod processor;
 pub mod root;
 pub mod settings;
+pub mod skin_editor;
 pub mod skin_renderer;
 pub mod skin_thumbnail_cache;
 mod themes;
@@ -82,19 +87,26 @@ pub fn init_launcher_dir(cx: &mut App, launcher_dir: Arc<Path>) {
     let canonical = launcher_dir.canonicalize().map(Arc::from).unwrap_or_else(|_| launcher_dir.clone());
 
     let theme_folder: Arc<Path> = canonical.join("themes").into();
+    let background_folder: Arc<Path> = canonical.join("backgrounds").into();
+    let cape_folder: Arc<Path> = canonical.join("capes").into();
 
     cx.set_global(FrontendDirectories {
         root_folder: launcher_dir,
         canonical_root_folder: canonical,
         theme_folder: theme_folder.clone(),
+        background_folder,
+        cape_folder,
     });
     themes::LauncherThemes::init(theme_folder, cx);
+    backgrounds::find_again(cx);
 }
 
 pub struct FrontendDirectories {
     pub root_folder: Arc<Path>,
     pub canonical_root_folder: Arc<Path>,
     pub theme_folder: Arc<Path>,
+    pub background_folder: Arc<Path>,
+    pub cape_folder: Arc<Path>,
 }
 
 impl gpui::Global for FrontendDirectories {}
@@ -127,7 +139,8 @@ pub fn start(
             gpui_component::init(cx);
             gpui_component::Theme::change(gpui_component::ThemeMode::Dark, None, cx);
 
-            init_launcher_dir(cx, launcher_dir);
+        init_launcher_dir(cx, launcher_dir);
+        backgrounds::pick_on_startup(cx);
 
             t::set_lang(&InterfaceConfig::get(cx).language);
             InterfaceConfig::apply_theme(cx, false);
@@ -191,6 +204,11 @@ pub fn start(
                 deadlock_message,
             }),
         };
+
+        if InterfaceConfig::get(cx).new_settings {
+            // The backend skips it if there's one from today already, or nothing changed since
+            data.backend_handle.send(MessageToBackend::BackUpAppData { channel: None });
+        }
 
         let mut processor = Processor::new(data.clone(), main_window_hidden, quit_coordinator);
 

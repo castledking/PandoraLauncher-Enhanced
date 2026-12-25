@@ -2651,6 +2651,7 @@ dependencies = [
  "once_cell",
  "open",
  "parking_lot",
+ "png 0.18.1",
  "rand 0.8.8",
  "relative-path",
  "reqwest_client",
@@ -2666,6 +2667,7 @@ dependencies = [
  "urlencoding",
  "ustr",
  "uuid",
+ "video",
  "windows 0.62.2",
 ]
 
@@ -5327,6 +5329,7 @@ dependencies = [
  "num-bigint",
  "num-integer",
  "num-traits",
+ "serde",
 ]
 
 [[package]]
@@ -6710,6 +6713,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "re_mp4"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "53ef25007ba23c2d16bd49d891e2c25d893d14af28e2861b50a80411fe8424da"
+dependencies = [
+ "byteorder",
+ "num-rational",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+]
+
+[[package]]
 name = "read-fonts"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7111,6 +7127,12 @@ dependencies = [
  "toml 0.8.23",
  "triomphe",
 ]
+
+[[package]]
+name = "rust_h264"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49a852e1544c48fba7d072620420c602f195092e3774655584ef5e4e6fd056a9"
 
 [[package]]
 name = "rustc-demangle"
@@ -9162,6 +9184,20 @@ checksum = "80a7e511ce1795821207a837b7b1c8d8aca0c648810966ad200446ae58f6667f"
 dependencies = [
  "itertools 0.14.0",
  "nom 8.0.0",
+]
+
+[[package]]
+name = "video"
+version = "4.3.13"
+dependencies = [
+ "anyhow",
+ "gif 0.14.2",
+ "image",
+ "log",
+ "rand 0.8.8",
+ "re_mp4",
+ "rust_h264",
+ "weezl",
 ]
 
 [[package]]

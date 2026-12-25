@@ -1,8 +1,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AnyElement, AvailableSpace, ContentMask, Element, IntoElement, Pixels, SharedString, Size, TextStyle, WrappedLine,
-    size,
+    AnyElement, AvailableSpace, ContentMask, Element, FontWeight, IntoElement, Pixels, SharedString, Size, TextStyle,
+    WrappedLine, size,
 };
 use gpui_component::ActiveTheme;
 
@@ -10,6 +10,7 @@ pub struct SettingComponent {
     title: SharedString,
     description: Option<SharedString>,
     widget: AnyElement,
+    title_weight: Option<FontWeight>,
 }
 
 impl SettingComponent {
@@ -18,7 +19,14 @@ impl SettingComponent {
             title,
             description,
             widget,
+            title_weight: None,
         }
+    }
+
+    /// Has the title stand out from the description under it.
+    pub fn heading(mut self) -> Self {
+        self.title_weight = Some(FontWeight::MEDIUM);
+        self
     }
 }
 
@@ -43,6 +51,7 @@ pub struct LayoutState {
     description: Option<SharedString>,
     gap_size: Pixels,
     text_style: TextStyle,
+    title_weight: Option<FontWeight>,
     font_size: Pixels,
     line_height: Pixels,
     widget_size: Size<Pixels>,
@@ -61,12 +70,16 @@ impl LayoutState {
             }
         }
         self.shaped.get_or_insert_with(|| {
+            let mut title_style = self.text_style.clone();
+            if let Some(weight) = self.title_weight {
+                title_style.font_weight = weight;
+            }
             let title_shaped = window
                 .text_system()
                 .shape_text(
                     self.title.clone(),
                     self.font_size,
-                    &[self.text_style.to_run(self.title.len())],
+                    &[title_style.to_run(self.title.len())],
                     Some(label_width),
                     None,
                 )
@@ -148,6 +161,7 @@ impl Element for SettingComponent {
                 description: self.description.clone(),
                 gap_size,
                 text_style,
+                title_weight: self.title_weight,
                 font_size,
                 line_height,
                 widget_size,

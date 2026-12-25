@@ -1,4 +1,9 @@
-use std::{cell::Cell, path::Path, rc::Rc};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -9,12 +14,13 @@ use gpui_component::{
     notification::Notification,
     select::{Select, SelectEvent},
     slider::{Slider, SliderEvent, SliderState},
+    switch::Switch,
     v_flex,
 };
 use strum::IntoEnumIterator;
 
 use crate::{
-    FrontendDirectories,
+    FrontendDirectories, backgrounds,
     component::{
         background_effect::{self, BackgroundEffect, EffectPalette, EffectQuality},
         named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem, SearchableNamedDropdown},
@@ -26,287 +32,304 @@ use crate::{
 };
 
 pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
-    SettingPage {
-        title: t::settings::appearance,
-        groups: vec![
-            SettingGroup {
-                title: Some(t::settings::appearance::theme),
-                items: vec![
-                    SettingItem {
-                        title: t::settings::appearance::theme::base_theme,
-                        description: t::settings::appearance::theme::base_theme_desc,
-                        widget: create_theme_dropdown(window, cx),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::theme::open_theme_folder,
-                        description: t::settings::appearance::theme::open_theme_folder_desc,
-                        widget: SettingItemWidget::Any(Rc::new({
-                            move |_, _| {
-                                Button::new("open-theme-folder")
-                                    .info()
-                                    .icon(PandoraIcon::FolderOpen)
-                                    .label(t::settings::appearance::theme::open_theme_folder())
-                                    .on_click({
-                                        move |_, window, cx| {
-                                            let theme_folder = cx.global::<FrontendDirectories>().theme_folder.clone();
-                                            crate::open_folder(&theme_folder, window, cx);
-                                        }
-                                    })
-                                    .into_any_element()
+    SettingPage::new(
+        t::settings::appearance,
+        vec![
+            SettingGroup::new(Some(t::settings::appearance::theme), theme_items(window, cx)),
+            SettingGroup::new(Some(t::settings::appearance::window), window_items(window, cx)),
+            SettingGroup::new(Some(t::settings::appearance::background), background_items(cx)),
+            SettingGroup::new(Some(t::settings::appearance::sidebar), sidebar_items()),
+        ],
+    )
+}
+
+pub(super) fn theme_items(window: &mut Window, cx: &mut App) -> [SettingItem; 8] {
+    [
+        SettingItem {
+            title: t::settings::appearance::theme::base_theme,
+            description: t::settings::appearance::theme::base_theme_desc,
+            widget: create_theme_dropdown(window, cx),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::theme::open_theme_folder,
+            description: t::settings::appearance::theme::open_theme_folder_desc,
+            widget: SettingItemWidget::Any(Rc::new({
+                move |_, _| {
+                    Button::new("open-theme-folder")
+                        .info()
+                        .icon(PandoraIcon::FolderOpen)
+                        .label(t::settings::appearance::theme::open_theme_folder())
+                        .on_click({
+                            move |_, window, cx| {
+                                let theme_folder = cx.global::<FrontendDirectories>().theme_folder.clone();
+                                crate::open_folder(&theme_folder, window, cx);
                             }
-                        })),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::background_image,
-                        description: t::settings::appearance::background_image_desc,
-                        widget: SettingItemWidget::Any(Rc::new(|_window, cx| {
-                            let has_background = InterfaceConfig::get(cx).background_image.is_some();
-                            let choose = Button::new("choose-background")
-                                .icon(PandoraIcon::Image)
-                                .label(if has_background { t::settings::appearance::change_image() } else { t::settings::appearance::choose_image() })
-                                .on_click(cx.listener(|root, _, window, cx| {
-                                    root.select_file(t::settings::appearance::choose_background(), |_, path, cx| {
-                                        InterfaceConfig::get_mut(cx).background_image = path.map(|path| path.to_string_lossy().into_owned());
-                                        cx.refresh_windows();
-                                    }, window, cx);
-                                }));
-                            let controls = h_flex().gap_2();
-                            let controls = if has_background {
-                                let clear = Button::new("clear-background").label("×").danger().on_click(cx.listener(|_, _, _, cx| {
-                                    InterfaceConfig::get_mut(cx).background_image = None;
-                                    cx.refresh_windows();
-                                }));
-                                controls.child(choose).child(clear)
-                            } else {
-                                controls.child(choose)
-                            };
-                            controls.into_any_element()
-                        })),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::background_opacity,
-                        description: t::settings::appearance::background_opacity_desc,
-                        widget: SettingItemWidget::Any(Rc::new(|window, cx| {
-                            let opacity = InterfaceConfig::get(cx).background_opacity as f32;
-                            let enabled = InterfaceConfig::get(cx).background_image.is_some();
-                            let state = window.use_keyed_state("background-opacity", cx, move |_, _| {
-                                SliderState::new().min(0.0).max(100.0).step(1.0).default_value(opacity)
-                            });
-                            cx.subscribe_in(&state, window, |_, _, event: &SliderEvent, _, cx| {
-                                if let SliderEvent::Change(gpui_component::slider::SliderValue::Single(value)) = event {
-                                    InterfaceConfig::get_mut(cx).background_opacity = *value as i32;
-                                    cx.refresh_windows();
-                                }
-                            }).detach();
-                            Slider::new(&state).w_32().px_2().disabled(!enabled).opacity(if enabled { 1.0 } else { 0.33 }).into_any_element()
-                        })),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::theme::font,
-                        description: t::settings::appearance::theme::font_desc,
-                        widget: create_font_dropdown(window, cx),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::theme::font_size,
-                        description: t::settings::appearance::theme::font_size_desc,
-                        widget: SettingItemWidget::Integer {
-                            get: |cx| cx.theme().font_size.as_f32().round() as i32,
-                            set: |val, cx| {
-                                InterfaceConfig::get_mut(cx).set_font_size(val);
-                                InterfaceConfig::apply_theme(cx, true);
+                        })
+                        .into_any_element()
+                }
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::background_image,
+            description: t::settings::appearance::background_image_desc,
+            widget: SettingItemWidget::Any(Rc::new(|_window, cx| {
+                let has_background = InterfaceConfig::get(cx).background_image.is_some();
+                let choose = Button::new("choose-background")
+                    .icon(PandoraIcon::Image)
+                    .label(if has_background {
+                        t::settings::appearance::change_image()
+                    } else {
+                        t::settings::appearance::choose_image()
+                    })
+                    .on_click(|_, window, cx| {
+                        let keep_in = cx.global::<FrontendDirectories>().background_folder.clone();
+                        select_background(
+                            t::settings::appearance::choose_background(),
+                            |_| true,
+                            Some(keep_in),
+                            |path, cx| {
+                                backgrounds::set(Some(&path), cx);
                             },
-                            min: Some(8),
-                            max: Some(32),
-                        },
-                        ..Default::default()
-                    },
-                ]
-                .into(),
-                searched_items: None,
+                            window,
+                            cx,
+                        );
+                    });
+                let controls = h_flex().gap_2();
+                let controls = if has_background {
+                    let clear =
+                        Button::new("clear-background").label("×").danger().on_click(cx.listener(|_, _, _, cx| {
+                            backgrounds::set(None, cx);
+                        }));
+                    controls.child(choose).child(clear)
+                } else {
+                    controls.child(choose)
+                };
+                controls.into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::random_background,
+            description: t::settings::appearance::random_background_desc,
+            widget: SettingItemWidget::Any(Rc::new(|_, cx| {
+                Switch::new("random-background")
+                    .checked(InterfaceConfig::get(cx).random_background)
+                    .on_click(|random, _, cx| backgrounds::set_random(*random, cx))
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::backgrounds_folder,
+            description: t::settings::appearance::backgrounds_folder_desc,
+            widget: SettingItemWidget::Any(Rc::new(|_, _| {
+                Button::new("open-backgrounds-folder")
+                    .info()
+                    .icon(PandoraIcon::FolderOpen)
+                    .label(t::settings::appearance::open_backgrounds_folder())
+                    .on_click(|_, window, cx| {
+                        let folder = cx.global::<FrontendDirectories>().background_folder.clone();
+                        crate::open_folder(&folder, window, cx);
+                    })
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::background_opacity,
+            description: t::settings::appearance::background_opacity_desc,
+            widget: SettingItemWidget::Any(Rc::new(|window, cx| {
+                let opacity = InterfaceConfig::get(cx).background_opacity as f32;
+                let enabled = InterfaceConfig::get(cx).background_image.is_some();
+                let state = window.use_keyed_state("background-opacity", cx, move |_, _| {
+                    SliderState::new().min(0.0).max(100.0).step(1.0).default_value(opacity)
+                });
+                cx.subscribe_in(&state, window, |_, _, event: &SliderEvent, _, cx| {
+                    if let SliderEvent::Change(gpui_component::slider::SliderValue::Single(value)) = event {
+                        InterfaceConfig::get_mut(cx).background_opacity = *value as i32;
+                        cx.refresh_windows();
+                    }
+                })
+                .detach();
+                Slider::new(&state)
+                    .w_32()
+                    .px_2()
+                    .disabled(!enabled)
+                    .opacity(if enabled { 1.0 } else { 0.33 })
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::theme::font,
+            description: t::settings::appearance::theme::font_desc,
+            widget: create_font_dropdown(window, cx),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::theme::font_size,
+            description: t::settings::appearance::theme::font_size_desc,
+            widget: SettingItemWidget::Integer {
+                get: |cx| cx.theme().font_size.as_f32().round() as i32,
+                set: |val, cx| {
+                    InterfaceConfig::get_mut(cx).set_font_size(val);
+                    InterfaceConfig::apply_theme(cx, true);
+                },
+                min: Some(8),
+                max: Some(32),
             },
-            SettingGroup {
-                title: Some(t::settings::appearance::window),
-                items: vec![
-                    SettingItem {
-                        title: t::settings::appearance::window::settings_descriptions,
-                        description: t::settings::appearance::window::settings_descriptions_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.show_settings_descriptions,
-                            |cfg, val| cfg.show_settings_descriptions = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::window::settings_separate_window,
-                        description: t::settings::appearance::window::settings_separate_window_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.settings_separate_window,
-                            |cfg, val| cfg.settings_separate_window = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::window::use_os_titlebar,
-                        description: t::settings::appearance::window::use_os_titlebar_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.use_os_titlebar,
-                            |cfg, val| cfg.use_os_titlebar = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::window::hide_main_window,
-                        description: t::settings::appearance::window::hide_main_window_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.hide_main_window_on_launch,
-                            |cfg, val| cfg.hide_main_window_on_launch = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::window::quit_when_main_window_closed,
-                        description: t::settings::appearance::window::quit_when_main_window_closed_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.quit_on_main_closed,
-                            |cfg, val| cfg.quit_on_main_closed = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::general::general::live_game_output_display,
-                        description: t::settings::general::general::live_game_output_display_desc,
-                        widget: create_live_game_output_dropdown(window, cx),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::general::general::reuse_game_output_window,
-                        description: t::settings::general::general::reuse_game_output_window_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.reuse_game_output_window,
-                            |cfg, val| cfg.reuse_game_output_window = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::general::general::show_quickplay_page,
-                        description: t::settings::general::general::show_quickplay_page_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.show_quickplay_page,
-                            |cfg, val| cfg.show_quickplay_page = val,
-                        ),
-                        ..Default::default()
-                    },
-                ]
-                .into(),
-                searched_items: None,
-            },
-            SettingGroup {
-                title: Some(t::settings::appearance::background),
-                items: vec![
-                    SettingItem {
-                        title: t::settings::appearance::background::animated,
-                        description: t::settings::appearance::background::animated_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.background_animated,
-                            |cfg, val| cfg.background_animated = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::background::skin_animation,
-                        description: t::settings::appearance::background::skin_animation_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.skin_animation,
-                            |cfg, val| cfg.skin_animation = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::background::snow,
-                        description: t::settings::appearance::background::snow_desc,
-                        widget: SettingItemWidget::Switch(|cfg| cfg.snow_effect, |cfg, val| cfg.snow_effect = val),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::background::quality,
-                        description: t::settings::appearance::background::quality_desc,
-                        widget: create_quality_slider(cx),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::background::effect,
-                        description: t::settings::appearance::background::effect_desc,
-                        widget: SettingItemWidget::FullWidth(Rc::new(|_, cx| render_effect_picker(cx))),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::background::effect_color,
-                        description: t::settings::appearance::background::effect_color_desc,
-                        widget: SettingItemWidget::Any(Rc::new(render_effect_color)),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::background::custom,
-                        description: t::settings::appearance::background::custom_desc,
-                        widget: SettingItemWidget::Any(Rc::new(|_, cx| render_custom_background(cx))),
-                        ..Default::default()
-                    },
-                ]
-                .into(),
-                searched_items: None,
-            },
-            SettingGroup {
-                title: Some(t::settings::appearance::sidebar),
-                items: vec![
-                    SettingItem {
-                        title: t::settings::appearance::sidebar::show_recent_instances,
-                        description: t::settings::appearance::sidebar::show_recent_instances_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.show_recent_instances,
-                            |cfg, val| cfg.show_recent_instances = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::sidebar::show_sidebar_icons,
-                        description: t::settings::appearance::sidebar::show_sidebar_icons_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.show_sidebar_icons,
-                            |cfg, val| cfg.show_sidebar_icons = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::sidebar::multi_game,
-                        description: t::settings::appearance::sidebar::multi_game_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.workspace.multi_game,
-                            |cfg, val| cfg.workspace.multi_game = val,
-                        ),
-                        ..Default::default()
-                    },
-                    SettingItem {
-                        title: t::settings::appearance::sidebar::show_hytale,
-                        description: t::settings::appearance::sidebar::show_hytale_desc,
-                        widget: SettingItemWidget::Switch(
-                            |cfg| cfg.workspace.show_hytale,
-                            |cfg, val| cfg.workspace.show_hytale = val,
-                        ),
-                        ..Default::default()
-                    },
-                ]
-                .into(),
-                searched_items: None,
-            },
-        ]
-        .into(),
-        searched_groups: None,
-    }
+            ..Default::default()
+        },
+    ]
+}
+
+pub(super) fn window_items(window: &mut Window, cx: &mut App) -> [SettingItem; 8] {
+    [
+        SettingItem {
+            title: t::settings::appearance::window::settings_descriptions,
+            description: t::settings::appearance::window::settings_descriptions_desc,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.show_settings_descriptions,
+                |cfg, val| cfg.show_settings_descriptions = val,
+            ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::window::settings_separate_window,
+            description: t::settings::appearance::window::settings_separate_window_desc,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.settings_separate_window,
+                |cfg, val| cfg.settings_separate_window = val,
+            ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::window::use_os_titlebar,
+            description: t::settings::appearance::window::use_os_titlebar_desc,
+            widget: SettingItemWidget::Switch(|cfg| cfg.use_os_titlebar, |cfg, val| cfg.use_os_titlebar = val),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::window::hide_main_window,
+            description: t::settings::appearance::window::hide_main_window_desc,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.hide_main_window_on_launch,
+                |cfg, val| cfg.hide_main_window_on_launch = val,
+            ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::window::quit_when_main_window_closed,
+            description: t::settings::appearance::window::quit_when_main_window_closed_desc,
+            widget: SettingItemWidget::Switch(|cfg| cfg.quit_on_main_closed, |cfg, val| cfg.quit_on_main_closed = val),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::general::general::live_game_output_display,
+            description: t::settings::general::general::live_game_output_display_desc,
+            widget: create_live_game_output_dropdown(window, cx),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::general::general::reuse_game_output_window,
+            description: t::settings::general::general::reuse_game_output_window_desc,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.reuse_game_output_window,
+                |cfg, val| cfg.reuse_game_output_window = val,
+            ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::general::general::show_quickplay_page,
+            description: t::settings::general::general::show_quickplay_page_desc,
+            widget: SettingItemWidget::Switch(|cfg| cfg.show_quickplay_page, |cfg, val| cfg.show_quickplay_page = val),
+            ..Default::default()
+        },
+    ]
+}
+
+pub(super) fn background_items(cx: &mut App) -> [SettingItem; 9] {
+    [
+        SettingItem {
+            title: t::settings::appearance::background::animated,
+            description: t::settings::appearance::background::animated_desc,
+            widget: SettingItemWidget::Switch(|cfg| cfg.background_animated, |cfg, val| cfg.background_animated = val),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::background::show_skin,
+            description: t::settings::appearance::background::show_skin_desc,
+            widget: SettingItemWidget::Switch(|cfg| cfg.show_quickplay_skin, |cfg, val| cfg.show_quickplay_skin = val),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::background::skin_animation,
+            description: t::settings::appearance::background::skin_animation_desc,
+            widget: SettingItemWidget::Switch(|cfg| cfg.skin_animation, |cfg, val| cfg.skin_animation = val),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::background::snow,
+            description: t::settings::appearance::background::snow_desc,
+            widget: SettingItemWidget::Switch(|cfg| cfg.snow_effect, |cfg, val| cfg.snow_effect = val),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::background::quality,
+            description: t::settings::appearance::background::quality_desc,
+            widget: create_quality_slider(cx),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::background::effect,
+            description: t::settings::appearance::background::effect_desc,
+            widget: SettingItemWidget::FullWidth(Rc::new(|_, cx| render_effect_picker(cx))),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::background::effect_color,
+            description: t::settings::appearance::background::effect_color_desc,
+            widget: SettingItemWidget::Any(Rc::new(render_effect_color)),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::background::custom,
+            description: t::settings::appearance::background::custom_desc,
+            widget: SettingItemWidget::Any(Rc::new(|_, cx| render_custom_background(cx))),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::background::match_launcher,
+            description: t::settings::appearance::background::match_launcher_desc,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.quickplay_matches_launcher,
+                |cfg, val| cfg.quickplay_matches_launcher = val,
+            ),
+            ..Default::default()
+        },
+    ]
+}
+
+pub(super) fn sidebar_items() -> [SettingItem; 2] {
+    [
+        SettingItem {
+            title: t::settings::appearance::sidebar::show_recent_instances,
+            description: t::settings::appearance::sidebar::show_recent_instances_desc,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.show_recent_instances,
+                |cfg, val| cfg.show_recent_instances = val,
+            ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::sidebar::show_sidebar_icons,
+            description: t::settings::appearance::sidebar::show_sidebar_icons_desc,
+            widget: SettingItemWidget::Switch(|cfg| cfg.show_sidebar_icons, |cfg, val| cfg.show_sidebar_icons = val),
+            ..Default::default()
+        },
+    ]
 }
 
 fn theme_options(cx: &App) -> Vec<NamedDropdownItem<SharedString>> {
@@ -435,7 +458,8 @@ fn create_quality_slider(cx: &mut App) -> SettingItemWidget {
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(t::settings::appearance::background::quality_low())
-            .child(div().w(px(110.0)).child(Slider::new(&state)))
+            // The thumb is centred on the end of the bar, so it needs room beside it
+            .child(div().w(px(126.0)).px_2().child(Slider::new(&state)))
             .child(t::settings::appearance::background::quality_high())
             .into_any_element()
     }))
@@ -552,7 +576,9 @@ fn render_effect_color(window: &mut Window, cx: &mut Context<SettingsRoot>) -> A
 }
 
 fn render_custom_background(cx: &mut Context<SettingsRoot>) -> AnyElement {
-    let current = InterfaceConfig::get(cx).custom_background.clone();
+    let config = InterfaceConfig::get(cx);
+    let current = config.custom_background.clone();
+    let overridden = config.quickplay_launcher_background().is_some();
     let file_name = current
         .as_ref()
         .and_then(|path| path.file_name())
@@ -564,6 +590,7 @@ fn render_custom_background(cx: &mut Context<SettingsRoot>) -> AnyElement {
             this.child(div().text_sm().max_w(px(140.0)).truncate().child(name)).child(
                 Button::new("remove-background")
                     .label(t::settings::appearance::background::remove())
+                    .disabled(overridden)
                     .on_click(|_, _, cx| {
                         InterfaceConfig::get_mut(cx).custom_background = None;
                         cx.refresh_windows();
@@ -575,48 +602,85 @@ fn render_custom_background(cx: &mut Context<SettingsRoot>) -> AnyElement {
                 .info()
                 .icon(PandoraIcon::Image)
                 .label(t::settings::appearance::background::select_file())
-                .on_click(|_, window, cx| select_custom_background(window, cx)),
+                .disabled(overridden)
+                .on_click(|_, window, cx| {
+                    select_background(
+                        t::settings::appearance::background::select_prompt(),
+                        is_supported_image,
+                        None,
+                        |path, cx| InterfaceConfig::get_mut(cx).custom_background = Some(path.into()),
+                        window,
+                        cx,
+                    );
+                }),
         )
         .into_any_element()
 }
 
-fn select_custom_background(window: &mut Window, cx: &mut App) {
+/// Asks for a file and has `apply` set it as a background, if it's a video that can be played or an
+/// image `accepts_image` agrees to. With a folder to `keep_in`, it's the copy in there that's set.
+fn select_background(
+    prompt: &'static str,
+    accepts_image: fn(&Path) -> bool,
+    keep_in: Option<Arc<Path>>,
+    apply: fn(PathBuf, &mut App),
+    window: &mut Window,
+    cx: &mut App,
+) {
     let receiver = cx.prompt_for_paths(PathPromptOptions {
         files: true,
         directories: false,
         multiple: false,
-        prompt: Some(t::settings::appearance::background::select_prompt().into()),
+        prompt: Some(prompt.into()),
     });
 
     window
         .spawn(cx, async move |cx| {
-            let Ok(Ok(Some(paths))) = receiver.await else {
+            let path = match receiver.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Err(error)) => {
+                    _ = cx.update(|window, cx| {
+                        window.push_notification(Notification::error(error.to_string()).autohide(false), cx);
+                    });
+                    None
+                },
+                _ => None,
+            };
+            let Some(path) = path else {
                 return;
             };
-            let Some(path) = paths.into_iter().next() else {
-                return;
+
+            let problem = if backgrounds::is_video(&path) {
+                let path = path.clone();
+                let checked = cx.background_executor().spawn(async move { video::check(&path) }).await;
+                checked.err().map(|error| {
+                    log::warn!("Can't use this video as a background: {error:#}");
+                    t::settings::appearance::background::unsupported_video()
+                })
+            } else {
+                (!accepts_image(&path)).then(t::settings::appearance::background::unsupported)
             };
-            _ = cx.update(|window, cx| {
-                if is_supported_image(&path) {
-                    InterfaceConfig::get_mut(cx).custom_background = Some(path.into());
+            let path = match keep_in {
+                Some(folder) if problem.is_none() => {
+                    cx.background_executor().spawn(async move { backgrounds::keep(path, &folder) }).await
+                },
+                _ => path,
+            };
+            _ = cx.update(|window, cx| match problem {
+                Some(problem) => window.push_notification(Notification::error(problem), cx),
+                None => {
+                    apply(path, cx);
                     cx.refresh_windows();
-                } else {
-                    window
-                        .push_notification(Notification::error(t::settings::appearance::background::unsupported()), cx);
-                }
+                },
             });
         })
         .detach();
 }
 
-/// Whether the background can be drawn from this file. Videos aren't supported.
+/// Whether the background can be drawn from this file, going by its extension.
 fn is_supported_image(path: &Path) -> bool {
-    let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
-        return false;
-    };
-    ["png", "jpg", "jpeg", "gif", "webp", "bmp"]
-        .iter()
-        .any(|supported| extension.eq_ignore_ascii_case(supported))
+    backgrounds::extension(path)
+        .is_some_and(|extension| ["png", "jpg", "jpeg", "gif", "webp", "bmp"].contains(&extension.as_str()))
 }
 
 #[cfg(test)]
@@ -631,10 +695,11 @@ mod tests {
         assert!(is_supported_image(Path::new("/tmp/sunset.PNG")));
         assert!(is_supported_image(Path::new("/tmp/loop.gif")));
         assert!(is_supported_image(Path::new("/tmp/photo.jpeg")));
+        assert!(is_supported_image(Path::new("/tmp/loop.gif.arcade")));
     }
 
     #[test]
-    fn videos_and_other_files_are_turned_away() {
+    fn other_files_are_not_images() {
         assert!(!is_supported_image(Path::new("/tmp/clip.mp4")));
         assert!(!is_supported_image(Path::new("/tmp/notes.txt")));
         assert!(!is_supported_image(Path::new("/tmp/no_extension")));

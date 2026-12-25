@@ -1,4 +1,6 @@
 pub mod background_effect;
+pub mod background_media;
+pub mod cape_view;
 pub mod clipped_element;
 pub mod content_label;
 pub mod content_list;
@@ -11,6 +13,7 @@ pub mod instance_dropdown;
 pub(crate) mod instance_identity;
 pub mod instance_list;
 pub mod java_runtime_picker;
+pub mod layer_toggles;
 pub(crate) mod list_order;
 pub mod main_title_bar;
 pub mod menu;

@@ -1,0 +1,13 @@
+--- a/src/mp4box/mod.rs
++++ b/src/mp4box/mod.rs
+@@ -337,6 +337,10 @@
+ }
+ 
+ pub fn skip_box<S: Seek>(seeker: &mut S, size: u64) -> Result<()> {
++    // Going back to the start of the box would read it again, forever
++    if size < HEADER_SIZE {
++        return Err(Error::InvalidData("box is smaller than its header"));
++    }
+     let start = box_start(seeker)?;
+     skip_bytes_to(seeker, start + size)?;
+     Ok(())

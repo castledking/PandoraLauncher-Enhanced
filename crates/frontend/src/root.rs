@@ -1,5 +1,5 @@
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -19,6 +19,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
     Backwards, CloseWindow, Forwards, OpenSettings, clear_game_output_window,
+    component::background_media::{BackgroundSlot, background_media},
     entity::DataEntities,
     game_output::{GameOutput, GameOutputRoot, GameOutputTarget},
     get_game_output_window,
@@ -172,20 +173,22 @@ impl Render for LauncherRoot {
             })
             .into_any_element();
 
-        if let Some(path) = config.background_image.as_deref() {
-            let opacity = config.background_opacity as f32 / 100.0;
-            // The id is what lets gpui step through a GIF's frames; without one it
-            // keeps (and repaints) frame zero only
-            let image = img(ImageSource::from(PathBuf::from(path)))
-                .size_full()
-                .absolute()
-                .object_fit(ObjectFit::Cover)
-                .id("launcher-background");
+        let opacity = config.background_opacity as f32 / 100.0;
+        let background_image = config.background_image.clone();
+        if let Some(background) =
+            background_media(BackgroundSlot::Launcher, background_image.as_deref().map(Path::new), cx)
+        {
             v_flex()
                 .relative()
                 .size_full()
-                .child(image)
-                .child(v_flex().size_full().absolute().bg(cx.theme().background.opacity(1.0 - opacity)).child(content))
+                .child(background)
+                .child(
+                    v_flex()
+                        .size_full()
+                        .absolute()
+                        .bg(cx.theme().background.opacity(1.0 - opacity))
+                        .child(content),
+                )
                 .into_any_element()
         } else {
             content

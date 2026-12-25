@@ -16,86 +16,83 @@ use crate::{
 };
 
 pub(super) fn create_page() -> SettingPage {
-    SettingPage {
-        title: t::settings::network,
-        groups: vec![SettingGroup {
-            title: Some(t::settings::network::launcher_proxy),
-            items: vec![
-                SettingItem {
-                    title: t::settings::network::launcher_proxy::enable_proxy,
-                    description: t::settings::network::launcher_proxy::enable_proxy_desc,
-                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                        Switch::new("enable-proxy")
-                            .checked(backend.proxy.enabled)
-                            .on_click(cx.listener(|root, val, _, cx| {
-                                let Some(mut proxy_settings) = root.backend_config().map(|b| b.proxy.clone()) else {
-                                    return;
-                                };
-                                if proxy_settings.enabled != *val {
-                                    proxy_settings.enabled = *val;
-                                    root.set_proxy_settings(proxy_settings, cx);
-                                }
-                            }))
-                            .into_any_element()
-                    })),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::network::launcher_proxy::protocol,
-                    description: t::settings::network::launcher_proxy::protocol_desc,
-                    widget: create_proxy_protocol_widget(),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::network::launcher_proxy::host,
-                    description: t::settings::network::launcher_proxy::host_desc,
-                    widget: create_proxy_host_widget(),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::network::launcher_proxy::port,
-                    description: t::settings::network::launcher_proxy::port_desc,
-                    widget: create_proxy_port_widget(),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::network::launcher_proxy::use_auth,
-                    description: t::settings::network::launcher_proxy::use_auth_desc,
-                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                        Switch::new("enable-proxy-auth")
-                            .checked(backend.proxy.auth_enabled)
-                            .on_click(cx.listener(|root, val, _, cx| {
-                                let Some(mut proxy_settings) = root.backend_config().map(|b| b.proxy.clone()) else {
-                                    return;
-                                };
-                                if proxy_settings.auth_enabled != *val {
-                                    proxy_settings.auth_enabled = *val;
-                                    root.set_proxy_settings(proxy_settings, cx);
-                                }
-                            }))
-                            .into_any_element()
-                    })),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::network::launcher_proxy::username,
-                    description: t::settings::network::launcher_proxy::username_desc,
-                    widget: create_proxy_username_widget(),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::network::launcher_proxy::password,
-                    description: t::settings::network::launcher_proxy::password_desc,
-                    widget: create_proxy_password_widget(),
-                    ..Default::default()
-                },
-            ]
-            .into(),
-            searched_items: None,
-        }]
-        .into(),
-        searched_groups: None,
-    }
+    SettingPage::new(
+        t::settings::network,
+        vec![SettingGroup::new(Some(t::settings::network::launcher_proxy), items())],
+    )
+}
+
+pub(super) fn items() -> [SettingItem; 7] {
+    [
+        SettingItem {
+            title: t::settings::network::launcher_proxy::enable_proxy,
+            description: t::settings::network::launcher_proxy::enable_proxy_desc,
+            widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                Switch::new("enable-proxy")
+                    .checked(backend.proxy.enabled)
+                    .on_click(cx.listener(|root, val, _, cx| {
+                        let Some(mut proxy_settings) = root.backend_config().map(|b| b.proxy.clone()) else {
+                            return;
+                        };
+                        if proxy_settings.enabled != *val {
+                            proxy_settings.enabled = *val;
+                            root.set_proxy_settings(proxy_settings, cx);
+                        }
+                    }))
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::network::launcher_proxy::protocol,
+            description: t::settings::network::launcher_proxy::protocol_desc,
+            widget: create_proxy_protocol_widget(),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::network::launcher_proxy::host,
+            description: t::settings::network::launcher_proxy::host_desc,
+            widget: create_proxy_host_widget(),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::network::launcher_proxy::port,
+            description: t::settings::network::launcher_proxy::port_desc,
+            widget: create_proxy_port_widget(),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::network::launcher_proxy::use_auth,
+            description: t::settings::network::launcher_proxy::use_auth_desc,
+            widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                Switch::new("enable-proxy-auth")
+                    .checked(backend.proxy.auth_enabled)
+                    .on_click(cx.listener(|root, val, _, cx| {
+                        let Some(mut proxy_settings) = root.backend_config().map(|b| b.proxy.clone()) else {
+                            return;
+                        };
+                        if proxy_settings.auth_enabled != *val {
+                            proxy_settings.auth_enabled = *val;
+                            root.set_proxy_settings(proxy_settings, cx);
+                        }
+                    }))
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::network::launcher_proxy::username,
+            description: t::settings::network::launcher_proxy::username_desc,
+            widget: create_proxy_username_widget(),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::network::launcher_proxy::password,
+            description: t::settings::network::launcher_proxy::password_desc,
+            widget: create_proxy_password_widget(),
+            ..Default::default()
+        },
+    ]
 }
 
 fn create_proxy_protocol_widget() -> SettingItemWidget {

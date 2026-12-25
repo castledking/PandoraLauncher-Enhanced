@@ -188,6 +188,8 @@ pub fn start(
         None
     };
 
+    crate::limits::apply(&config.get().resources);
+
     let http_client_provider =
         HttpClientProvider::create(&*schema::USER_AGENT, &proxy_config, proxy_password.as_deref());
 
@@ -241,11 +243,12 @@ pub fn start(
         login_semaphore: Arc::new(Semaphore::new(1)),
         cached_minecraft_profiles: Default::default(),
         skin_manager: Default::default(),
+        capes: Default::default(),
         server_list_pinger: Arc::new(ServerListPinger::new()),
         quit_coordinator: quit_handler,
         should_quit: AtomicBool::new(false),
         active_instance_deletions: Default::default(),
-        content_install_semaphore: Semaphore::new(8),
+        content_library_in_use: Default::default(),
         servers: Default::default(),
         hytale: Default::default(),
         manual_curseforge_downloads: ManualCurseforgeDownloadSession::default(),
@@ -343,11 +346,14 @@ pub struct BackendState {
     pub login_semaphore: Arc<Semaphore>,
     pub cached_minecraft_profiles: Arc<RwLock<FxHashMap<Uuid, CachedMinecraftProfile>>>,
     pub skin_manager: Arc<RwLock<SkinManager>>,
+    pub capes: crate::community_capes::CapesService,
     pub server_list_pinger: Arc<ServerListPinger>,
     pub quit_coordinator: QuitCoordinator,
     pub should_quit: AtomicBool,
     pub(crate) active_instance_deletions: std::sync::atomic::AtomicUsize,
-    pub content_install_semaphore: Semaphore,
+    /// Read by anything that relies on files staying in the content library, and written to clear
+    /// it. Only ever tried for writing: readers nest, and would wait for each other behind a writer.
+    pub(crate) content_library_in_use: tokio::sync::RwLock<()>,
     pub servers: crate::ServerRegistry,
     pub hytale: crate::hytale::HytaleServers,
     pub manual_curseforge_downloads: ManualCurseforgeDownloadSession,
@@ -396,7 +402,16 @@ impl BackendState {
         // Pre-fetch version manifest
         self.meta.preload(MinecraftVersionManifestMetadataItem);
 
-        Arc::new(self).handle(recv, watcher_rx).await;
+        let backend = Arc::new(self);
+        tokio::task::spawn({
+            let backend = backend.clone();
+            async move {
+                // It reads through every instance, which can wait until the launcher is up
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                backend.enforce_unused_content_limit().await;
+            }
+        });
+        backend.handle(recv, watcher_rx).await;
     }
 
     pub fn migrate_servers_if_needed(&self) {
@@ -685,6 +700,7 @@ impl BackendState {
     fn check_child_processes(self: &Arc<Self>) {
         let mut any_process_alive = false;
         let mut deferred_changes = Vec::new();
+        let mut post_exit_hooks = Vec::new();
 
         let mut instance_state = self.instance_state.write();
         for instance in instance_state.instances.iter_mut() {
@@ -752,6 +768,12 @@ impl BackendState {
             if (instance.rename_folder_when_stopped || instance.delete_when_stopped.is_some()) && instance.is_stopped() {
                 deferred_changes.push(instance.id);
             }
+            if instance.post_exit_hook.is_some() && instance.is_stopped() {
+                let hook = instance.post_exit_hook.take();
+                if instance.delete_when_stopped.is_none() {
+                    post_exit_hooks.extend(hook.map(|hook| (instance.id, hook)));
+                }
+            }
             any_process_alive |= !instance.processes.is_empty() || !instance.closing_processes.is_empty();
         }
 
@@ -759,6 +781,11 @@ impl BackendState {
             self.apply_deferred_changes(&mut instance_state, id);
         }
         drop(instance_state);
+
+        // The instance is where it's going to stay by now, with its own mods back in place
+        for (id, hook) in post_exit_hooks {
+            self.run_post_exit_hook(id, hook);
+        }
 
         any_process_alive |= self.check_hytale_processes();
         self.quit_coordinator.set_can_quit(!any_process_alive && self.active_instance_deletions.load(Ordering::Relaxed) == 0);
@@ -981,6 +1008,7 @@ impl BackendState {
     }
 
     pub async fn prelaunch(self: &Arc<Self>, id: InstanceID, modal_action: &ModalAction) {
+        let _in_use = self.content_library_in_use.read().await;
         self.apply_syncing_to_instance(id);
         self.prelaunch_setup_mods(id, modal_action).await
     }

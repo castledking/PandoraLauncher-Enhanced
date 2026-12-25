@@ -526,6 +526,32 @@ impl ModMetadataManager {
         summary
     }
 
+    /// Forgets what is known about files that were deleted from the content library, along with the
+    /// modpacks that bring them, so that a modpack downloads them again when it needs them.
+    pub fn forget(&self, deleted: &FxHashSet<[u8; 20]>) {
+        if deleted.is_empty() {
+            return;
+        }
+        self.by_hash.write().retain(|hash, summary| {
+            !deleted.contains(hash)
+                && match &summary.extra {
+                    ContentType::ModrinthModpack { files, .. } | ContentType::CurseforgeModpack { files, .. } => {
+                        !files.iter().any(|file| deleted.contains(&file.hash))
+                    },
+                    _ => true,
+                }
+        });
+    }
+
+    /// Deletes the project icons that were downloaded, which happens again once they're shown.
+    /// Returns how many bytes that freed.
+    pub fn delete_remote_icons(&self) -> u64 {
+        let freed = crate::storage::delete_contents(&self.remote_icons_dir);
+        self.remote_icons.write().clear();
+        self.remote_icon_attempts.lock().clear();
+        freed
+    }
+
     fn put(self: &Arc<Self>, hash: [u8; 20], summary: Arc<ContentSummary>) {
         self.by_hash.write().insert(hash, summary.clone());
 

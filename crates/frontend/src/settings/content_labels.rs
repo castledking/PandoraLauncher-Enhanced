@@ -30,46 +30,40 @@ use crate::{
 };
 
 pub(super) fn create_page(data: &DataEntities, window: &mut Window, cx: &mut App) -> SettingPage {
+    SettingPage::new(t::settings::content_labels, vec![SettingGroup::new(None, items(data, window, cx))])
+}
+
+pub(super) fn items(data: &DataEntities, window: &mut Window, cx: &mut App) -> [SettingItem; 3] {
     let editor = cx.new(|cx| GlobalLabels::new(data.clone(), window, cx));
-    SettingPage {
-        title: t::settings::content_labels,
-        groups: vec![SettingGroup {
-            title: None,
-            items: vec![
-                SettingItem {
-                    title: t::settings::content_labels::automatic,
-                    description: t::settings::content_labels::automatic_description,
-                    widget: SettingItemWidget::Switch(
-                        |cfg| cfg.automatic_content_labels,
-                        |cfg, val| cfg.automatic_content_labels = val,
-                    ),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::instance::content::categories,
-                    description: t::instance::content::label::manage::description,
-                    widget: SettingItemWidget::Any(Rc::new(|_, _| {
-                        Button::new("manage-content-categories")
-                            .label(t::instance::content::label::manage_categories())
-                            .icon(PandoraIcon::Tags)
-                            .on_click(|_, window, cx| crate::modals::content_label::open_manage_categories(window, cx))
-                            .into_any_element()
-                    })),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::content_labels::global,
-                    description: t::settings::content_labels::description,
-                    widget: SettingItemWidget::FullWidth(Rc::new(move |_, _| editor.clone().into_any_element())),
-                    ..Default::default()
-                },
-            ]
-            .into(),
-            searched_items: None,
-        }]
-        .into(),
-        searched_groups: None,
-    }
+    [
+        SettingItem {
+            title: t::settings::content_labels::automatic,
+            description: t::settings::content_labels::automatic_description,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.automatic_content_labels,
+                |cfg, val| cfg.automatic_content_labels = val,
+            ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::instance::content::categories,
+            description: t::instance::content::label::manage::description,
+            widget: SettingItemWidget::Any(Rc::new(|_, _| {
+                Button::new("manage-content-categories")
+                    .label(t::instance::content::label::manage_categories())
+                    .icon(PandoraIcon::Tags)
+                    .on_click(|_, window, cx| crate::modals::content_label::open_manage_categories(window, cx))
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::content_labels::global,
+            description: t::settings::content_labels::description,
+            widget: SettingItemWidget::FullWidth(Rc::new(move |_, _| editor.clone().into_any_element())),
+            ..Default::default()
+        },
+    ]
 }
 
 struct GlobalLabels {

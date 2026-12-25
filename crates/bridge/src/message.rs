@@ -6,7 +6,7 @@ use std::{
 };
 
 use schema::{
-    backend_config::{BackendConfig, ProxyConfig, ServerDefaults},
+    backend_config::{BackendConfig, LaunchHooks, ProxyConfig, ResourceLimits, ServerDefaults},
     content::ContentSourceOrigin,
     content_label::ContentLabelEdit,
     instance::{
@@ -27,6 +27,9 @@ use uuid::Uuid;
 
 use crate::{
     account::Account,
+    capes::{
+        CapeFile, CapeFileError, CapeSearch, CapeSource, CapesResult, CommunityCape, CommunityCapes, ReportReason,
+    },
     game_output::GameOutputLogLevel,
     hytale::{
         HytaleConfigRevision, HytaleContentQuery, HytaleContentResults, HytaleModChange, HytaleModList,
@@ -46,6 +49,7 @@ use crate::{
     modal_action::ModalAction,
     notify_signal::KeepAliveNotifySignalHandle,
     server_sync::ServerSyncPlan,
+    storage::StorageUsage,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +167,11 @@ pub enum MessageToBackend {
     SetInstanceWrapperCommand {
         id: InstanceID,
         wrapper_command: InstanceWrapperCommandConfiguration,
+    },
+    SetInstanceLaunchHooks {
+        id: InstanceID,
+        pre_launch: InstanceWrapperCommandConfiguration,
+        post_exit: InstanceWrapperCommandConfiguration,
     },
     SetInstanceJvmFlags {
         id: InstanceID,
@@ -372,6 +381,35 @@ pub enum MessageToBackend {
     /// Whether new instances start with the sandbox enabled.
     SetSandboxByDefault {
         value: bool,
+    },
+    /// Commands run around every instance that doesn't have its own.
+    SetLaunchHooks {
+        hooks: LaunchHooks,
+    },
+    SetResourceLimits {
+        limits: ResourceLimits,
+    },
+    GetStorageUsage {
+        channel: tokio::sync::oneshot::Sender<StorageUsage>,
+    },
+    /// Deletes the downloads that no instance uses. Answers with how many bytes that freed.
+    ClearUnusedContent {
+        channel: tokio::sync::oneshot::Sender<Result<u64, Arc<str>>>,
+    },
+    /// Deletes what is only kept to save downloading it again. Answers with how many bytes that freed.
+    ClearCache {
+        channel: tokio::sync::oneshot::Sender<u64>,
+    },
+    /// Copies the launcher's own files into the backups folder.
+    BackUpAppData {
+        /// Answers with the backup if the user asked for one. Without it, this is the one made as
+        /// the launcher starts, which is skipped if there's no need for it.
+        channel: Option<tokio::sync::oneshot::Sender<Result<Arc<Path>, Arc<str>>>>,
+    },
+    /// Writes a ZIP file for whoever looks into a problem.
+    ExportDebugInfo {
+        output: PathBuf,
+        channel: tokio::sync::oneshot::Sender<Result<(), Arc<str>>>,
     },
     /// The Java runtimes Mojang publishes for this platform, for the runtime override
     /// picker. Answers with every runtime rather than an error, since having none is not
@@ -716,6 +754,41 @@ pub enum MessageToBackend {
     AddToSkinLibrary {
         source: UrlOrFile,
     },
+    /// Saves a skin made in the skin editor. The result is the name of the file it's in.
+    SaveToSkinLibrary {
+        skin: UniqueBytes,
+        destination: SkinDestination,
+        result: tokio::sync::oneshot::Sender<Result<Arc<str>, Arc<str>>>,
+    },
+    /// Gets a cape from another website.
+    FetchCape {
+        source: CapeSource,
+        result: tokio::sync::oneshot::Sender<Result<CapeFile, CapeFileError>>,
+    },
+    GetCommunityCapes {
+        search: CapeSearch,
+        result: CapesResult<CommunityCapes>,
+    },
+    /// Shows a cape to everyone, by the account's name.
+    PublishCape {
+        account: Uuid,
+        name: Arc<str>,
+        cape: UniqueBytes,
+        result: CapesResult<CommunityCape>,
+    },
+    /// Takes back a cape the account has published.
+    UnpublishCape {
+        account: Uuid,
+        cape: Arc<str>,
+        result: CapesResult<()>,
+    },
+    ReportCape {
+        account: Uuid,
+        cape: Arc<str>,
+        reason: ReportReason,
+        details: Arc<str>,
+        result: CapesResult<()>,
+    },
     CopyPlayerSkin {
         username: Arc<str>,
     },
@@ -960,6 +1033,15 @@ pub struct SkinLibrary {
     pub state: BridgeDataLoadState,
     pub skins: Arc<[UniqueBytes]>,
     pub folder: Arc<Path>,
+}
+
+pub enum SkinDestination {
+    /// A new file, with a number after the name if that's taken.
+    New { name: Arc<str> },
+    /// The file in the skin library that has this skin now.
+    Replace { skin: UniqueBytes },
+    /// A file an earlier save made, whether or not it's still there.
+    File { name: Arc<str> },
 }
 
 pub enum UrlOrFile {

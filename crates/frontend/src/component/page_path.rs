@@ -41,6 +41,7 @@ impl RenderOnce for PagePath {
                     | PageType::Instances
                     | PageType::Servers
                     | PageType::Skins
+                    | PageType::Capes
                     | PageType::Modrinth { installing_for: None }
                     | PageType::Curseforge { installing_for: None }
                     | PageType::Hytale { .. }

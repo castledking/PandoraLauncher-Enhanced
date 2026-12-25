@@ -1,12 +1,15 @@
 use std::sync::Arc;
 
 use crate::{
-    component::{player_model_widget::PlayerModelWidget, shrinking_text::ShrinkingText},
+    component::{
+        player_model_widget::{OpenSkinEditor, PlayerModelWidget},
+        shrinking_text::ShrinkingText,
+    },
     data_asset_loader::DataAssetLoader,
     entity::{DataEntities, account::AccountExt},
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
-    pages::page::Page,
+    pages::{page::Page, skin_editor_page},
     png_render_cache::ImageTransformation,
     skin_renderer::determine_skin_variant,
     skin_thumbnail_cache::SkinThumbnailCache,
@@ -50,6 +53,9 @@ pub struct SkinsPage {
     request_account_skin: Option<Task<()>>,
     request_account_skin_for: Option<Uuid>,
     selected_skin: UniqueBytes,
+    /// Whether the skin was picked by coming here with it, which the account's own skin loading
+    /// afterwards shouldn't undo.
+    keep_selected_skin: bool,
     selected_cape: Option<(Uuid, Arc<str>)>,
     active_cape: Option<(Uuid, Arc<str>)>,
     pending_apply_cape: bool,
@@ -67,7 +73,13 @@ pub static DEFAULT_SKIN: Lazy<UniqueBytes> =
     Lazy::new(|| UniqueBytes::new(include_bytes!("../../../../assets/images/default_skin.png")));
 
 impl SkinsPage {
-    pub fn new(data: &DataEntities, window: &mut Window, cx: &mut App) -> Self {
+    pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let player_model_widget = cx.new(|cx| PlayerModelWidget::new(cx, DEFAULT_SKIN.clone()));
+        cx.subscribe_in(&player_model_widget, window, |page, widget, _: &OpenSkinEditor, window, cx| {
+            let variant = widget.read(cx).get_variant();
+            skin_editor_page::open_in_editor(page.selected_skin.clone(), variant, window, cx);
+        })
+        .detach();
         Self {
             account_skins: FxHashMap::default(),
             account_capes: FxHashMap::default(),
@@ -76,11 +88,12 @@ impl SkinsPage {
             request_account_skin: None,
             request_account_skin_for: None,
             selected_skin: DEFAULT_SKIN.clone(),
+            keep_selected_skin: false,
             selected_cape: None,
             active_cape: None,
             pending_apply_cape: false,
             optifine_cape_in_preview: false,
-            player_model_widget: cx.new(|cx| PlayerModelWidget::new(cx, DEFAULT_SKIN.clone())),
+            player_model_widget,
             copy_skin_popover_open: false,
             copy_skin_input: cx.new(|cx| InputState::new(window, cx)),
             add_from_file_task: Task::ready(()),
@@ -144,7 +157,10 @@ impl SkinsPage {
                 let mut new_skin = None;
                 if let Ok(skin_result) = skin_result {
                     if let AccountSkinResult::Success { skin, variant } = &skin_result {
-                        if is_current_account && let Some(skin) = skin.clone() {
+                        if is_current_account
+                            && !std::mem::take(&mut page.keep_selected_skin)
+                            && let Some(skin) = skin.clone()
+                        {
                             page.selected_skin = skin.clone();
                             new_skin = Some((skin, *variant));
                         }
@@ -213,6 +229,20 @@ impl Page for SkinsPage {
 
 impl Render for SkinsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some((skin, variant)) = crate::skin_editor::take_selected(cx) {
+            self.select_skin(skin, variant, cx);
+            let account = self.data.accounts.read(cx).selected_account_uuid;
+            self.keep_selected_skin = account.is_some_and(|account| !self.account_skins.contains_key(&account));
+        }
+
+        let config = InterfaceConfig::get(cx);
+        let (show_nameplate, hide_usernames) = (config.skins_show_nameplate, config.hide_usernames);
+        let account = self.data.accounts.read(cx).selected_account.as_ref();
+        let nameplate = account
+            .filter(|_| show_nameplate)
+            .map(|account| SharedString::from(account.username(hide_usernames)));
+        self.player_model_widget.update(cx, |widget, cx| widget.set_nameplate(cx, nameplate));
+
         let theme = cx.theme();
         let button_bg = theme.tokens.button.background;
         let button_hover_bg = theme.tokens.button_hover.background;

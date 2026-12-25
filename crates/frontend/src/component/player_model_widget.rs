@@ -2,21 +2,27 @@ use std::time::Instant;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Selectable, Sizable,
+    Selectable, Sizable, ThemeStyled,
     button::Button,
     h_flex,
-    menu::ContextMenuExt,
+    popover::Popover,
     slider::{Slider, SliderEvent, SliderState},
     v_flex,
 };
 use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
 
 use crate::{
-    component::player_model::{self, PlayerModel, PlayerModelState},
+    cape,
+    component::{
+        layer_toggles::LayerToggles,
+        player_model::{self, PlayerModel, PlayerModelState},
+    },
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
-    skin_renderer::BodyPartType,
 };
+
+/// How much smaller the player is drawn with a nameplate on, for both to fit.
+const NAMEPLATE_ZOOM: f64 = 0.88;
 
 pub struct PlayerModelWidget {
     player_model_state: Entity<PlayerModelState>,
@@ -30,7 +36,14 @@ pub struct PlayerModelWidget {
     variant: SkinVariant,
     last_drag: Option<Point<Pixels>>,
     last_render: Instant,
+    /// Where the model was right-clicked, while the menu that opens is up.
+    layers_menu: Option<Point<Pixels>>,
 }
+
+/// Asks for the shown skin to be opened in the skin editor.
+pub struct OpenSkinEditor;
+
+impl EventEmitter<OpenSkinEditor> for PlayerModelWidget {}
 
 impl PlayerModelWidget {
     pub fn new(cx: &mut Context<Self>, skin: UniqueBytes) -> Self {
@@ -64,6 +77,13 @@ impl PlayerModelWidget {
             variant,
             last_drag: None,
             last_render: Instant::now(),
+            layers_menu: None,
+        }
+    }
+
+    pub fn set_nameplate(&mut self, cx: &mut App, nameplate: Option<SharedString>) {
+        if self.player_model_state.read(cx).nameplate != nameplate {
+            self.player_model_state.as_mut(cx).nameplate = nameplate;
         }
     }
 
@@ -194,9 +214,14 @@ impl Render for RotatingModel {
     }
 }
 
-#[derive(Clone, PartialEq, Action)]
-#[action(no_json)]
-pub struct ToggleSkinPartOverlayEvent(pub BodyPartType);
+fn layer_toggles(model: &Entity<PlayerModelState>, cx: &App) -> LayerToggles {
+    let from_pandora = model.read(cx).cape.as_ref().is_some_and(|cape| cape::is_from_pandora(cape));
+    LayerToggles::new(InterfaceConfig::get(cx).disabled_layers.clone(), |hidden, _, cx| {
+        InterfaceConfig::get_mut(cx).disabled_layers = hidden;
+        cx.refresh_windows();
+    })
+    .cape(from_pandora)
+}
 
 impl Render for PlayerModelWidget {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -211,16 +236,11 @@ impl Render for PlayerModelWidget {
 
         self.update_animations(window, cx);
 
-        // if locales.toml generated constant functions this could / should be a const
-        let overlays: [(&str, BodyPartType); 6] = [
-            (t::skins::player_model::overlay::head(), BodyPartType::HeadOverlay),
-            (t::skins::player_model::overlay::body(), BodyPartType::BodyOverlay),
-            (t::skins::player_model::overlay::right_arm(), BodyPartType::RightArmOverlay),
-            (t::skins::player_model::overlay::left_arm(), BodyPartType::LeftArmOverlay),
-            (t::skins::player_model::overlay::right_leg(), BodyPartType::RightLegOverlay),
-            (t::skins::player_model::overlay::left_leg(), BodyPartType::LeftLegOverlay),
-        ];
-        
+        let has_nameplate = self.player_model_state.read(cx).nameplate.is_some();
+        let show_nameplate = InterfaceConfig::get(cx).skins_show_nameplate;
+        let zoom = InterfaceConfig::get(cx).player_model_zoom.clamp(50, 400) as f64 / 100.0;
+        let zoom = if has_nameplate { zoom * NAMEPLATE_ZOOM } else { zoom };
+
         v_flex()
             .h_full()
             .child(
@@ -228,7 +248,7 @@ impl Render for PlayerModelWidget {
                     .size_full()
                     .items_center()
                     .id("player_model_widget")
-                    .child(PlayerModel::new(&self.player_model_state))
+                    .child(PlayerModel::new(&self.player_model_state).zoom(zoom))
                     .cursor_grab()
                     .on_mouse_up(
                         MouseButton::Left,
@@ -283,31 +303,78 @@ impl Render for PlayerModelWidget {
                             config.player_model_zoom = (config.player_model_zoom + delta * 5).clamp(50, 400);
                         }
                     }))
-                    .on_action(cx.listener(|_, action: &ToggleSkinPartOverlayEvent, _, cx| {
-                        let layer = action.0;
-                        let config = InterfaceConfig::get_mut(cx);
-                        match config.disabled_layers.iter().position(|part| part == &layer) {
-                            Some(pos) => {
-                                config.disabled_layers.swap_remove(pos);
-                            },
-                            None => config.disabled_layers.push(layer),
-                        }
-                    }))
-                    .context_menu(move |mut menu, _, cx| {
-                        menu = menu.label(t::skins::player_model::overlay::toggle()).check_side(gpui_component::Side::Right);
-                        let config = InterfaceConfig::get_mut(cx);
-                        let disabled_layers = config.disabled_layers.clone();
-
-                        for (name, part) in overlays {
-                            menu = menu.menu_with_check(name, !disabled_layers.contains(&part), Box::new(ToggleSkinPartOverlayEvent(part)));
-                        }
-                        menu
-                    })
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|widget, event: &MouseDownEvent, _, cx| {
+                            widget.layers_menu = Some(event.position);
+                            cx.notify();
+                        }),
+                    )
+                    .when_some(self.layers_menu, |this, position| {
+                        this.child(
+                            deferred(
+                                anchored().position(position).snap_to_window_with_margin(px(8.0)).child(
+                                    div()
+                                        .occlude()
+                                        .popover_style(cx)
+                                        .p_1()
+                                        .cursor_default()
+                                        .child(layer_toggles(&self.player_model_state, cx))
+                                        .on_mouse_down_out(cx.listener(|widget, _: &MouseDownEvent, _, cx| {
+                                            widget.layers_menu = None;
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
+                            .with_priority(1),
+                        )
+                    }),
             )
             .child(
                 v_flex()
                     .p_4()
                     .w_full()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .pb_2()
+                            .child(
+                                Button::new("open-skin-editor")
+                                    .label(t::skins::open_editor())
+                                    .icon(PandoraIcon::Brush)
+                                    .flex_1()
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSkinEditor))),
+                            )
+                            .child(
+                                Popover::new("layers")
+                                    .anchor(Anchor::BottomCenter)
+                                    .p_1()
+                                    .trigger(
+                                        Button::new("toggle-layers")
+                                            .icon(PandoraIcon::Layers)
+                                            .tooltip(t::skins::player_model::overlay::toggle()),
+                                    )
+                                    .content({
+                                        let model = self.player_model_state.clone();
+                                        move |_, _, cx| layer_toggles(&model, cx)
+                                    }),
+                            )
+                            .child(
+                                Button::new("toggle-nameplate")
+                                    .icon(PandoraIcon::Nameplate)
+                                    .selected(show_nameplate)
+                                    .tooltip(if show_nameplate {
+                                        t::skins::player_model::hide_nameplate()
+                                    } else {
+                                        t::skins::player_model::show_nameplate()
+                                    })
+                                    .on_click(|_, _, cx| {
+                                        InterfaceConfig::get_mut(cx).skins_show_nameplate ^= true;
+                                        cx.refresh_windows();
+                                    }),
+                            ),
+                    )
                     .child(
                         h_flex()
                             .w_full()

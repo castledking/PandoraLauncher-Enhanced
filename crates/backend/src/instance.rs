@@ -80,6 +80,8 @@ pub struct Instance {
     pub rename_folder_when_stopped: bool,
     /// Set when the instance was deleted while running. It's stopped, then deleted once it has.
     pub delete_when_stopped: Option<bridge::modal_action::ModalAction>,
+    /// Set while the game is running, for when it closes.
+    pub post_exit_hook: Option<crate::launch::hooks::PostExitHook>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -1112,6 +1114,7 @@ impl Instance {
 
             rename_folder_when_stopped: false,
             delete_when_stopped: None,
+            post_exit_hook: None,
         })
     }
 

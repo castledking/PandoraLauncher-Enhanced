@@ -15,160 +15,154 @@ use crate::{
 };
 
 pub(super) fn create_page() -> SettingPage {
-    SettingPage {
-        title: t::settings::java,
-        groups: vec![SettingGroup {
-            title: Some(t::settings::java::defaults),
-            items: vec![
-                SettingItem {
-                    title: t::settings::java::defaults::enable_memory,
-                    description: t::settings::java::defaults::enable_memory_desc,
-                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                        let enabled = backend.memory.as_ref().is_some_and(|memory| memory.enabled);
-                        Switch::new("enable-default-memory")
-                            .checked(enabled)
-                            .on_click(cx.listener(|root, val, _, cx| {
-                                let Some(backend) = root.backend_config().cloned() else {
-                                    return;
-                                };
-                                let mut memory = backend.memory.unwrap_or_default();
-                                if memory.enabled == *val {
-                                    return;
-                                }
-                                memory.enabled = *val;
-                                root.set_launch_defaults(
-                                    Some(memory),
-                                    backend.jvm_flags.clone(),
-                                    backend.jvm_binary.clone(),
-                                    backend.java_runtime.clone(),
-                                    cx,
-                                );
-                            }))
-                            .into_any_element()
-                    })),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::java::defaults::memory_min,
-                    description: t::settings::java::defaults::memory_min_desc,
-                    widget: create_memory_min_widget(),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::java::defaults::memory_max,
-                    description: t::settings::java::defaults::memory_max_desc,
-                    widget: create_memory_max_widget(),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::java::defaults::enable_jvm_flags,
-                    description: t::settings::java::defaults::enable_jvm_flags_desc,
-                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                        let enabled = backend.jvm_flags.as_ref().is_some_and(|flags| flags.enabled);
-                        Switch::new("enable-default-jvm-flags")
-                            .checked(enabled)
-                            .on_click(cx.listener(|root, val, _, cx| {
-                                let Some(backend) = root.backend_config().cloned() else {
-                                    return;
-                                };
-                                let mut jvm_flags = backend.jvm_flags.unwrap_or_default();
-                                if jvm_flags.enabled == *val {
-                                    return;
-                                }
-                                jvm_flags.enabled = *val;
-                                root.set_launch_defaults(
-                                    backend.memory.clone(),
-                                    Some(jvm_flags),
-                                    backend.jvm_binary.clone(),
-                                    backend.java_runtime.clone(),
-                                    cx,
-                                );
-                            }))
-                            .into_any_element()
-                    })),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::java::defaults::jvm_flags,
-                    description: t::settings::java::defaults::jvm_flags_desc,
-                    widget: create_jvm_flags_widget(),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::java::defaults::enable_jvm_binary,
-                    description: t::settings::java::defaults::enable_jvm_binary_desc,
-                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                        let enabled = backend.jvm_binary.as_ref().is_some_and(|binary| binary.enabled);
-                        Switch::new("enable-default-jvm-binary")
-                            .checked(enabled)
-                            .on_click(cx.listener(|root, val, _, cx| {
-                                let Some(backend) = root.backend_config().cloned() else {
-                                    return;
-                                };
-                                let mut jvm_binary = backend.jvm_binary.unwrap_or_default();
-                                if jvm_binary.enabled == *val {
-                                    return;
-                                }
-                                jvm_binary.enabled = *val;
-                                root.set_launch_defaults(
-                                    backend.memory.clone(),
-                                    backend.jvm_flags.clone(),
-                                    Some(jvm_binary),
-                                    backend.java_runtime.clone(),
-                                    cx,
-                                );
-                            }))
-                            .into_any_element()
-                    })),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::java::defaults::jvm_binary,
-                    description: t::settings::java::defaults::jvm_binary_desc,
-                    widget: create_jvm_binary_widget(),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::java::defaults::enable_java_runtime,
-                    description: t::settings::java::defaults::enable_java_runtime_desc,
-                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                        let enabled = backend.java_runtime.as_ref().is_some_and(|java_runtime| java_runtime.enabled);
-                        Switch::new("enable-default-java-runtime")
-                            .checked(enabled)
-                            .on_click(cx.listener(|root, val, _, cx| {
-                                let Some(backend) = root.backend_config().cloned() else {
-                                    return;
-                                };
-                                let mut java_runtime = backend.java_runtime.unwrap_or_default();
-                                if java_runtime.enabled == *val {
-                                    return;
-                                }
-                                java_runtime.enabled = *val;
-                                root.set_launch_defaults(
-                                    backend.memory.clone(),
-                                    backend.jvm_flags.clone(),
-                                    backend.jvm_binary.clone(),
-                                    Some(java_runtime),
-                                    cx,
-                                );
-                            }))
-                            .into_any_element()
-                    })),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::java::defaults::java_runtime,
-                    description: t::settings::java::defaults::java_runtime_desc,
-                    widget: create_java_runtime_widget(),
-                    ..Default::default()
-                },
-            ]
-            .into(),
-            searched_items: None,
-        }]
-        .into(),
-        searched_groups: None,
-    }
+    SettingPage::new(t::settings::java, vec![SettingGroup::new(Some(t::settings::java::defaults), items())])
+}
+
+pub(super) fn items() -> [SettingItem; 9] {
+    [
+        SettingItem {
+            title: t::settings::java::defaults::enable_memory,
+            description: t::settings::java::defaults::enable_memory_desc,
+            widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                let enabled = backend.memory.as_ref().is_some_and(|memory| memory.enabled);
+                Switch::new("enable-default-memory")
+                    .checked(enabled)
+                    .on_click(cx.listener(|root, val, _, cx| {
+                        let Some(backend) = root.backend_config().cloned() else {
+                            return;
+                        };
+                        let mut memory = backend.memory.unwrap_or_default();
+                        if memory.enabled == *val {
+                            return;
+                        }
+                        memory.enabled = *val;
+                        root.set_launch_defaults(
+                            Some(memory),
+                            backend.jvm_flags.clone(),
+                            backend.jvm_binary.clone(),
+                            backend.java_runtime.clone(),
+                            cx,
+                        );
+                    }))
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::java::defaults::memory_min,
+            description: t::settings::java::defaults::memory_min_desc,
+            widget: create_memory_min_widget(),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::java::defaults::memory_max,
+            description: t::settings::java::defaults::memory_max_desc,
+            widget: create_memory_max_widget(),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::java::defaults::enable_jvm_flags,
+            description: t::settings::java::defaults::enable_jvm_flags_desc,
+            widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                let enabled = backend.jvm_flags.as_ref().is_some_and(|flags| flags.enabled);
+                Switch::new("enable-default-jvm-flags")
+                    .checked(enabled)
+                    .on_click(cx.listener(|root, val, _, cx| {
+                        let Some(backend) = root.backend_config().cloned() else {
+                            return;
+                        };
+                        let mut jvm_flags = backend.jvm_flags.unwrap_or_default();
+                        if jvm_flags.enabled == *val {
+                            return;
+                        }
+                        jvm_flags.enabled = *val;
+                        root.set_launch_defaults(
+                            backend.memory.clone(),
+                            Some(jvm_flags),
+                            backend.jvm_binary.clone(),
+                            backend.java_runtime.clone(),
+                            cx,
+                        );
+                    }))
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::java::defaults::jvm_flags,
+            description: t::settings::java::defaults::jvm_flags_desc,
+            widget: create_jvm_flags_widget(),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::java::defaults::enable_jvm_binary,
+            description: t::settings::java::defaults::enable_jvm_binary_desc,
+            widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                let enabled = backend.jvm_binary.as_ref().is_some_and(|binary| binary.enabled);
+                Switch::new("enable-default-jvm-binary")
+                    .checked(enabled)
+                    .on_click(cx.listener(|root, val, _, cx| {
+                        let Some(backend) = root.backend_config().cloned() else {
+                            return;
+                        };
+                        let mut jvm_binary = backend.jvm_binary.unwrap_or_default();
+                        if jvm_binary.enabled == *val {
+                            return;
+                        }
+                        jvm_binary.enabled = *val;
+                        root.set_launch_defaults(
+                            backend.memory.clone(),
+                            backend.jvm_flags.clone(),
+                            Some(jvm_binary),
+                            backend.java_runtime.clone(),
+                            cx,
+                        );
+                    }))
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::java::defaults::jvm_binary,
+            description: t::settings::java::defaults::jvm_binary_desc,
+            widget: create_jvm_binary_widget(),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::java::defaults::enable_java_runtime,
+            description: t::settings::java::defaults::enable_java_runtime_desc,
+            widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                let enabled = backend.java_runtime.as_ref().is_some_and(|java_runtime| java_runtime.enabled);
+                Switch::new("enable-default-java-runtime")
+                    .checked(enabled)
+                    .on_click(cx.listener(|root, val, _, cx| {
+                        let Some(backend) = root.backend_config().cloned() else {
+                            return;
+                        };
+                        let mut java_runtime = backend.java_runtime.unwrap_or_default();
+                        if java_runtime.enabled == *val {
+                            return;
+                        }
+                        java_runtime.enabled = *val;
+                        root.set_launch_defaults(
+                            backend.memory.clone(),
+                            backend.jvm_flags.clone(),
+                            backend.jvm_binary.clone(),
+                            Some(java_runtime),
+                            cx,
+                        );
+                    }))
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::java::defaults::java_runtime,
+            description: t::settings::java::defaults::java_runtime_desc,
+            widget: create_java_runtime_widget(),
+            ..Default::default()
+        },
+    ]
 }
 
 fn create_memory_min_widget() -> SettingItemWidget {

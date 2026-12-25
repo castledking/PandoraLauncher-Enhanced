@@ -1,11 +1,13 @@
-use std::{f64::consts::TAU, sync::Arc, time::Duration};
+use std::{f64::consts::TAU, path::Path, sync::Arc, time::Duration};
 
 use bridge::{
     instance::InstanceStatus,
     message::{AccountCapesResult, AccountSkinResult, MessageToBackend},
 };
 use gpui::{prelude::*, *};
-use gpui_component::{ActiveTheme as _, Colorize, Icon, StyledExt, h_flex, switch::Switch, tooltip::Tooltip, v_flex};
+use gpui_component::{
+    ActiveTheme as _, Disableable as _, Icon, StyledExt, h_flex, switch::Switch, tooltip::Tooltip, v_flex,
+};
 use schema::{
     game::GameId,
     minecraft_profile::{SkinState, SkinVariant},
@@ -15,6 +17,7 @@ use uuid::Uuid;
 use crate::{
     component::{
         background_effect::{self, AnimationClock, EffectPalette, FrameTicker},
+        background_media::{BackgroundSlot, background_media, launcher_background_again},
         hytale_model::{HytaleModel, HytaleModelState},
         player_model::{PlayerModel, PlayerModelState},
     },
@@ -30,6 +33,7 @@ use crate::{
     pages::{page::Page, skins_page::DEFAULT_SKIN},
     png_render_cache, root,
     skin_renderer::IdlePose,
+    themes::{LaunchButtonColors, LauncherThemes},
     ui::PageType,
     workspace::WorkspacePage,
 };
@@ -358,10 +362,11 @@ impl QuickplayPage {
     /// launcher, so this opens it.
     fn render_hytale_button(&self, cx: &App) -> AnyElement {
         let theme = cx.theme();
-        let tint = theme.blue;
-        let background = tint.mix_oklab(theme.background, 0.4).opacity(0.92);
-        let hover = tint.mix_oklab(theme.background, 0.55).opacity(0.95);
-        let border = tint.opacity(0.8);
+        let LaunchButtonColors {
+            background,
+            hover,
+            border,
+        } = LaunchButtonColors::new(LauncherThemes::launch_button_color(cx), theme.background);
 
         let play = v_flex()
             .id("quickplay-hytale")
@@ -449,11 +454,16 @@ impl QuickplayPage {
         let running = matches!(status, Some(InstanceStatus::Running));
         let busy = matches!(status, Some(InstanceStatus::Launching | InstanceStatus::Stopping));
 
-        let tint = if running { theme.danger } else { theme.blue };
-        // Oklab keeps the hue while darkening; mixing in HSL drifts blue towards purple
-        let background = tint.mix_oklab(theme.background, 0.4).opacity(0.92);
-        let hover = tint.mix_oklab(theme.background, 0.55).opacity(0.95);
-        let border = tint.opacity(0.8);
+        let tint = if running {
+            theme.danger
+        } else {
+            LauncherThemes::launch_button_color(cx)
+        };
+        let LaunchButtonColors {
+            background,
+            hover,
+            border,
+        } = LaunchButtonColors::new(tint, theme.background);
 
         let label = match status {
             None | Some(InstanceStatus::NotRunning) => t::quickplay::launch(),
@@ -553,14 +563,27 @@ impl Render for QuickplayPage {
         let config = InterfaceConfig::get(cx);
         let effect = config.background_effect;
         let quality = config.background_quality;
+        let show_skin = config.show_quickplay_skin;
         let skin_animation = config.skin_animation;
-        let custom_background = config.custom_background.clone().filter(|path| path.exists());
+        let launcher_background = config
+            .quickplay_launcher_background()
+            // The same one may have been chosen for both, which is no reason to play it twice
+            .or(config
+                .custom_background
+                .as_deref()
+                .filter(|path| config.background_image.as_deref().map(Path::new) == Some(path)))
+            .filter(|path| path.exists())
+            .map(Path::to_path_buf);
+        let custom_background = config
+            .custom_background
+            .clone()
+            .filter(|path| launcher_background.is_none() && path.exists());
         let hide_usernames = config.hide_usernames;
 
         // Everything but the snow holds still while the launcher isn't the focused window
         let active = window.is_window_active();
         let animate_background = config.background_animated && effect.moves() && active;
-        let animate_skin = skin_animation && active;
+        let animate_skin = show_skin && skin_animation && active;
 
         let background_time = self.background_clock.tick(animate_background);
         let skin_time = self.skin_clock.tick(animate_skin);
@@ -587,28 +610,23 @@ impl Render for QuickplayPage {
         }
 
         let palette = EffectPalette::for_effect(effect, cx);
+        let custom_background = background_media(BackgroundSlot::Quickplay, custom_background.as_deref(), cx)
+            .or_else(|| launcher_background.map(|path| launcher_background_again(&path, cx)));
+        let has_custom_background = custom_background.is_some();
         let background = div()
             .absolute()
             .top_0()
             .left_0()
             .size_full()
-            .when_some(custom_background.clone(), |this, path| {
-                // The id is what lets gpui step through a GIF's frames; without one
-                // it keeps (and repaints) frame zero only
-                this.child(img(path).absolute().size_full().object_fit(ObjectFit::Cover).id("quickplay-background"))
+            .when_some(custom_background, |this, media| {
+                this.child(media)
                     // Darkened so the nameplate and button stay readable on any picture
                     .child(div().absolute().size_full().bg(gpui::black().opacity(0.3)))
             })
             .child(
-                background_effect::effect_canvas(
-                    effect,
-                    background_time,
-                    quality,
-                    palette,
-                    custom_background.is_none(),
-                )
-                .absolute()
-                .size_full(),
+                background_effect::effect_canvas(effect, background_time, quality, palette, !has_custom_background)
+                    .absolute()
+                    .size_full(),
             );
 
         // The name floats over the head as part of the model, so it turns as the skin is dragged
@@ -667,31 +685,59 @@ impl Render for QuickplayPage {
             },
             _ => {
                 let skin_visible = self.skin_visible(cx);
-                let model = PlayerModel::new(&self.model).zoom(0.88).hidden(!skin_visible);
+                // Hiding part of the body is for looking at a skin, not for the player who's off to play
+                let mut hidden_parts = InterfaceConfig::get(cx).disabled_layers.clone();
+                hidden_parts.retain(|part| !part.is_base());
+                let model = PlayerModel::new(&self.model).zoom(0.88).hidden_parts(hidden_parts).hidden(!skin_visible);
                 (
                     self.skin_area("quickplay-skin", model_height, model, cx).into_any_element(),
                     self.render_launch_button(self.latest_instance(cx), cx),
                 )
             },
         };
+        // The space it stood in stays, so the button doesn't move when the skin is hidden
+        let model = if show_skin {
+            model
+        } else {
+            div().h(px(model_height)).into_any_element()
+        };
         let game_switcher = self.render_game_switcher(cx);
 
-        let skin_toggle = h_flex()
+        let toggle = |label: &'static str, switch: Switch| {
+            h_flex()
+                .justify_between()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .rounded(cx.theme().radius)
+                .bg(gpui::black().opacity(0.3))
+                .text_sm()
+                .text_color(gpui::white().opacity(0.9))
+                .child(label)
+                .child(switch)
+        };
+        let skin_toggles = v_flex()
             .absolute()
             .top_3()
             .right_3()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded(cx.theme().radius)
-            .bg(gpui::black().opacity(0.3))
-            .text_sm()
-            .text_color(gpui::white().opacity(0.9))
-            .child(t::quickplay::skin_animation())
-            .child(Switch::new("quickplay-skin-animation").checked(skin_animation).on_click(|value, _, cx| {
-                InterfaceConfig::get_mut(cx).skin_animation = *value;
-                cx.refresh_windows();
-            }));
+            .gap_1p5()
+            .child(toggle(
+                t::quickplay::skin_animation(),
+                Switch::new("quickplay-skin-animation")
+                    .checked(skin_animation)
+                    .disabled(!show_skin)
+                    .on_click(|value, _, cx| {
+                        InterfaceConfig::get_mut(cx).skin_animation = *value;
+                        cx.refresh_windows();
+                    }),
+            ))
+            .child(toggle(
+                t::quickplay::show_skin(),
+                Switch::new("quickplay-show-skin").checked(show_skin).on_click(|value, _, cx| {
+                    InterfaceConfig::get_mut(cx).show_quickplay_skin = *value;
+                    cx.refresh_windows();
+                }),
+            ));
 
         div()
             .id("quickplay")
@@ -712,7 +758,7 @@ impl Render for QuickplayPage {
                     .child(div().mt(px(-launch_overlap)).child(launch_button))
                     .when_some(game_switcher, |this, switcher| this.child(div().mt_4().child(switcher))),
             )
-            .child(skin_toggle)
+            .child(skin_toggles)
     }
 }
 

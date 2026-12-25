@@ -38,6 +38,7 @@ impl LauncherUI {
                     (true, t::instance::title(), PandoraIcon::Box, PageType::Instances),
                     (true, t::server::title(), PandoraIcon::Server, PageType::Servers),
                     (show_skins, t::skins::title(), PandoraIcon::FaceSlightlySmiling, PageType::Skins),
+                    (show_skins, t::capes::title(), PandoraIcon::Cape, PageType::Capes),
                 ],
             ),
             (

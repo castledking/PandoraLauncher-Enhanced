@@ -1,0 +1,16 @@
+[package]
+name = "video"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+gif.workspace = true
+image.workspace = true
+log.workspace = true
+re_mp4.workspace = true
+rust_h264.workspace = true
+weezl.workspace = true
+
+[dev-dependencies]
+rand.workspace = true

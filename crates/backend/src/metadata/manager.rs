@@ -285,6 +285,18 @@ impl MetadataManager {
         }
     }
 
+    /// Has requests from now on follow a download limit that was just changed.
+    pub fn download_limit_changed(&self) {
+        self.per_host_semaphore.lock().clear();
+    }
+
+    /// Deletes what is kept on disk between sessions, so that it's downloaded again when it's next
+    /// needed. Returns how many bytes that freed.
+    pub fn delete_cache(&self) -> u64 {
+        self.clear();
+        crate::storage::delete_contents(&self.metadata_cache)
+    }
+
     pub fn expire(&self) {
         let now = Instant::now();
 
@@ -316,7 +328,7 @@ impl MetadataManager {
             return semaphore;
         }
 
-        let semaphore = Arc::new(Semaphore::new(8));
+        let semaphore = Arc::new(crate::limits::downloads());
         per_host_semaphore.insert(host.to_string(), semaphore.clone());
         semaphore
     }

@@ -1,3 +1,4 @@
+pub mod capes_page;
 pub mod changelog_page;
 pub mod curseforge_page;
 pub mod curseforge_project_page;
@@ -12,6 +13,7 @@ pub mod page;
 pub mod quickplay;
 pub mod server;
 pub mod servers_page;
+pub mod skin_editor_page;
 pub mod skins_page;
 pub mod syncing_page;
 

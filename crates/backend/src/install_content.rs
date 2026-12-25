@@ -129,6 +129,8 @@ struct InstalledContentIds {
 
 impl BackendState {
     pub async fn install_content(self: &Arc<Self>, content: ContentInstall, modal_action: ModalAction) {
+        let _in_use = self.content_library_in_use.read().await;
+
         let needs_installed_content_ids = content.files.iter().any(|content_file| {
             match content_file.download {
                 ContentDownload::Modrinth {
@@ -402,7 +404,7 @@ impl BackendState {
                     }
                 }
 
-                let permit = self.content_install_semaphore.acquire().await;
+                let permit = crate::limits::content_install().await;
 
                 let title = format!("Fetching versions for Modrinth project {}", project_id);
                 let tracker = modal_action.push_tracker(title.into());
@@ -713,7 +715,7 @@ impl BackendState {
                     }
                 }
 
-                let permit = self.content_install_semaphore.acquire().await;
+                let permit = crate::limits::content_install().await;
 
                 let title = format!("Fetching versions for Curseforge project {}", project_id);
                 let tracker = modal_action.push_tracker(title.into());
@@ -1365,7 +1367,7 @@ impl BackendState {
 
         let path: Arc<Path> = path.into();
 
-        let _permit = self.content_install_semaphore.acquire().await.unwrap();
+        let _permit = crate::limits::content_install().await;
 
         let _signal = crate::fs::lock_file(path.clone()).await;
 

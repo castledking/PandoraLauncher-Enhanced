@@ -1864,6 +1864,8 @@ en = "No instances yet"
 en = "All instances"
 [quickplay.skin_animation]
 en = "Skin Animation"
+[quickplay.show_skin]
+en = "Show Skin"
 [quickplay.official_launcher]
 en = "Official Hytale launcher"
 
@@ -2691,6 +2693,10 @@ sv = "RAM-minne"
 ru = "Настроить память"
 fr = "Mémoire allouée"
 it = "Imposta la memoria"
+[instance.pre_launch_hook]
+en = "Add Pre-launch Command"
+[instance.post_exit_hook]
+en = "Add Post-exit Command"
 [instance.wrapper_command]
 en = "Add Wrapper Command"
 tr = "Komut Ekle"
@@ -5111,11 +5117,21 @@ it = "Tema"
 [settings.appearance.background_image]
 en = "Background image"
 [settings.appearance.background_image_desc]
-en = "Choose an image to blend with the current theme background"
+en = "Choose an image or MP4 video to blend with the current theme background"
 [settings.appearance.choose_image]
 en = "Choose image"
 [settings.appearance.change_image]
 en = "Change image"
+[settings.appearance.random_background]
+en = "Random background"
+[settings.appearance.random_background_desc]
+en = "Pick another one from the backgrounds folder each time the launcher starts"
+[settings.appearance.backgrounds_folder]
+en = "Backgrounds folder"
+[settings.appearance.backgrounds_folder_desc]
+en = "Every background you choose is kept here, and you can add more yourself. End a file's name in a theme, like sunset.gif.arcade, to use that theme with it"
+[settings.appearance.open_backgrounds_folder]
+en = "Open backgrounds folder"
 [settings.appearance.background_opacity]
 en = "Background opacity"
 [settings.appearance.background_opacity_desc]
@@ -5243,6 +5259,10 @@ en = "Background"
 en = "Animations"
 [settings.appearance.background.animated_desc]
 en = "Animate the background behind the quickplay page"
+[settings.appearance.background.show_skin]
+en = "Show skin"
+[settings.appearance.background.show_skin_desc]
+en = "Show your skin and name on the quickplay page"
 [settings.appearance.background.skin_animation]
 en = "Skin animation"
 [settings.appearance.background.skin_animation_desc]
@@ -5294,15 +5314,21 @@ en = "Plain Color"
 [settings.appearance.background.custom]
 en = "Custom background"
 [settings.appearance.background.custom_desc]
-en = "Show an image behind the quickplay page in place of the effect's backdrop"
+en = "Show an image or MP4 video behind the quickplay page in place of the effect's backdrop"
+[settings.appearance.background.match_launcher]
+en = "Match launcher background"
+[settings.appearance.background.match_launcher_desc]
+en = "Show the launcher's background image or video behind the quickplay page too"
 [settings.appearance.background.select_file]
 en = "Select File"
 [settings.appearance.background.select_prompt]
-en = "Select a background image"
+en = "Select a background image or video"
 [settings.appearance.background.remove]
 en = "Remove"
 [settings.appearance.background.unsupported]
-en = "Only PNG, JPEG, GIF, WebP and BMP images can be used as a background"
+en = "Only MP4 videos and PNG, JPEG, GIF, WebP and BMP images can be used as a background"
+[settings.appearance.background.unsupported_video]
+en = "This video can't be played. An MP4 background has to be H.264 video, up to 4K"
 
 [settings.java]
 en = "Java"
@@ -5430,7 +5456,7 @@ ru = "Адрес"
 fr = "Hôte"
 it = "Host"
 [settings.network.launcher_proxy.host_desc]
-en = "Proxy host (e.g. proxy.exaple.com)"
+en = "Proxy host (e.g. proxy.example.com)"
 tr = "Vekil sunucu adresi (ör. proxy.example.com)"
 ru = "Адрес прокси (например, proxy.example.com)"
 hu = "Proxy kiszolgáló (pl.: proxy.példa.com)"
@@ -5497,6 +5523,198 @@ hu = "Proxy jelszó (ha bevan kapcsolva a hitelesítés)"
 [settings.network.launcher_proxy.password_hidden]
 en = "(hidden)"
 ru = "(скрыт)"
+
+[settings.search_results]
+en = "Search results"
+[settings.sections.display]
+en = "Display"
+[settings.sections.launcher]
+en = "Launcher"
+[settings.sections.instances]
+en = "Instances"
+[settings.sections.system]
+en = "System"
+
+[settings.pages.appearance_desc]
+en = "Theme, fonts, and the background behind every page."
+[settings.pages.quickplay_desc]
+en = "The page with the big Launch button, and what's drawn behind it."
+[settings.pages.layout]
+en = "Layout"
+[settings.pages.layout_desc]
+en = "The sidebar and the launcher's windows."
+[settings.pages.general_desc]
+en = "Language, what happens while you play, and quicker ways to delete."
+[settings.pages.while_playing]
+en = "While playing"
+[settings.pages.deleting]
+en = "Deleting"
+[settings.pages.privacy_desc]
+en = "Hide what others shouldn't see when you stream or share your screen."
+[settings.pages.content_labels_desc]
+en = "Sort mods and other content into categories."
+[settings.pages.instances]
+en = "Instances"
+[settings.pages.instances_desc]
+en = "What new instances start with, and what they share."
+[settings.pages.syncing_desc]
+en = "Share options, server lists, screenshots and other files between instances."
+[settings.pages.open_syncing]
+en = "Open syncing"
+[settings.pages.java]
+en = "Java and memory"
+[settings.pages.java_desc]
+en = "What instances use unless they have their own setting."
+[settings.pages.memory]
+en = "Memory"
+[settings.pages.hooks]
+en = "Launch hooks"
+[settings.pages.hooks_desc]
+en = "Your own commands to run before, around and after the game. An instance's own commands are used instead of these."
+[settings.pages.servers_desc]
+en = "Who is an operator or whitelisted on the servers you create."
+[settings.pages.resources]
+en = "Resources"
+[settings.pages.resources_desc]
+en = "Disk space, where the launcher keeps its files, and how much it does at once."
+[settings.pages.network_desc]
+en = "Connect to the internet through a proxy."
+[settings.pages.troubleshooting]
+en = "Troubleshooting"
+[settings.pages.troubleshooting_desc]
+en = "Things to try when something is wrong."
+[settings.pages.previews_desc]
+en = "Try what's still being worked on. You can turn any of it back off."
+
+[settings.previews]
+en = "Previews"
+[settings.previews.new_settings]
+en = "New settings"
+[settings.previews.new_settings_desc]
+en = "The settings in their new layout, with new pages for launch hooks, resources and troubleshooting. What you set there stays in effect if you switch back."
+
+[settings.hooks.pre_launch]
+en = "Pre-launch command"
+[settings.hooks.pre_launch_desc]
+en = "Runs before the game starts, which waits for it to finish. If it fails, the game isn't started."
+[settings.hooks.wrapper]
+en = "Wrapper command"
+[settings.hooks.wrapper_desc]
+en = "Starts the game through this command, such as gamemoderun or mangohud."
+[settings.hooks.post_exit]
+en = "Post-exit command"
+[settings.hooks.post_exit_desc]
+en = "Runs after the game has closed."
+[settings.hooks.placeholder]
+en = "None"
+[settings.hooks.variables]
+en = "Variables"
+[settings.hooks.variables_desc]
+en = "Use these in the commands above, or read them as environment variables in a script. Click one to copy it."
+[settings.hooks.variable_name]
+en = "The instance's name"
+[settings.hooks.variable_id]
+en = "The name of the instance's folder"
+[settings.hooks.variable_dir]
+en = "The full path of the instance's folder"
+[settings.hooks.variable_mc_dir]
+en = "The full path of its .minecraft folder"
+[settings.hooks.variable_java]
+en = "The Java it runs with"
+[settings.hooks.variable_java_args]
+en = "The arguments passed to Java"
+[settings.hooks.copied]
+en = "Copied ${variable: &str}"
+
+[settings.resources.storage]
+en = "Storage"
+[settings.resources.usage]
+en = "Disk usage"
+[settings.resources.usage_desc]
+en = "Downloaded mods and other content, and the game's own files. Worlds aren't counted."
+[settings.resources.measuring]
+en = "Measuring…"
+[settings.resources.measure_again]
+en = "Measure again"
+[settings.resources.total]
+en = "${size: &str} in total"
+[settings.resources.unique]
+en = "Used by one instance"
+[settings.resources.shared]
+en = "Shared"
+[settings.resources.unused]
+en = "Unused"
+[settings.resources.game]
+en = "Minecraft and Java"
+[settings.resources.clear_unused]
+en = "Clear unused"
+[settings.resources.clear_unused_title]
+en = "Clear unused downloads?"
+[settings.resources.clear_unused_message]
+en = "This deletes ${size: &str} of downloads that no instance uses. Your instances and worlds stay as they are."
+[settings.resources.freed]
+en = "Freed ${size: &str}"
+[settings.resources.limit_unused]
+en = "Limit unused downloads"
+[settings.resources.limit_unused_desc]
+en = "Delete the oldest unused downloads once there are too many. This happens shortly after the launcher starts."
+[settings.resources.keep_unused]
+en = "Unused downloads to keep"
+[settings.resources.keep_unused_desc]
+en = "Anything kept doesn't have to be downloaded again."
+[settings.resources.app_directory]
+en = "App directory"
+[settings.resources.app_directory_desc]
+en = "Where the launcher keeps everything, including your instances. Changing it moves all of that, which can take a while."
+[settings.resources.copy_path]
+en = "Copy path"
+[settings.resources.copied_path]
+en = "Path copied"
+[settings.resources.open_folder]
+en = "Open folder"
+[settings.resources.change_directory]
+en = "Change directory"
+[settings.resources.limits]
+en = "Limits"
+[settings.resources.downloads]
+en = "Downloads at once"
+[settings.resources.downloads_desc]
+en = "Lower this if downloads fail or slow down the rest of your network."
+[settings.resources.writes]
+en = "File writes at once"
+[settings.resources.writes_desc]
+en = "Lower this if your computer slows down while something installs."
+
+[settings.troubleshooting.cache]
+en = "App cache"
+[settings.troubleshooting.cache_desc]
+en = "Clearing it can fix missing icons and outdated lists. Everything in it is downloaded again when needed."
+[settings.troubleshooting.clear_cache]
+en = "Clear cache"
+[settings.troubleshooting.cache_cleared]
+en = "Cache cleared, ${size: &str} freed"
+[settings.troubleshooting.backups]
+en = "App data backups"
+[settings.troubleshooting.backups_desc]
+en = "Copies of your settings, account list and instance settings, made once a day if anything changed. Worlds, mods and sign-ins aren't included."
+[settings.troubleshooting.back_up]
+en = "Back up now"
+[settings.troubleshooting.open_backups]
+en = "Open folder"
+[settings.troubleshooting.backed_up]
+en = "Saved ${name: &str}"
+[settings.troubleshooting.backup_failed]
+en = "Couldn't make a backup: ${error: &str}"
+[settings.troubleshooting.debug_info]
+en = "Debug info"
+[settings.troubleshooting.debug_info_desc]
+en = "A ZIP file with logs and settings to attach to a bug report. Account names and sign-ins are left out."
+[settings.troubleshooting.export_debug_info]
+en = "Export debug info"
+[settings.troubleshooting.debug_info_exported]
+en = "Saved ${path: &str}"
+[settings.troubleshooting.debug_info_failed]
+en = "Couldn't export the debug info: ${error: &str}"
 
 [skins.title]
 en = "Skins"
@@ -5616,8 +5834,20 @@ de = "Zoom: ${value: i32}%"
 hu = "Zoom: ${value: i32}%"
 ru = "Масштаб: ${value: i32}%"
 fr = "Zoom: ${value: i32}%"
+[skins.player_model.show_nameplate]
+en = "Show nameplate"
+[skins.player_model.hide_nameplate]
+en = "Hide nameplate"
 [skins.player_model.overlay.toggle]
-en = "Toggle Overlay Layers"
+en = "Toggle Layers"
+[skins.player_model.overlay.base_layer]
+en = "The body itself"
+[skins.player_model.overlay.overlay_layer]
+en = "The overlay worn over it"
+[skins.player_model.overlay.cape]
+en = "Cape"
+[skins.player_model.overlay.cape_overlay_unavailable]
+en = "Only capes made with Pandora have an overlay"
 [skins.player_model.overlay.head]
 en = "Head"
 [skins.player_model.overlay.body]
@@ -5737,6 +5967,630 @@ sv = "Byt till model"
 ru = "Показать модели"
 fr = "Passer au modèle"
 it = "Passa al modello"
+[skins.open_editor]
+en = "Open Skin Editor"
+[skins.editor.title]
+en = "Skin Editor"
+[skins.editor.name]
+en = "Name"
+[skins.editor.default_name]
+en = "My skin"
+[skins.editor.base_layer]
+en = "Skin"
+[skins.editor.layer_copy]
+en = "${name: &str} copy"
+[skins.editor.layer_name]
+en = "Layer ${id: u32}"
+[skins.editor.unsaved_changes]
+en = "Unsaved changes"
+[skins.editor.save]
+en = "Save"
+[skins.editor.save_description]
+en = "Save to your skins"
+[skins.editor.saved]
+en = "Saved ${file: &str} to your skins"
+[skins.editor.save_failed]
+en = "Couldn't save the skin. ${error: &str}"
+[skins.editor.use_skin]
+en = "Use this skin"
+[skins.editor.use_skin_description]
+en = "Save it and pick it on the skins page, ready to apply"
+[skins.editor.more]
+en = "More"
+[skins.editor.export]
+en = "Export as PNG…"
+[skins.editor.exported]
+en = "Exported ${file: &str}"
+[skins.editor.replace_original]
+en = "Save over the original"
+[skins.editor.new_blank]
+en = "New blank skin"
+[skins.editor.new_default]
+en = "New from the default skin"
+[skins.editor.open_file]
+en = "Open a PNG…"
+[skins.editor.not_a_skin]
+en = "That isn't a skin. Skins are PNG images of 64x64 or 64x32 pixels."
+[skins.editor.compare]
+en = "Hold to see how it was"
+[skins.editor.discard.title]
+en = "Unsaved skin"
+[skins.editor.discard.message]
+en = "The skin open in the editor has changes that aren't saved. Opening another one discards them."
+[skins.editor.discard.resume]
+en = "Go back to it"
+[skins.editor.discard.confirm]
+en = "Discard changes"
+[skins.editor.tools.brush]
+en = "Paintbrush"
+[skins.editor.tools.noise]
+en = "Noise brush"
+[skins.editor.tools.fill]
+en = "Fill"
+[skins.editor.tools.clone]
+en = "Clone"
+[skins.editor.tools.eraser]
+en = "Eraser"
+[skins.editor.tools.eyedropper]
+en = "Color picker"
+[skins.editor.tools.line]
+en = "Line"
+[skins.editor.tools.rectangle]
+en = "Rectangle"
+[skins.editor.tools.select]
+en = "Select"
+[skins.editor.tools.camera]
+en = "Move camera"
+[skins.editor.hints.brush]
+en = "Shift-click draws a line on from the last point · Alt-click picks a color"
+[skins.editor.hints.noise]
+en = "Makes every pixel a little lighter or darker than the color"
+[skins.editor.hints.fill]
+en = "Alt-click picks a color"
+[skins.editor.hints.clone]
+en = "Click what to copy, then paint where it goes · Alt-click to copy from somewhere else"
+[skins.editor.hints.eraser]
+en = "Shift-click erases in a line on from the last point"
+[skins.editor.hints.eyedropper]
+en = "Takes the color you click, from the drawing or the reference image"
+[skins.editor.hints.line]
+en = "Hold Shift while drawing to keep it straight"
+[skins.editor.hints.rectangle]
+en = "Hold Shift while drawing for a square"
+[skins.editor.hints.select]
+en = "Drag the selection to move it, with Alt to move a copy · Arrow keys nudge it"
+[skins.editor.hints.camera]
+en = "Drag to turn the player or move the texture"
+[skins.editor.options.size]
+en = "Size: ${size: i32}"
+[skins.editor.options.square]
+en = "Square brush"
+[skins.editor.options.round]
+en = "Round brush"
+[skins.editor.options.strength]
+en = "Strength: ${percent: i32}%"
+[skins.editor.options.filled]
+en = "Filled"
+[skins.editor.options.fill_connected]
+en = "Touching"
+[skins.editor.options.fill_face]
+en = "Whole side"
+[skins.editor.options.fill_part]
+en = "Whole part"
+[skins.editor.options.fill_same_color]
+en = "Same color"
+[skins.editor.options.copy]
+en = "Copy (Ctrl+C)"
+[skins.editor.options.paste]
+en = "Paste (Ctrl+V)"
+[skins.editor.options.flip_across]
+en = "Flip left to right"
+[skins.editor.options.flip_over]
+en = "Flip upside down"
+[skins.editor.options.clear]
+en = "Clear (Delete)"
+[skins.editor.options.mirror]
+en = "Paint both sides of the player"
+[skins.editor.options.stay_on_face]
+en = "Keep each stroke on the side it started on"
+[skins.editor.options.grid]
+en = "Pixel grid"
+[skins.editor.options.lighting]
+en = "Lighting"
+[skins.editor.edit.title]
+en = "Edit"
+[skins.editor.edit.adjust]
+en = "Adjust colors…"
+[skins.editor.edit.copy_right_to_left]
+en = "Copy right side to left"
+[skins.editor.edit.copy_left_to_right]
+en = "Copy left side to right"
+[skins.editor.edit.clear_overlay]
+en = "Clear the overlay"
+[skins.editor.adjust.title]
+en = "Adjust colors"
+[skins.editor.adjust.to_selection]
+en = "Changes what is selected on this layer"
+[skins.editor.adjust.to_layer]
+en = "Changes the whole layer"
+[skins.editor.adjust.hue]
+en = "Hue"
+[skins.editor.adjust.saturation]
+en = "Saturation"
+[skins.editor.adjust.lightness]
+en = "Lightness"
+[skins.editor.adjust.apply]
+en = "Apply"
+[skins.editor.checks.description]
+en = "Model and checks"
+[skins.editor.checks.model]
+en = "Model"
+[skins.editor.checks.classic]
+en = "Classic (4px)"
+[skins.editor.checks.slim]
+en = "Slim (3px)"
+[skins.editor.checks.convert_arms]
+en = "Convert arms"
+[skins.editor.checks.convert_arms_description]
+en = "Reworks arms drawn for the other model to fit this one"
+[skins.editor.checks.title]
+en = "Checks"
+[skins.editor.checks.none]
+en = "No problems found"
+[skins.editor.checks.hidden_by_slim]
+en = "Pixels hidden by the slim model (${count: usize})"
+[skins.editor.checks.remove]
+en = "Remove"
+[skins.editor.checks.see_through_body]
+en = "See-through pixels on the body (${count: usize}). The game shows them solid."
+[skins.editor.checks.fill]
+en = "Fill in"
+[skins.editor.model.body]
+en = "Body"
+[skins.editor.model.paint_body]
+en = "Paint on the body"
+[skins.editor.model.overlay]
+en = "Overlay"
+[skins.editor.model.paint_overlay]
+en = "Paint on the overlay"
+[skins.editor.model.arms_out]
+en = "Hold the arms out"
+[skins.editor.model.reset_view]
+en = "Reset the view"
+[skins.editor.sides.top]
+en = "Top"
+[skins.editor.sides.bottom]
+en = "Bottom"
+[skins.editor.sides.right]
+en = "Right"
+[skins.editor.sides.front]
+en = "Front"
+[skins.editor.sides.left]
+en = "Left"
+[skins.editor.sides.back]
+en = "Back"
+[skins.editor.status.face]
+en = "${part: &str}, ${side: &str}"
+[skins.editor.status.overlay_face]
+en = "${part: &str} overlay, ${side: &str}"
+[skins.editor.status.unused]
+en = "Not part of the player"
+[skins.editor.status.selection]
+en = "${width: i32} × ${height: i32} selected"
+[skins.editor.status.hidden_layer]
+en = "This layer is hidden"
+[skins.editor.status.covered]
+en = "The overlay covers this"
+[skins.editor.status.zoom_fit]
+en = "Fit to the view"
+[skins.editor.reference.empty]
+en = "Drop a picture here to paint from it. Clicking it takes its colors."
+[skins.editor.reference.open]
+en = "Open image"
+[skins.editor.reference.paste]
+en = "Paste"
+[skins.editor.reference.remove]
+en = "Remove the image"
+[skins.editor.reference.not_an_image]
+en = "That isn't an image"
+[skins.editor.reference.nothing_copied]
+en = "There is no image on the clipboard"
+[skins.editor.color.title]
+en = "Paint with"
+[skins.editor.color.paint_with]
+en = "Paint with a color, or shift the ones that are there"
+[skins.editor.color.with_color]
+en = "Color"
+[skins.editor.color.with_shift]
+en = "HSL shift"
+[skins.editor.color.shift_description]
+en = "The brush, fill and shapes change the colors that are there by this much."
+[skins.editor.color.shades]
+en = "Shades"
+[skins.editor.color.swatches]
+en = "Swatches"
+[skins.editor.color.in_skin]
+en = "In this skin"
+[skins.editor.color.recent]
+en = "Recent"
+[skins.editor.color.palette]
+en = "Palette"
+[skins.editor.layers.title]
+en = "Layers"
+[skins.editor.layers.add]
+en = "Add a layer"
+[skins.editor.layers.duplicate]
+en = "Duplicate"
+[skins.editor.layers.up]
+en = "Move up"
+[skins.editor.layers.down]
+en = "Move down"
+[skins.editor.layers.merge]
+en = "Merge into the layer below"
+[skins.editor.layers.delete]
+en = "Delete"
+[skins.editor.layers.show]
+en = "Show"
+[skins.editor.layers.hide]
+en = "Hide"
+[skins.editor.layers.opacity]
+en = "Opacity: ${percent: i32}%"
+[skins.editor.shortcuts.title]
+en = "Shortcuts"
+[skins.editor.shortcuts.description]
+en = "Click a key to change it, then press the new one. Backspace removes it."
+[skins.editor.shortcuts.reset]
+en = "Reset all"
+[skins.editor.shortcuts.press_a_key]
+en = "Press a key…"
+[skins.editor.shortcuts.none]
+en = "None"
+[skins.editor.shortcuts.mouse]
+en = "Mouse"
+[skins.editor.shortcuts.rotate]
+en = "Rotate"
+[skins.editor.shortcuts.pan]
+en = "Pan"
+[skins.editor.shortcuts.zoom]
+en = "Zoom"
+[skins.editor.shortcuts.pick_color]
+en = "Pick a color"
+[skins.editor.shortcuts.straight_line]
+en = "Straight line from the last point"
+[skins.editor.shortcuts.drag]
+en = "Drag"
+[skins.editor.shortcuts.drag_background]
+en = "Drag the background"
+[skins.editor.shortcuts.right_drag]
+en = "Right-drag"
+[skins.editor.shortcuts.wheel]
+en = "Wheel"
+[skins.editor.shortcuts.click]
+en = "Click"
+[skins.editor.shortcuts.tools]
+en = "Tools"
+[skins.editor.shortcuts.painting]
+en = "Painting"
+[skins.editor.shortcuts.view]
+en = "View"
+[skins.editor.shortcuts.edit]
+en = "Edit"
+[skins.editor.shortcuts.smaller_brush]
+en = "Smaller brush"
+[skins.editor.shortcuts.larger_brush]
+en = "Larger brush"
+[skins.editor.shortcuts.other_layer]
+en = "Paint the body or the overlay"
+[skins.editor.shortcuts.mirror]
+en = "Mirror"
+[skins.editor.shortcuts.stay_on_face]
+en = "Stay on face"
+[skins.editor.shortcuts.paint_with]
+en = "Paint with color or HSL shift"
+[skins.editor.shortcuts.other_color]
+en = "Switch to the other color"
+[skins.editor.shortcuts.zoom_in]
+en = "Zoom in"
+[skins.editor.shortcuts.zoom_out]
+en = "Zoom out"
+[skins.editor.shortcuts.reset_view]
+en = "Reset view"
+[skins.editor.shortcuts.grid]
+en = "Grid"
+[skins.editor.shortcuts.lighting]
+en = "Lighting"
+[skins.editor.shortcuts.model]
+en = "3D player"
+[skins.editor.shortcuts.texture]
+en = "Texture"
+[skins.editor.shortcuts.reference]
+en = "Reference image"
+[skins.editor.shortcuts.fullscreen]
+en = "Fullscreen"
+[skins.editor.shortcuts.compare]
+en = "See how it was (hold)"
+[skins.editor.shortcuts.undo]
+en = "Undo"
+[skins.editor.shortcuts.redo]
+en = "Redo"
+[skins.editor.shortcuts.save]
+en = "Save"
+[skins.editor.shortcuts.save_as]
+en = "Save as a new skin"
+[capes.title]
+en = "Capes"
+[capes.library.title]
+en = "My capes"
+[capes.library.new]
+en = "New cape"
+[capes.library.add]
+en = "Add from file"
+[capes.library.select]
+en = "Select capes, or a GIF or picture to make one of"
+[capes.library.empty]
+en = "The capes you make are kept here. Draw one, or drop a GIF or picture here to start with that."
+[capes.library.edit]
+en = "Edit"
+[capes.library.delete]
+en = "Delete"
+[capes.library.delete_confirm]
+en = "Delete ${name: &str}?"
+[capes.library.added]
+en = "Added ${name: &str} to your capes"
+[capes.library.from_elsewhere]
+en = "Not made with Pandora, so it has no overlay"
+[capes.preview.none]
+en = "No cape selected"
+[capes.preview.by]
+en = "by ${name: &str}"
+[capes.community.title]
+en = "Community"
+[capes.community.search]
+en = "Search by cape or player"
+[capes.community.only_mine]
+en = "Published by me"
+[capes.community.empty]
+en = "Nobody has published a cape yet"
+[capes.community.none_found]
+en = "No capes found"
+[capes.community.more]
+en = "Show more"
+[capes.community.unreachable]
+en = "The community's capes can't be reached right now"
+[capes.community.retry]
+en = "Try again"
+[capes.community.save]
+en = "Save to my capes"
+[capes.community.unpublish]
+en = "Unpublish"
+[capes.community.unpublish_confirm]
+en = "Take ${name: &str} back from the community?"
+[capes.community.unpublish_note]
+en = "Players who've already saved it keep their copy."
+[capes.community.unpublished]
+en = "${name: &str} isn't published anymore"
+[capes.community.needs_account]
+en = "Select a Microsoft account first"
+[capes.community.needs_login]
+en = "Your account has to be logged in to again"
+[capes.publish.title]
+en = "Publish cape"
+[capes.publish.action]
+en = "Publish"
+[capes.publish.note]
+en = "Everyone using Pandora will see it, with your Minecraft name ${name: &str}. Only publish what you made or may share."
+[capes.publish.name]
+en = "Name"
+[capes.publish.name_needed]
+en = "Give it a name first"
+[capes.publish.published]
+en = "Published ${name: &str}"
+[capes.web.action]
+en = "From the web"
+[capes.web.title]
+en = "Import from the web"
+[capes.web.placeholder]
+en = "Link or player name"
+[capes.web.note]
+en = "Paste the link of a SkinMC cape or of any picture, or give a player's name to get the cape they wear on MinecraftCapes."
+[capes.web.import]
+en = "Import"
+[capes.web.gallery]
+en = "MinecraftCapes only has its gallery on its website. Download the cape there, then drop the file on this page."
+[capes.web.unknown]
+en = "That isn't a link to a cape or a player's name"
+[capes.web.not_found]
+en = "There's no cape there"
+[capes.web.unreachable]
+en = "That website can't be reached right now"
+[capes.wear.action]
+en = "Wear in game"
+[capes.wear.title]
+en = "Wear ${name: &str} in game"
+[capes.wear.note]
+en = "The MinecraftCapes mod shows your cape to everyone else who has the mod, on any server. You upload the cape on their website."
+[capes.wear.get_mod]
+en = "Get the mod"
+[capes.wear.get_mod_note]
+en = "Install it in the instances you play."
+[capes.wear.save]
+en = "Save the file"
+[capes.wear.save_note]
+en = "It's saved the way MinecraftCapes needs it, and shown in its folder."
+[capes.wear.overlay]
+en = "The overlay becomes part of the cape, as MinecraftCapes doesn't have them."
+[capes.wear.faster]
+en = "It'll play faster, as MinecraftCapes only fits about 6 seconds."
+[capes.wear.upload]
+en = "Open the upload page"
+[capes.wear.upload_note]
+en = "Log in there with the Minecraft account you play with, and pick the file."
+[capes.wear.now]
+en = "Worn there now"
+[capes.wear.nothing]
+en = "Nothing worn there yet"
+[capes.wear.unknown]
+en = "Can't tell what you wear there"
+[capes.report.title]
+en = "Report ${name: &str}"
+[capes.report.action]
+en = "Report"
+[capes.report.offensive]
+en = "It's offensive or not suitable for everyone"
+[capes.report.stolen]
+en = "It's someone else's work, used without asking"
+[capes.report.other]
+en = "Something else"
+[capes.report.details]
+en = "Anything that helps to look into it"
+[capes.report.sent]
+en = "Reported. Thanks for looking out."
+[capes.editor.title]
+en = "Cape Editor"
+[capes.editor.default_name]
+en = "My cape"
+[capes.editor.base_layer]
+en = "Base"
+[capes.editor.save_description]
+en = "Save to your capes"
+[capes.editor.saved]
+en = "Saved ${file: &str} to your capes"
+[capes.editor.save_as]
+en = "Save as a new cape"
+[capes.editor.new_blank]
+en = "New blank cape"
+[capes.editor.select_cape]
+en = "Select a cape, or a GIF or picture to put on one"
+[capes.editor.not_a_cape]
+en = "That isn't a cape"
+[capes.editor.unused]
+en = "Not part of the cape"
+[capes.editor.in_cape]
+en = "In this frame"
+[capes.editor.discard.title]
+en = "Unsaved cape"
+[capes.editor.discard.message]
+en = "The cape open in the editor has changes that aren't saved. Opening another one discards them."
+[capes.editor.parts.player]
+en = "Player"
+[capes.editor.parts.cape]
+en = "Cape"
+[capes.editor.parts.cape_overlay]
+en = "Cape overlay"
+[capes.editor.parts.elytra]
+en = "Elytra"
+[capes.editor.parts.elytra_overlay]
+en = "Elytra overlay"
+[capes.editor.parts.paint_cape]
+en = "Paint on the cape"
+[capes.editor.sides.outside]
+en = "outside"
+[capes.editor.sides.inside]
+en = "inside"
+[capes.editor.edit.draw_wings]
+en = "Copy the cape onto the elytra"
+[capes.editor.checks.description]
+en = "Size and checks"
+[capes.editor.checks.size]
+en = "Size"
+[capes.editor.checks.frames]
+en = "${used: usize} of ${most: usize} frames used. Smaller capes have room for more."
+[capes.editor.checks.no_wings]
+en = "Nothing is drawn on the elytra, so wearing one with this cape makes it invisible."
+[capes.editor.checks.add]
+en = "Copy the cape"
+[capes.editor.frames.title]
+en = "Frames"
+[capes.editor.frames.cape]
+en = "Cape"
+[capes.editor.frames.overlay]
+en = "Overlay"
+[capes.editor.frames.other_sheet]
+en = "Draw on the cape or its overlay"
+[capes.editor.frames.play]
+en = "Play the animation"
+[capes.editor.frames.pause]
+en = "Stop the animation"
+[capes.editor.frames.previous]
+en = "Previous frame"
+[capes.editor.frames.next]
+en = "Next frame"
+[capes.editor.frames.add]
+en = "Add an empty frame"
+[capes.editor.frames.duplicate]
+en = "Duplicate the frame"
+[capes.editor.frames.delete]
+en = "Delete the frame"
+[capes.editor.frames.duration]
+en = "Shown for"
+[capes.editor.frames.milliseconds]
+en = "ms"
+[capes.editor.frames.show_previous]
+en = "Show the frame before this one faintly"
+[capes.editor.frames.import]
+en = "Import GIF"
+[capes.editor.frames.import_hint]
+en = "Turn a GIF or another picture into frames"
+[capes.editor.frames.same_duration]
+en = "Show every frame for as long as this one"
+[capes.editor.frames.ten_a_second]
+en = "Play at 10 frames a second"
+[capes.editor.frames.twenty_a_second]
+en = "Play at 20 frames a second"
+[capes.editor.frames.reverse]
+en = "Reverse the order"
+[capes.editor.frames.copy_layer]
+en = "Copy this layer to every frame"
+[capes.editor.import.title]
+en = "Import GIF or picture"
+[capes.editor.import.reading]
+en = "Reading the picture… (${frames: usize} frames so far)"
+[capes.editor.import.not_a_picture]
+en = "That isn't a picture that can be read"
+[capes.editor.import.fit]
+en = "Fit"
+[capes.editor.import.fill]
+en = "Fill the cape"
+[capes.editor.import.whole]
+en = "Whole picture"
+[capes.editor.import.stretch]
+en = "Stretch"
+[capes.editor.import.is_cape]
+en = "It's a whole cape"
+[capes.editor.import.zoom]
+en = "Zoom"
+[capes.editor.import.across]
+en = "Across"
+[capes.editor.import.down]
+en = "Down"
+[capes.editor.import.size]
+en = "Cape size"
+[capes.editor.import.onto]
+en = "Put it on"
+[capes.editor.import.onto_cape]
+en = "The cape"
+[capes.editor.import.onto_overlay]
+en = "Its overlay"
+[capes.editor.import.wings]
+en = "On the elytra as well"
+[capes.editor.import.frames]
+en = "Frames"
+[capes.editor.import.replace]
+en = "Replace what's there"
+[capes.editor.import.add]
+en = "Add after this one"
+[capes.editor.import.fewer]
+en = "Leave out more frames"
+[capes.editor.import.more]
+en = "Keep more frames"
+[capes.editor.import.count]
+en = "${kept: usize} of ${all: usize} frames, ${seconds: &str} s"
+[capes.editor.import.room]
+en = "At this size there's room for ${frames: usize} frames."
+[capes.editor.import.no_room]
+en = "There's no room for more frames at this size"
+[capes.editor.import.confirm]
+en = "Import"
 [login.title]
 en = "Login"
 tr = "Giriş Yap"

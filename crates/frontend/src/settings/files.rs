@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use bridge::message::MessageToBackend;
+use bridge::{handle::BackendHandle, message::MessageToBackend};
 use gpui::*;
 
 use crate::{
@@ -10,22 +10,18 @@ use crate::{
 };
 
 pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
-    SettingPage {
-        title: t::settings::files,
-        groups: vec![SettingGroup {
-            title: None,
-            items: vec![SettingItem {
+    SettingPage::new(
+        t::settings::files,
+        vec![SettingGroup::new(
+            None,
+            [SettingItem {
                 title: t::settings::files::root_folder,
                 description: t::settings::files::root_folder_desc,
                 widget: create_root_folder_widget(window, cx),
                 ..Default::default()
-            }]
-            .into(),
-            searched_items: None,
-        }]
-        .into(),
-        searched_groups: None,
-    }
+            }],
+        )],
+    )
 }
 
 fn create_root_folder_widget(_window: &mut Window, cx: &mut App) -> SettingItemWidget {
@@ -40,24 +36,31 @@ fn create_root_folder_widget(_window: &mut Window, cx: &mut App) -> SettingItemW
             *path_label = PathLabel::new(root_path.clone(), true);
         }
 
-        path_label.button("root-folder").on_click(cx.listener(move |root, _, window, cx| {
-            let receiver = cx.prompt_for_paths(PathPromptOptions {
-                files: false,
-                directories: true,
-                multiple: false,
-                prompt: Some("Select Root Folder".into())
-            });
-
-            let handle = root.backend_handle.clone();
-            window.spawn(cx, async move |_| {
-                let Ok(Ok(Some(path))) = receiver.await else {
-                    return;
-                };
-                let Some(path) = path.first() else {
-                    return;
-                };
-                handle.send(MessageToBackend::SetLauncherRootFolder(path.clone()));
-            }).detach();
-        })).into_any_element()
+        path_label
+            .button("root-folder")
+            .on_click(cx.listener(|root, _, window, cx| select_root_folder(root.backend_handle.clone(), window, cx)))
+            .into_any_element()
     }))
+}
+
+/// Has the user pick another folder to keep everything in, and moves it all there.
+pub(super) fn select_root_folder(backend_handle: BackendHandle, window: &mut Window, cx: &mut App) {
+    let receiver = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("Select Root Folder".into()),
+    });
+
+    window
+        .spawn(cx, async move |_| {
+            let Ok(Ok(Some(path))) = receiver.await else {
+                return;
+            };
+            let Some(path) = path.first() else {
+                return;
+            };
+            backend_handle.send(MessageToBackend::SetLauncherRootFolder(path.clone()));
+        })
+        .detach();
 }

@@ -1,4 +1,5 @@
 pub mod account;
+pub mod capes;
 pub mod content_label;
 pub mod dropped;
 pub mod game_output;
@@ -20,3 +21,4 @@ pub mod quit;
 pub mod safe_path;
 pub mod serial;
 pub mod server_sync;
+pub mod storage;

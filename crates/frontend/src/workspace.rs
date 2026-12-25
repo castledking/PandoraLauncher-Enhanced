@@ -12,22 +12,24 @@ pub enum WorkspacePage {
     Instances,
     Servers,
     Skins,
+    Capes,
     Discover,
 }
 
 impl WorkspacePage {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Quickplay,
         Self::Instances,
         Self::Servers,
         Self::Skins,
+        Self::Capes,
         Self::Discover,
     ];
 
     pub fn supported(self, game: GameId) -> bool {
         match game {
             GameId::Minecraft => true,
-            GameId::Hytale => self != Self::Skins,
+            GameId::Hytale => !matches!(self, Self::Skins | Self::Capes),
             GameId::Unsupported => false,
         }
     }
@@ -38,6 +40,7 @@ impl WorkspacePage {
             Self::Instances => t::instance::title(),
             Self::Servers => t::server::title(),
             Self::Skins => t::skins::title(),
+            Self::Capes => t::capes::title(),
             Self::Discover => t::workspace::discover(),
         }
     }
@@ -48,6 +51,7 @@ impl WorkspacePage {
             Self::Instances => PandoraIcon::Box,
             Self::Servers => PandoraIcon::Server,
             Self::Skins => PandoraIcon::FaceSlightlySmiling,
+            Self::Capes => PandoraIcon::Cape,
             Self::Discover => PandoraIcon::Compass,
         }
     }
@@ -197,7 +201,7 @@ impl WorkspaceNavigation {
             visible
                 && page.supported(game)
                 && (*page != WorkspacePage::Quickplay || show_quickplay)
-                && (*page != WorkspacePage::Skins || show_skins)
+                && (!matches!(page, WorkspacePage::Skins | WorkspacePage::Capes) || show_skins)
         })
     }
 
@@ -267,6 +271,7 @@ impl WorkspaceNavigation {
             (_, WorkspacePage::Instances) => PageType::Instances,
             (_, WorkspacePage::Servers) => PageType::Servers,
             (_, WorkspacePage::Skins) => PageType::Skins,
+            (_, WorkspacePage::Capes) => PageType::Capes,
             (_, WorkspacePage::Discover) => self.provider(game).minecraft_route(),
         }
     }
@@ -318,7 +323,8 @@ impl PageType {
             Self::Quickplay => WorkspacePage::Quickplay,
             Self::Instances | Self::InstancePage { .. } => WorkspacePage::Instances,
             Self::Servers | Self::ServerPage { .. } => WorkspacePage::Servers,
-            Self::Skins => WorkspacePage::Skins,
+            Self::Skins | Self::SkinEditor => WorkspacePage::Skins,
+            Self::Capes | Self::CapeEditor => WorkspacePage::Capes,
             Self::Modrinth { .. }
             | Self::ModrinthProject { .. }
             | Self::Curseforge { .. }
@@ -431,8 +437,11 @@ mod tests {
                 page: WorkspacePage::Instances
             }
         );
-        assert!(nav.pages(GameId::Minecraft, true, true).any(|page| page == WorkspacePage::Skins));
-        assert!(!nav.pages(GameId::Hytale, true, true).any(|page| page == WorkspacePage::Skins));
+        for page in [WorkspacePage::Skins, WorkspacePage::Capes] {
+            assert!(nav.pages(GameId::Minecraft, true, true).any(|shown| shown == page));
+            assert!(!nav.pages(GameId::Minecraft, true, false).any(|shown| shown == page));
+            assert!(!nav.pages(GameId::Hytale, true, true).any(|shown| shown == page));
+        }
         assert!(!nav.pages(GameId::Minecraft, false, true).any(|page| page == WorkspacePage::Quickplay));
         nav.show_hytale = false;
         assert_eq!(nav.games().collect::<Vec<_>>(), vec![GameId::Minecraft]);

@@ -13,11 +13,12 @@
         "switch.thumb.background": "#9b89aa",
         "title_bar.background": "#20192b"
       },
+      "launch_button": "#ff64c4",
       "background_effects": {
         "default": "#bd90ff",
         "retro_grid": "#ff64c4",
         "nebula_voxels": "#db83ff",
-        "nebula_grid": "#8e9aff",
+        "nebula_grid": "#ff64c4",
         "nebula_particles": "#f49de5",
         "nebula_waves": "#a977ff",
         "matrix_rain": "#7ecbff"
@@ -34,11 +35,12 @@
         "switch.thumb.background": "#83958c",
         "title_bar.background": "#14211e"
       },
+      "launch_button": "#57dbab",
       "background_effects": {
         "default": "#57dbab",
         "retro_grid": "#5ef4b2",
         "nebula_voxels": "#37bf8d",
-        "nebula_grid": "#3be1cd",
+        "nebula_grid": "#57dbab",
         "nebula_particles": "#9cfbb6",
         "nebula_waves": "#52cfa3",
         "matrix_rain": "#66ff78"
@@ -55,11 +57,12 @@
         "switch.thumb.background": "#9c8978",
         "title_bar.background": "#291c17"
       },
+      "launch_button": "#ff904e",
       "background_effects": {
         "default": "#ffad69",
         "retro_grid": "#ff904e",
         "nebula_voxels": "#ffa955",
-        "nebula_grid": "#ff796b",
+        "nebula_grid": "#ff904e",
         "nebula_particles": "#ffd390",
         "nebula_waves": "#ff936d",
         "matrix_rain": "#f2be62"

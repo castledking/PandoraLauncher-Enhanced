@@ -74,6 +74,73 @@ pub struct BackendConfig {
         deserialize_with = "crate::try_deserialize"
     )]
     pub server_defaults: ServerDefaults,
+    /// Commands run around every Minecraft instance that doesn't have its own.
+    #[serde(
+        default,
+        skip_serializing_if = "crate::skip_if_default",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub launch_hooks: LaunchHooks,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::skip_if_default",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub resources: ResourceLimits,
+}
+
+/// Commands run before, around and after a game. An empty one is not run.
+#[derive(Debug, Default, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct LaunchHooks {
+    /// Has to succeed before the game starts.
+    #[serde(default, skip_serializing_if = "is_blank")]
+    pub pre_launch: Arc<str>,
+    /// Put in front of the game's own command.
+    #[serde(default, skip_serializing_if = "is_blank")]
+    pub wrapper: Arc<str>,
+    #[serde(default, skip_serializing_if = "is_blank")]
+    pub post_exit: Arc<str>,
+}
+
+fn is_blank(command: &Arc<str>) -> bool {
+    command.trim_ascii().is_empty()
+}
+
+/// How much of the computer and connection the launcher may use at once.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(default)]
+pub struct ResourceLimits {
+    pub concurrent_downloads: u32,
+    pub concurrent_writes: u32,
+    /// How many GiB of downloads no instance uses anymore to keep for later. Everything is kept if
+    /// this isn't set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_unused_gib: Option<u32>,
+}
+
+impl ResourceLimits {
+    /// More connections than this at once gets the launcher rate limited.
+    pub const DOWNLOADS: std::ops::RangeInclusive<u32> = 1..=10;
+    pub const WRITES: std::ops::RangeInclusive<u32> = 1..=50;
+    pub const MAX_KEEP_UNUSED_GIB: u32 = 1000;
+
+    pub fn downloads(&self) -> usize {
+        self.concurrent_downloads.clamp(*Self::DOWNLOADS.start(), *Self::DOWNLOADS.end()) as usize
+    }
+
+    pub fn writes(&self) -> usize {
+        self.concurrent_writes.clamp(*Self::WRITES.start(), *Self::WRITES.end()) as usize
+    }
+}
+
+impl Default for ResourceLimits {
+    fn default() -> Self {
+        Self {
+            concurrent_downloads: 8,
+            concurrent_writes: 32,
+            keep_unused_gib: None,
+        }
+    }
 }
 
 /// What every server the launcher creates starts out with, so the same people don't have to be
@@ -300,5 +367,49 @@ impl LegacySyncTarget {
             LegacySyncTarget::Bobby => (".bobby", false),
             LegacySyncTarget::Litematic => ("schematics", false),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BackendConfig, LaunchHooks, ResourceLimits};
+
+    #[test]
+    fn an_untouched_config_mentions_no_hooks_or_limits() {
+        let json = serde_json::to_value(BackendConfig::default()).unwrap();
+
+        assert!(json.get("launch_hooks").is_none(), "{json}");
+        assert!(json.get("resources").is_none(), "{json}");
+    }
+
+    #[test]
+    fn hooks_and_limits_survive_a_save() {
+        let config = BackendConfig {
+            launch_hooks: LaunchHooks {
+                pre_launch: "git pull".into(),
+                ..Default::default()
+            },
+            resources: ResourceLimits {
+                concurrent_downloads: 2,
+                keep_unused_gib: Some(5),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let loaded: BackendConfig = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+
+        assert_eq!(loaded.launch_hooks, config.launch_hooks);
+        assert_eq!(loaded.resources, config.resources);
+    }
+
+    #[test]
+    fn limits_edited_by_hand_stay_usable() {
+        let config: BackendConfig =
+            serde_json::from_str(r#"{"resources": {"concurrent_downloads": 0, "concurrent_writes": 100000}}"#).unwrap();
+
+        assert_eq!(config.resources.downloads(), 1);
+        assert_eq!(config.resources.writes(), 50);
+        assert_eq!(config.resources.keep_unused_gib, None);
     }
 }

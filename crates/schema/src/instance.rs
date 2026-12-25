@@ -44,6 +44,20 @@ pub struct InstanceConfiguration {
         skip_serializing_if = "is_default_wrapper_command_configuration"
     )]
     pub wrapper_command: Option<InstanceWrapperCommandConfiguration>,
+    /// Run before the instance starts, in place of the launcher's own default.
+    #[serde(
+        default,
+        deserialize_with = "crate::try_deserialize",
+        skip_serializing_if = "is_default_wrapper_command_configuration"
+    )]
+    pub pre_launch_hook: Option<InstanceWrapperCommandConfiguration>,
+    /// Run after the game closes, in place of the launcher's own default.
+    #[serde(
+        default,
+        deserialize_with = "crate::try_deserialize",
+        skip_serializing_if = "is_default_wrapper_command_configuration"
+    )]
+    pub post_exit_hook: Option<InstanceWrapperCommandConfiguration>,
     #[serde(
         default,
         deserialize_with = "crate::try_deserialize",
@@ -157,6 +171,8 @@ impl InstanceConfiguration {
             preferred_account: None,
             memory: None,
             wrapper_command: None,
+            pre_launch_hook: None,
+            post_exit_hook: None,
             jvm_flags: None,
             jvm_binary: None,
             java_runtime: None,

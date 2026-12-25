@@ -31,6 +31,7 @@ use crate::{
         named_dropdown::DropdownName,
     },
     pages::instance::instance_page::InstanceSubpageType,
+    skin_editor::SkinEditorPrefs,
     skin_renderer::BodyPartType,
     themes::LauncherThemes,
     ui::PageType,
@@ -71,7 +72,11 @@ pub struct InterfaceConfig {
     pub font_size: Option<i32>,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub show_settings_descriptions: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "schema::try_deserialize")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "schema::try_deserialize"
+    )]
     pub background_image: Option<String>,
     #[serde(default = "default_background_opacity", deserialize_with = "schema::try_deserialize")]
     pub background_opacity: i32,
@@ -81,6 +86,9 @@ pub struct InterfaceConfig {
     pub main_window_bounds: WindowBounds,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub settings_separate_window: bool,
+    /// Whether the settings show in their new layout, which has pages the old one lacks.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub new_settings: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub game_output_window_bounds: WindowBounds,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -107,6 +115,7 @@ pub struct InterfaceConfig {
     pub quick_delete_instance: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub quick_delete_skins: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub preferred_add_content_source: PreferredAddContentSource,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_mods_sort_key: InstanceContentSortKey,
@@ -241,6 +250,10 @@ pub struct InterfaceConfig {
     pub player_model_animate: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub disabled_layers: Vec<BodyPartType>,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub skins_show_nameplate: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub skin_editor: SkinEditorPrefs,
 
     // Quickplay
     /// The preset the old quickplay page last had picked. Only read to tell which preset the old
@@ -263,13 +276,31 @@ pub struct InterfaceConfig {
     pub background_animated: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub background_quality: EffectQuality,
-    /// An image shown behind the quickplay page in place of the effect's own backdrop.
+    /// An image or video shown behind the quickplay page in place of the effect's own backdrop.
     #[serde(
         default,
         skip_serializing_if = "schema::skip_if_none",
         deserialize_with = "schema::try_deserialize"
     )]
     pub custom_background: Option<Arc<Path>>,
+    /// The theme `background_image` brings along, used in place of `active_theme` until another is
+    /// picked.
+    #[serde(skip)]
+    pub background_theme: Option<SharedString>,
+    /// Whether `background_image` becomes another one of those in the backgrounds folder on startup.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub random_background: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub added_default_backgrounds: Vec<String>,
+    /// Whether the quickplay page shows `background_image` in place of `custom_background`, when there is one.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub quickplay_matches_launcher: bool,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub show_quickplay_skin: bool,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub skin_animation: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -335,6 +366,7 @@ impl InterfaceConfig {
     }
 
     pub fn set_active_theme(&mut self, theme: SharedString) {
+        self.background_theme = None;
         if theme == DEFAULT_THEME {
             self.active_theme = None;
         } else {
@@ -363,11 +395,12 @@ impl InterfaceConfig {
             let registry = ThemeRegistry::global(cx);
             let default_light = registry.default_light_theme().clone();
             let default_dark = registry.default_dark_theme().clone();
-            let theme_config = holder
-                .config
-                .active_theme
-                .as_ref()
-                .and_then(|name| {
+            let brought_theme =
+                holder.config.background_theme.as_ref().and_then(|name| LauncherThemes::config(name, cx));
+            let active_theme = holder.config.active_theme.as_ref().filter(|_| brought_theme.is_none());
+            let theme_config = brought_theme
+                .or_else(|| {
+                    let name = active_theme?;
                     let config = LauncherThemes::config(name, cx);
                     if log && config.is_none() {
                         log::warn!("Unable to find theme with name {name}, using default theme");
@@ -734,6 +767,7 @@ impl Default for InterfaceConfig {
             background_opacity: default_background_opacity(),
             main_window_bounds: Default::default(),
             settings_separate_window: true,
+            new_settings: false,
             game_output_window_bounds: Default::default(),
             main_page: Default::default(),
             page_path: Default::default(),
@@ -800,6 +834,8 @@ impl Default for InterfaceConfig {
             player_model_zoom: default_zoom(),
             player_model_animate: true,
             disabled_layers: vec![],
+            skins_show_nameplate: true,
+            skin_editor: SkinEditorPrefs::default(),
             quickplay_preset: QuickplayPreset::Vanilla,
             created_preset_instances: false,
             background_effect: BackgroundEffect::default(),
@@ -807,6 +843,11 @@ impl Default for InterfaceConfig {
             background_animated: true,
             background_quality: EffectQuality::default(),
             custom_background: None,
+            background_theme: None,
+            random_background: false,
+            added_default_backgrounds: Vec::new(),
+            quickplay_matches_launcher: false,
+            show_quickplay_skin: true,
             skin_animation: true,
             snow_effect: false,
         }
@@ -922,6 +963,14 @@ impl InterfaceConfig {
         } else {
             &mut cx.global_mut::<InterfaceConfigHolder>().config
         }
+    }
+
+    /// The launcher's background, if the quickplay page is to show it as well.
+    pub fn quickplay_launcher_background(&self) -> Option<&Path> {
+        self.background_image
+            .as_deref()
+            .filter(|_| self.quickplay_matches_launcher)
+            .map(Path::new)
     }
 
     pub fn bg_opacity(&self) -> f32 {
@@ -1098,6 +1147,13 @@ mod tests {
         .unwrap();
         assert!(!config.settings_separate_window);
         assert!(config.column_widths.is_empty());
+    }
+
+    #[test]
+    fn nothing_has_to_be_in_the_config() {
+        let config: InterfaceConfig =
+            serde_json::from_str(r#"{"random_background":true,"preferred_add_content_source":"a newer one"}"#).unwrap();
+        assert!(config.random_background);
     }
 
     #[test]

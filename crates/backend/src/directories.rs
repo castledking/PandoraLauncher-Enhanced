@@ -28,6 +28,9 @@ pub struct LauncherDirectories {
     pub temp_dir: Arc<Path>,
     pub temp_natives_base_dir: Arc<Path>,
 
+    /// Copies of the launcher's own files, see [`crate::backups`].
+    pub backups_dir: Arc<Path>,
+
     pub root_launcher_dir: Arc<Path>,
     pub config_json: Arc<Path>,
     pub accounts_json: Arc<Path>,
@@ -63,6 +66,8 @@ impl LauncherDirectories {
         let temp_dir = launcher_dir.join("temp");
         let temp_natives_base_dir = temp_dir.join("natives");
 
+        let backups_dir = launcher_dir.join("backups");
+
         let config_json = launcher_dir.join("config.json");
         let accounts_json = launcher_dir.join("accounts.json");
 
@@ -92,6 +97,8 @@ impl LauncherDirectories {
 
             temp_dir: temp_dir.into(),
             temp_natives_base_dir: temp_natives_base_dir.into(),
+
+            backups_dir: backups_dir.into(),
 
             root_launcher_dir: launcher_dir.into(),
             config_json: config_json.into(),

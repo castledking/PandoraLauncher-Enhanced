@@ -652,7 +652,7 @@ impl<'a> Painter<'a> {
 
             let tail = if forwards { head - trail } else { head + trail };
             let (start, end) = (head.min(tail), head.max(tail));
-            let (dim, bright) = (self.palette.accent.opacity(0.0), self.palette.highlight.opacity(0.9));
+            let (dim, bright) = (self.palette.accent.opacity(0.0), self.palette.accent.opacity(0.9));
             let (from, to) = if forwards { (dim, bright) } else { (bright, dim) };
             let (angle, x, y, w, h) = if horizontal {
                 (90.0, start, offset - 0.5, end - start, 2.0)
@@ -672,7 +672,7 @@ impl<'a> Painter<'a> {
             } else {
                 (offset + 0.5, head)
             };
-            self.glow(hx, hy, 2.0, 12.0, self.palette.highlight.opacity(0.6));
+            self.glow(hx, hy, 2.0, 12.0, self.palette.accent.opacity(0.6));
             self.dot(hx, hy, 2.0, self.palette.highlight);
         }
     }

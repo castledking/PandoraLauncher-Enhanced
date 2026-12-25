@@ -36,12 +36,14 @@ use crate::{
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     pages::{
-        changelog_page::ChangelogPage, curseforge_page::CurseforgeSearchPage, import::ImportPage,
-        instance::instance_page::InstancePage, instances_page::InstancesPage, modrinth_page::ModrinthSearchPage,
-        modrinth_project_page::ModrinthProjectPage, page::Page, quickplay::QuickplayPage,
-        server::server_page::ServerPage, servers_page::ServersPage, skins_page::SkinsPage, syncing_page::SyncingPage,
+        capes_page::CapesPage, changelog_page::ChangelogPage, curseforge_page::CurseforgeSearchPage,
+        import::ImportPage, instance::instance_page::InstancePage, instances_page::InstancesPage,
+        modrinth_page::ModrinthSearchPage, modrinth_project_page::ModrinthProjectPage, page::Page,
+        quickplay::QuickplayPage, server::server_page::ServerPage, servers_page::ServersPage,
+        skin_editor_page::SkinEditorPage, skins_page::SkinsPage, syncing_page::SyncingPage,
     },
     png_render_cache,
+    skin_editor::layout::Kind,
     workspace::{AccountProvider, DiscoverProvider, SidebarLayout, WorkspacePage, account_provider},
 };
 
@@ -78,6 +80,11 @@ pub enum PageType {
     Quickplay,
     Instances,
     Skins,
+    /// Drawing the skin that was last opened for it.
+    SkinEditor,
+    Capes,
+    /// Drawing the cape that was last opened for it.
+    CapeEditor,
     Modrinth {
         installing_for: Option<SharedString>,
     },
@@ -126,6 +133,9 @@ impl PageType {
             PageType::Quickplay => t::quickplay::title().into(),
             PageType::Instances => t::instance::title().into(),
             PageType::Skins => t::skins::title().into(),
+            PageType::SkinEditor => t::skins::editor::title().into(),
+            PageType::Capes => t::capes::title().into(),
+            PageType::CapeEditor => t::capes::editor::title().into(),
             PageType::Modrinth { installing_for } => {
                 if installing_for.is_some() {
                     t::instance::content::install::from_modrinth().into()
@@ -167,6 +177,9 @@ pub enum LauncherPage {
     Quickplay(Entity<QuickplayPage>),
     Instances(Entity<InstancesPage>),
     Skins(Entity<SkinsPage>),
+    /// The editor of either skins or capes.
+    SkinEditor(Entity<SkinEditorPage>),
+    Capes(Entity<CapesPage>),
     Modrinth(Entity<ModrinthSearchPage>),
     Curseforge(Entity<CurseforgeSearchPage>),
     Import(Entity<ImportPage>),
@@ -203,6 +216,8 @@ impl LauncherPage {
             LauncherPage::Quickplay(entity) => process(entity, window, cx),
             LauncherPage::Instances(entity) => process(entity, window, cx),
             LauncherPage::Skins(entity) => process(entity, window, cx),
+            LauncherPage::SkinEditor(entity) => process(entity, window, cx),
+            LauncherPage::Capes(entity) => process(entity, window, cx),
             LauncherPage::Modrinth(entity) => process(entity, window, cx),
             LauncherPage::Curseforge(entity) => process(entity, window, cx),
             LauncherPage::Import(entity) => process(entity, window, cx),
@@ -468,6 +483,19 @@ impl LauncherUI {
             )),
             PageType::Instances => Ok(LauncherPage::Instances(cx.new(|cx| InstancesPage::new(data, window, cx)))),
             PageType::Skins => Ok(LauncherPage::Skins(cx.new(|cx| SkinsPage::new(data, window, cx)))),
+            PageType::Capes => Ok(LauncherPage::Capes(cx.new(|cx| CapesPage::new(data, window, cx)))),
+            PageType::SkinEditor | PageType::CapeEditor => {
+                let kind = if page == PageType::SkinEditor {
+                    Kind::Skin
+                } else {
+                    Kind::Cape
+                };
+                // Nothing's open after a restart
+                let Some(session) = crate::skin_editor::session(kind, cx) else {
+                    return Err(crate::skin_editor::pages(kind).1);
+                };
+                Ok(LauncherPage::SkinEditor(cx.new(|cx| SkinEditorPage::new(session, data, window, cx))))
+            },
             PageType::Modrinth { installing_for } => {
                 let installing_for = installing_for
                     .as_ref()

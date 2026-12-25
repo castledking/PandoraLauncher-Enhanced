@@ -81,7 +81,7 @@ pub fn open_rename_hytale_server(id: HytaleServerId, data: DataEntities, window:
     });
 }
 
-fn open_rename_dialog(
+pub fn open_rename_dialog(
     current_name: SharedString,
     window: &mut Window,
     cx: &mut App,

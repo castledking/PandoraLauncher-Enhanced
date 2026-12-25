@@ -25,41 +25,38 @@ use crate::{
 };
 
 pub(super) fn create_page(data: &DataEntities) -> SettingPage {
+    SettingPage::new(
+        t::settings::servers,
+        vec![SettingGroup::new(Some(t::settings::servers::new_servers), items(data))],
+    )
+}
+
+pub(super) fn items(data: &DataEntities) -> [SettingItem; 2] {
     let accounts = data.accounts.clone();
-    SettingPage {
-        title: t::settings::servers,
-        groups: vec![SettingGroup {
-            title: Some(t::settings::servers::new_servers),
-            items: vec![
-                SettingItem {
-                    title: t::settings::servers::new_servers::players,
-                    description: t::settings::servers::new_servers::players_desc,
-                    widget: SettingItemWidget::BackendFullWidth(Rc::new(move |backend, window, cx| {
-                        render_default_players(&backend.server_defaults, &accounts, window, cx)
-                    })),
-                    ..Default::default()
-                },
-                SettingItem {
-                    title: t::settings::servers::new_servers::enable_whitelist,
-                    description: t::settings::servers::new_servers::enable_whitelist_desc,
-                    widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
-                        Switch::new("server-defaults-whitelist")
-                            .checked(backend.server_defaults.enable_whitelist)
-                            .on_click(cx.listener(|root, value: &bool, _, cx| {
-                                let value = *value;
-                                root.update_server_defaults(cx, |defaults| defaults.enable_whitelist = value);
-                            }))
-                            .into_any_element()
-                    })),
-                    ..Default::default()
-                },
-            ]
-            .into(),
-            searched_items: None,
-        }]
-        .into(),
-        searched_groups: None,
-    }
+    [
+        SettingItem {
+            title: t::settings::servers::new_servers::players,
+            description: t::settings::servers::new_servers::players_desc,
+            widget: SettingItemWidget::BackendFullWidth(Rc::new(move |backend, window, cx| {
+                render_default_players(&backend.server_defaults, &accounts, window, cx)
+            })),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::servers::new_servers::enable_whitelist,
+            description: t::settings::servers::new_servers::enable_whitelist_desc,
+            widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
+                Switch::new("server-defaults-whitelist")
+                    .checked(backend.server_defaults.enable_whitelist)
+                    .on_click(cx.listener(|root, value: &bool, _, cx| {
+                        let value = *value;
+                        root.update_server_defaults(cx, |defaults| defaults.enable_whitelist = value);
+                    }))
+                    .into_any_element()
+            })),
+            ..Default::default()
+        },
+    ]
 }
 
 /// Adds a player, or fills in the UUID of one already there under the same name, since a server

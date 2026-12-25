@@ -20,6 +20,7 @@ use crate::{
     component::{
         background_effect::SnowOverlay,
         generic_title_bar::TitleBarState,
+        glass::{glass, has_background},
         main_title_bar::MainTitleBar,
         page_path::PagePath,
         resize_panel::{ResizePanel, ResizePanelState},
@@ -765,7 +766,6 @@ impl Render for LauncherUI {
         }
 
         let config = InterfaceConfig::get(cx);
-        let bg_opacity = config.bg_opacity();
         let effective = workspace_route(&config.main_page, config);
         if effective != config.main_page {
             self.switch_page_without_history(effective, [].into(), window, cx);
@@ -970,7 +970,14 @@ impl Render for LauncherUI {
             .size_full()
             .min_size_full()
             .max_size_full()
-            .bg(cx.theme().sidebar.opacity(bg_opacity))
+            .relative()
+            .map(|this| {
+                if has_background(cx) {
+                    this.child(glass(cx.theme().sidebar))
+                } else {
+                    this.bg(cx.theme().sidebar)
+                }
+            })
             .text_color(cx.theme().sidebar_foreground)
             .child(header)
             .child(sidebar_pages)

@@ -1,7 +1,7 @@
 use gpui::{prelude::FluentBuilder, *};
 use gpui_component::{ActiveTheme, Colorize, InteractiveElementExt, h_flex};
 
-use crate::icon::PandoraIcon;
+use crate::{component::glass::glass, icon::PandoraIcon};
 
 #[derive(IntoElement)]
 pub struct TitleBar {
@@ -21,6 +21,7 @@ impl RenderOnce for TitleBar {
 
         let base = h_flex()
             .id("bar")
+            .relative()
             .w_full()
             .min_h(rems(3.5625))
             .max_h(rems(3.5625))
@@ -28,7 +29,8 @@ impl RenderOnce for TitleBar {
             .p_4()
             .border_b_1()
             .border_color(cx.theme().border)
-            .text_xl();
+            .text_xl()
+            .child(glass(cx.theme().background));
 
         if self.content_only {
             return base.child(

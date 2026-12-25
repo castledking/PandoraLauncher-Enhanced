@@ -14,7 +14,8 @@ const MOST_SEEN_THROUGH: f32 = 0.2;
 /// What glass needs to know about the launcher's background.
 #[derive(Default)]
 struct Behind {
-    /// Where in the window the background is.
+    /// The window the background is in, and where in there.
+    window: Option<WindowId>,
     bounds: Bounds<Pixels>,
     /// The last picture that was frosted, by its ID, with what became of it.
     frosted: Option<(ImageId, Arc<RenderImage>)>,
@@ -24,11 +25,12 @@ impl Global for Behind {}
 
 /// Goes along with the launcher's background, over the same place, for glass to know where that is.
 pub fn behind_glass() -> impl IntoElement {
-    canvas(|bounds, _, cx| cx.default_global::<Behind>().bounds = bounds, |_, _, _, _| {})
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
+    let remember = |bounds, window: &mut Window, cx: &mut App| {
+        let behind = cx.default_global::<Behind>();
+        behind.window = Some(window.window_handle().window_id());
+        behind.bounds = bounds;
+    };
+    canvas(remember, |_, _, _, _| {}).absolute().top_0().left_0().size_full()
 }
 
 /// Whether there's anything to see through glass in the launcher's window.
@@ -36,31 +38,41 @@ pub fn has_background(cx: &App) -> bool {
     InterfaceConfig::get(cx).background_image.is_some()
 }
 
-/// Frosted glass that covers all of its parent, which has to be `relative` and in the launcher's
-/// window. It belongs before the parent's other children, so it's drawn below them.
-pub fn glass() -> impl IntoElement {
-    pane(Pixels::ZERO, Pixels::ZERO)
+/// Frosted glass of a color that covers all of its parent, which has to be `relative`. It belongs
+/// before the parent's other children, so it's drawn below them. There's none to be seen without a
+/// background, or in any other window than the launcher's.
+pub fn glass(tint: Hsla) -> impl IntoElement {
+    pane(tint, Pixels::ZERO, Pixels::ZERO)
 }
 
 /// Glass that doesn't reach the edges of what it's on, and so has round corners and edges of its own.
 pub fn glass_pane(cx: &App) -> impl IntoElement {
-    pane(cx.theme().radius_lg, px(1.0))
+    pane(cx.theme().background, cx.theme().radius_lg, px(1.0))
 }
 
-fn pane(radius: Pixels, edge: Pixels) -> impl IntoElement {
-    canvas(|_, _, _| {}, move |bounds, _, window, cx| paint_glass(bounds, radius, edge, window, cx))
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
+fn pane(tint: Hsla, radius: Pixels, edge: Pixels) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, cx| paint_glass(bounds, tint, radius, edge, window, cx),
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
-fn paint_glass(bounds: Bounds<Pixels>, radius: Pixels, edge: Pixels, window: &mut Window, cx: &mut App) {
+fn paint_glass(bounds: Bounds<Pixels>, tint: Hsla, radius: Pixels, edge: Pixels, window: &mut Window, cx: &mut App) {
     let config = InterfaceConfig::get(cx);
     let opacity = config.background_opacity as f32 / 100.0;
-    if let Some(path) = config.background_image.clone()
-        && let Some((place, picture)) = frosted_background(Path::new(&path), window, cx)
-    {
+    let window_id = window.window_handle().window_id();
+    let Some(path) = config.background_image.clone() else {
+        return;
+    };
+    if cx.default_global::<Behind>().window != Some(window_id) {
+        return;
+    }
+
+    if let Some((place, picture)) = frosted_background(Path::new(&path), window, cx) {
         let radius = radius.min(bounds.size.width / 2.0).min(bounds.size.height / 2.0);
         // Always all of the picture, cut off by the mask. Drawing only a part of it would have that
         // rounded to whole pixels of the picture, which are large, and so jump about while scrolling.
@@ -77,13 +89,12 @@ fn paint_glass(bounds: Bounds<Pixels>, radius: Pixels, edge: Pixels, window: &mu
         }
     }
 
-    let theme = cx.theme();
     window.paint_quad(quad(
         bounds,
         radius,
-        theme.background.opacity(1.0 - (opacity * SEEN_THROUGH).min(MOST_SEEN_THROUGH)),
+        tint.opacity(1.0 - (opacity * SEEN_THROUGH).min(MOST_SEEN_THROUGH)),
         edge,
-        theme.foreground.opacity(0.1),
+        cx.theme().foreground.opacity(0.1),
         BorderStyle::Solid,
     ));
 }

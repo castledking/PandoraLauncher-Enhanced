@@ -163,7 +163,7 @@ impl SettingsRoot {
             .size_full()
             .pt_3()
             .when(cfg!(target_os = "macos"), |this| this.pt_8())
-            .when(self.on_glass(cx), |this| this.child(glass()))
+            .child(glass(cx.theme().background))
             .child(
                 v_flex()
                     .px_3()

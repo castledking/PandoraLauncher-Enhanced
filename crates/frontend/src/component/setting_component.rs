@@ -2,7 +2,7 @@ use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
     AnyElement, AvailableSpace, ContentMask, Element, FontWeight, IntoElement, Pixels, SharedString, Size, TextStyle,
-    WrappedLine, size,
+    WrappedLine, px, size,
 };
 use gpui_component::ActiveTheme;
 
@@ -39,11 +39,13 @@ impl IntoElement for SettingComponent {
 }
 
 struct ShapedState {
-    label_width: Pixels,
+    /// The width of the whole row.
+    width: Pixels,
     title: Vec<WrappedLine>,
     description: Vec<WrappedLine>,
     line_count: usize,
-    needed_width: Pixels,
+    /// Whether the widget fits beside the label, rather than under it.
+    is_beside: bool,
 }
 
 pub struct LayoutState {
@@ -59,16 +61,13 @@ pub struct LayoutState {
 }
 
 impl LayoutState {
-    fn get_shaped_state(&mut self, window: &mut gpui::Window, cx: &gpui::App, label_width: Pixels) -> &mut ShapedState {
-        if let Some(previous) = &mut self.shaped {
-            if previous.label_width != label_width {
-                if cfg!(debug_assertions) {
-                    panic!("label width changed: {} => {}", previous.label_width, label_width);
-                } else {
-                    self.shaped = None;
-                }
-            }
+    fn get_shaped_state(&mut self, window: &mut gpui::Window, cx: &gpui::App, width: Pixels) -> &mut ShapedState {
+        // A row is measured at its exact width, but drawn at one rounded to the display's pixels. It
+        // has to keep the lines it was measured with then, or it could need more height than it got.
+        if self.shaped.as_ref().is_some_and(|previous| (previous.width - width).abs() > px(1.0)) {
+            self.shaped = None;
         }
+        let label_width = (width * 0.6).ceil();
         self.shaped.get_or_insert_with(|| {
             let mut title_style = self.text_style.clone();
             if let Some(weight) = self.title_weight {
@@ -117,11 +116,11 @@ impl LayoutState {
             }
 
             ShapedState {
-                label_width,
+                width,
                 title: title_shaped.into_vec(),
                 description: description_shaped,
                 line_count,
-                needed_width,
+                is_beside: width >= needed_width,
             }
         })
     }
@@ -182,15 +181,14 @@ impl Element for SettingComponent {
                 AvailableSpace::Definite(pixels) => pixels,
                 AvailableSpace::MinContent | AvailableSpace::MaxContent => return Size::default(),
             });
-            let label_width = (width * 0.6).ceil();
 
-            let shaped = layout_state.get_shaped_state(window, cx, label_width);
+            let shaped = layout_state.get_shaped_state(window, cx, width);
             let line_count = shaped.line_count;
-            let needed_width = shaped.needed_width;
+            let is_beside = shaped.is_beside;
 
             let label_height = layout_state.line_height * line_count;
 
-            let height = if width >= needed_width {
+            let height = if is_beside {
                 label_height.max(layout_state.widget_size.height)
             } else {
                 label_height + layout_state.gap_size + layout_state.widget_size.height
@@ -214,18 +212,16 @@ impl Element for SettingComponent {
         let mut layout_state = layout_state.borrow_mut();
 
         let width = bounds.size.width;
-        let label_width = (width * 0.6).ceil();
 
         if width < layout_state.widget_size.width {
             let available_space_for_widget = Size::new(AvailableSpace::Definite(width), AvailableSpace::MinContent);
             self.widget.layout_as_root(available_space_for_widget, window, cx);
         }
 
-        let shaped = layout_state.get_shaped_state(window, cx, label_width);
+        let shaped = layout_state.get_shaped_state(window, cx, width);
         let line_count = shaped.line_count;
-        let needed_width = shaped.needed_width;
 
-        if bounds.size.width >= needed_width {
+        if shaped.is_beside {
             let mut right_origin = bounds.origin;
             right_origin.x += bounds.size.width - layout_state.widget_size.width;
             right_origin.y += (bounds.size.height - layout_state.widget_size.height) / 2.0;
@@ -250,9 +246,12 @@ impl Element for SettingComponent {
         let mut layout_state = layout_state.borrow_mut();
 
         let line_height = layout_state.line_height;
-        let shaped = layout_state.get_shaped_state(window, cx, (bounds.size.width * 0.6).ceil());
+        let shaped = layout_state.get_shaped_state(window, cx, bounds.size.width);
 
         let mut text_origin = bounds.origin.clone();
+        if shaped.is_beside {
+            text_origin.y += (bounds.size.height - line_height * shaped.line_count) / 2.0;
+        }
         for line in &shaped.title {
             _ = line.paint(text_origin, line_height, gpui::TextAlign::Left, Some(bounds), window, cx);
             text_origin.y += line_height * (line.wrap_boundaries().len() + 1);

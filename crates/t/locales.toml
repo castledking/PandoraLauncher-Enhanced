@@ -5327,6 +5327,10 @@ en = "Select a background image or video"
 en = "Remove"
 [settings.appearance.background.unsupported]
 en = "Only MP4 videos and PNG, JPEG, GIF, WebP and BMP images can be used as a background"
+[settings.appearance.background.unsupported_codec]
+en = "This video is ${codec: &str}, which can't be played. Convert it to H.264, or use a GIF or picture."
+[settings.appearance.background.large_video]
+en = "Videos this large are drawn at 1080p anyway, and can stutter. A 1080p version looks the same and plays more smoothly."
 [settings.appearance.background.unsupported_video]
 en = "This video can't be played. An MP4 background has to be H.264 video, up to 4K"
 

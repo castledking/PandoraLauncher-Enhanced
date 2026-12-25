@@ -650,15 +650,24 @@ fn select_background(
                 return;
             };
 
-            let problem = if backgrounds::is_video(&path) {
+            let mut is_shrunk = false;
+            let problem: Option<SharedString> = if backgrounds::is_video(&path) {
                 let path = path.clone();
-                let checked = cx.background_executor().spawn(async move { video::check(&path) }).await;
-                checked.err().map(|error| {
-                    log::warn!("Can't use this video as a background: {error:#}");
-                    t::settings::appearance::background::unsupported_video()
-                })
+                match cx.background_executor().spawn(async move { video::check(&path) }).await {
+                    Ok(playable) => {
+                        is_shrunk = playable.is_shrunk;
+                        None
+                    },
+                    Err(error) => {
+                        log::warn!("Can't use this video as a background: {error:#}");
+                        Some(match error.downcast_ref::<video::OtherCodec>() {
+                            Some(codec) => t::settings::appearance::background::unsupported_codec(codec.0).into(),
+                            None => t::settings::appearance::background::unsupported_video().into(),
+                        })
+                    },
+                }
             } else {
-                (!accepts_image(&path)).then(t::settings::appearance::background::unsupported)
+                (!accepts_image(&path)).then(|| t::settings::appearance::background::unsupported().into())
             };
             let path = match keep_in {
                 Some(folder) if problem.is_none() => {
@@ -671,6 +680,10 @@ fn select_background(
                 None => {
                     apply(path, cx);
                     cx.refresh_windows();
+                    if is_shrunk {
+                        let message = t::settings::appearance::background::large_video();
+                        window.push_notification(Notification::warning(message).autohide(false), cx);
+                    }
                 },
             });
         })

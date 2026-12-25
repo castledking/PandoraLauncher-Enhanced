@@ -76,6 +76,7 @@ pub fn play(path: &Path, emit: &mut dyn FnMut(VideoFrame) -> bool) -> anyhow::Re
                 image: canvas.to_image(),
                 duration: duration(next.frame.delay),
                 resume_at: None,
+                is_shrunk: shrink_by(canvas.width, canvas.height) > 1,
             };
             if !emit(frame) {
                 return Ok(());

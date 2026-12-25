@@ -2,6 +2,7 @@
 
 use std::{
     borrow::Cow,
+    fmt,
     fs::File,
     io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
@@ -55,6 +56,18 @@ pub fn play(path: &Path, start: usize, emit: &mut dyn FnMut(VideoFrame) -> bool)
     }
 }
 
+/// What a video is encoded with when it isn't H.264, the only codec that can be decoded.
+#[derive(Debug)]
+pub struct OtherCodec(pub &'static str);
+
+impl fmt::Display for OtherCodec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "it's {}, not H.264", self.0)
+    }
+}
+
+impl std::error::Error for OtherCodec {}
+
 struct Video {
     file: File,
     file_size: u64,
@@ -80,11 +93,19 @@ impl Video {
             .context("there's no video in it")?;
         let header = track.trak(&mp4);
 
-        if !matches!(header.mdia.minf.stbl.stsd.contents, StsdBoxContent::Avc1(_)) {
-            bail!(
+        let codec = match header.mdia.minf.stbl.stsd.contents {
+            StsdBoxContent::Avc1(_) => None,
+            StsdBoxContent::Hvc1(_) | StsdBoxContent::Hev1(_) => Some("HEVC (H.265)"),
+            StsdBoxContent::Av01(_) => Some("AV1"),
+            StsdBoxContent::Vp08(_) => Some("VP8"),
+            StsdBoxContent::Vp09(_) => Some("VP9"),
+            _ => bail!(
                 "it's {}, not H.264",
                 track.codec_string(&mp4).unwrap_or_else(|| "an unknown format".into())
-            );
+            ),
+        };
+        if let Some(codec) = codec {
+            bail!(OtherCodec(codec));
         }
         let config = track.raw_codec_config(&mp4).context("its H.264 configuration is missing")?;
         let info = {
@@ -146,6 +167,7 @@ impl Video {
                         image: self.rotation.apply(to_bgra(&frame, &self.info)),
                         duration: self.duration(index),
                         resume_at: Some(index + 1),
+                        is_shrunk: shrink_by(frame.width as usize, frame.height as usize) > 1,
                     })
                 })
             })
@@ -355,7 +377,7 @@ fn shrink_plane(plane: Cow<'_, [u8]>, stride: usize, width: usize, height: usize
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Coefficients, Rotation, Video, shrink_plane};
+    use super::{Coefficients, OtherCodec, Rotation, Video, shrink_plane};
     use crate::{VideoFrame, check, play};
 
     fn clip(name: &str) -> PathBuf {
@@ -422,9 +444,10 @@ mod tests {
 
     #[test]
     fn unplayable_files_are_turned_away() {
-        assert!(check(&clip("steps.mp4")).is_ok());
-        let error = check(&clip("hevc.mp4")).unwrap_err().to_string();
-        assert!(error.contains("not H.264"), "{error}");
+        assert!(!check(&clip("steps.mp4")).unwrap().is_shrunk);
+        let error = check(&clip("hevc.mp4")).err().unwrap();
+        assert_eq!(error.downcast_ref::<OtherCodec>().unwrap().0, "HEVC (H.265)");
+        assert_eq!(error.to_string(), "it's HEVC (H.265), not H.264");
         assert!(check(&clip("missing.mp4")).is_err());
         assert!(check(Path::new(file!())).is_err());
 

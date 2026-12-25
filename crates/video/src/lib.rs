@@ -17,6 +17,8 @@ use std::{
 use anyhow::bail;
 use image::RgbaImage;
 
+pub use mp4::OtherCodec;
+
 /// Videos with more pixels than an ultrawide screen are drawn from smaller frames, which are
 /// quicker to convert and to hand to the GPU.
 const MAX_DRAWN_PIXELS: usize = 3440 * 1440;
@@ -30,12 +32,31 @@ pub struct VideoFrame {
     /// Where `play` has to start to carry on after this frame. A GIF can only be played from the
     /// beginning, as every frame of it is drawn over the ones before.
     pub resume_at: Option<usize>,
+    /// Whether it was too large to be drawn as it is.
+    pub is_shrunk: bool,
 }
 
-/// Whether the video can be played, found out by decoding its first frame.
-pub fn check(path: &Path) -> anyhow::Result<()> {
+/// A video that can be played.
+#[derive(Debug)]
+pub struct Playable {
+    /// Whether its frames are drawn smaller than they are. Decoding them takes as long as ever, so a
+    /// smaller video would look the same and play more smoothly.
+    pub is_shrunk: bool,
+}
+
+/// Whether the video can be played, found out by decoding its first frame. If all that's wrong with
+/// it is how it's encoded, the error is an `OtherCodec`.
+pub fn check(path: &Path) -> anyhow::Result<Playable> {
+    let check = || {
+        let mut is_shrunk = false;
+        decode(path, 0, &mut |frame| {
+            is_shrunk = frame.is_shrunk;
+            false
+        })?;
+        Ok(Playable { is_shrunk })
+    };
     // A broken file shouldn't be able to take down the thread it's checked on
-    std::panic::catch_unwind(|| decode(path, 0, &mut |_| false)).unwrap_or_else(|_| bail!("reading it failed"))
+    std::panic::catch_unwind(check).unwrap_or_else(|_| bail!("reading it failed"))
 }
 
 /// Plays the video over and over from the frame at `start`, on its own thread. Decoding stays just
@@ -68,7 +89,7 @@ fn decode(path: &Path, start: usize, emit: &mut dyn FnMut(VideoFrame) -> bool) -
 
 /// How many threads to decode on. The rest of the launcher, and the computer, needs some too.
 fn threads() -> usize {
-    std::thread::available_parallelism().map_or(1, |threads| threads.get() / 2).clamp(1, 4)
+    std::thread::available_parallelism().map_or(1, |threads| threads.get() / 2).clamp(1, 6)
 }
 
 /// The whole number to divide both sides of a frame by before it's drawn.

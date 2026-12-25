@@ -15,6 +15,7 @@ use crate::{
     skin_editor::{color::drawn_over, picture::Picture},
 };
 
+pub const GALLERY_PAGE: &str = "https://minecraftcapes.net/gallery";
 pub const UPLOAD_PAGE: &str = "https://minecraftcapes.net/upload-cape";
 /// Its mod on Modrinth.
 pub const MOD: &str = "9gNVPfzw";

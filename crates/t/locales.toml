@@ -6325,6 +6325,10 @@ en = "My capes"
 en = "New cape"
 [capes.library.add]
 en = "Add from file"
+[capes.library.browse]
+en = "Browse MinecraftCapes"
+[capes.library.browse_note]
+en = "Opens its gallery in your browser. Download a cape there, then drop the file on this page."
 [capes.library.select]
 en = "Select capes, or a GIF or picture to make one of"
 [capes.library.empty]

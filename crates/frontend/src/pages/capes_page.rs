@@ -4,6 +4,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use bridge::{
     account::Account,
+    capes::community_url,
     message::{AccountSkinResult, MessageToBackend, SkinDestination},
     modal_action::ModalAction,
 };
@@ -30,6 +31,7 @@ use crate::{
     },
     entity::DataEntities,
     icon::PandoraIcon,
+    minecraft_capes,
     modals::rename_instance::open_rename_dialog,
     pages::{page::Page, skin_editor_page},
     skin_editor,
@@ -448,14 +450,14 @@ impl CapesPage {
                     skin_editor_page::open_cape_in_editor(png.clone(), name.clone(), Some(file.clone()), window, cx);
                 })
         };
-        let publish = {
+        let publish = community_url().map(|_| {
             let file = file.clone();
             Button::new("publish-cape")
                 .label(t::capes::publish::action())
                 .icon(PandoraIcon::Upload)
                 .flex_1()
                 .on_click(cx.listener(move |this, _, window, cx| this.ask_to_publish(&file, window, cx)))
-        };
+        });
         let wear = {
             let file = file.clone();
             Button::new("wear-cape")
@@ -486,7 +488,7 @@ impl CapesPage {
             .on_click(cx.listener(move |this, _, window, cx| this.delete(file.clone(), window, cx)));
         vec![
             wear.into_any_element(),
-            h_flex().gap_2().child(edit).child(publish).into_any_element(),
+            h_flex().gap_2().child(edit).children(publish).into_any_element(),
             h_flex().gap_2().child(rename).child(delete).into_any_element(),
         ]
     }
@@ -595,6 +597,13 @@ impl CapesPage {
                     elsewhere::import(this.data.backend_handle.clone(), window, cx);
                 }))
                 .into_any_element(),
+            Button::new("browse-minecraft-capes")
+                .label(t::capes::library::browse())
+                .icon(PandoraIcon::ExternalLink)
+                .tooltip(t::capes::library::browse_note())
+                .small()
+                .on_click(|_, _, cx| cx.open_url(minecraft_capes::GALLERY_PAGE))
+                .into_any_element(),
             Button::new("open-capes-folder")
                 .label(t::skins::open_folder())
                 .icon(PandoraIcon::FolderOpen)
@@ -647,21 +656,20 @@ impl Render for CapesPage {
             (Shelf::Mine, t::capes::library::title()),
             (Shelf::Community, t::capes::community::title()),
         ];
+        let tabs = community_url().map(|_| {
+            TabBar::new("cape-shelves")
+                .underline()
+                .selected_index((self.shelf == Shelf::Community) as usize)
+                .children(shelves.map(|(_, title)| Tab::new().label(title)))
+                .on_click(cx.listener(move |this, index: &usize, _, cx| this.show_shelf(shelves[*index].0, cx)))
+        });
         h_flex().size_full().p_4().gap_4().overflow_hidden().child(self.render_preview(cx)).child(
             v_flex()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .gap_3()
-                .child(
-                    TabBar::new("cape-shelves")
-                        .underline()
-                        .selected_index((self.shelf == Shelf::Community) as usize)
-                        .children(shelves.map(|(_, title)| Tab::new().label(title)))
-                        .on_click(
-                            cx.listener(move |this, index: &usize, _, cx| this.show_shelf(shelves[*index].0, cx)),
-                        ),
-                )
+                .children(tabs)
                 .child(h_flex().gap_2().flex_wrap().children(buttons))
                 .child(
                     div()

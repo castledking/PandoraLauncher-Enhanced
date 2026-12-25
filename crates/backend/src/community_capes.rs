@@ -20,8 +20,6 @@ use uuid::Uuid;
 
 use crate::BackendState;
 
-const DEFAULT_URL: &str = "https://castled.codes/capes";
-
 /// Where the service is, and the accounts that have proven themselves to it.
 pub struct CapesService {
     url: String,
@@ -32,7 +30,8 @@ pub struct CapesService {
 
 impl Default for CapesService {
     fn default() -> Self {
-        Self::at(std::env::var("PANDORA_CAPES_URL").unwrap_or_else(|_| DEFAULT_URL.into()))
+        // Without a service, there's nothing that would ask it for anything
+        Self::at(bridge::capes::community_url().unwrap_or_default().into())
     }
 }
 

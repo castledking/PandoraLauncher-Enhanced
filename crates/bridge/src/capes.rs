@@ -1,9 +1,16 @@
 //! The capes players have published for everyone using Pandora.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use schema::unique_bytes::UniqueBytes;
 use uuid::Uuid;
+
+/// Where the service that has them is. It isn't hosted anywhere yet, so there's only a community
+/// when `PANDORA_CAPES_URL` is set, and nothing in the launcher mentions it otherwise.
+pub fn community_url() -> Option<&'static str> {
+    static URL: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("PANDORA_CAPES_URL").ok());
+    URL.as_deref()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CommunityCape {

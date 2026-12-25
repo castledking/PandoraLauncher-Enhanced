@@ -1,6 +1,7 @@
 mod list;
 mod provision;
 mod pumpkin;
+mod startup_failure;
 mod sync;
 
 use std::{
@@ -10,6 +11,7 @@ use std::{
 };
 
 use bridge::{
+    game_output::GameOutputLogLevel,
     instance::InstanceID,
     message::{GameOutputMsg, MessageToFrontend},
     modal_action::{ModalAction, ProgressTrackerFinishType},
@@ -26,6 +28,7 @@ use schema::{
 };
 use tokio::sync::mpsc::UnboundedSender;
 
+use self::startup_failure::{StartupFailure, StartupFailureDetector};
 use crate::{BackendState, log_reader, metadata::items::MinecraftVersionManifestMetadataItem};
 
 /// How many console lines are kept per server so the console still has scrollback after the user
@@ -287,8 +290,10 @@ impl BackendState {
             tokio::task::spawn(async move {
                 let mut reported_startup_error = false;
                 let mut startup_done = false;
-                let mut first_error_line: Option<String> = None;
+                let mut startup_failure = StartupFailureDetector::default();
                 while let Some(message) = output.recv().await {
+                    let from_stderr = message.level == GameOutputLogLevel::Error;
+                    let raw = message.text.clone();
                     let message = if uses_java {
                         normalize_server_line(message)
                     } else {
@@ -296,7 +301,17 @@ impl BackendState {
                     };
 
                     if !startup_done {
-                        for line in message.text.iter() {
+                        for (raw, line) in raw.iter().zip(message.text.iter()) {
+                            if uses_java {
+                                // Newer versions of Paper colour the whole line, prefix included
+                                let raw = strip_ansi_escapes(raw);
+                                match split_server_log_prefix(&raw) {
+                                    Some((level, text)) => startup_failure.push(from_stderr, Some(level), text),
+                                    None => startup_failure.push(from_stderr, None, &raw),
+                                }
+                            } else {
+                                startup_failure.push(from_stderr, (raw != line).then_some(message.level), line);
+                            }
                             if uses_java && let Some(detected) = parse_server_runtime_line(line) {
                                 this.apply_detected_server_runtime(id, detected);
                             }
@@ -307,22 +322,6 @@ impl BackendState {
                             {
                                 reported_startup_error = true;
                                 this.send.send_error(startup_error);
-                            }
-                            if first_error_line.is_none()
-                                && matches!(
-                                    message.level,
-                                    bridge::game_output::GameOutputLogLevel::Error
-                                        | bridge::game_output::GameOutputLogLevel::Fatal
-                                )
-                            {
-                                let clean = strip_ansi_escapes(line);
-                                let trimmed = clean.trim();
-                                if !trimmed.is_empty()
-                                    && !trimmed.starts_with("at ")
-                                    && !trimmed.starts_with("Caused by:")
-                                {
-                                    first_error_line = Some(trimmed.chars().take(240).collect());
-                                }
                             }
                             if (uses_java && line.contains("Done (") && line.contains("For help, type"))
                                 || (!uses_java && line.contains("Server is now running"))
@@ -347,7 +346,7 @@ impl BackendState {
                 }
 
                 // stdout closing means the server has exited
-                this.on_server_exited(id, !startup_done, reported_startup_error, first_error_line.as_deref());
+                this.on_server_exited(id, !startup_done, reported_startup_error, startup_failure.finish());
             });
         }
     }
@@ -384,7 +383,7 @@ impl BackendState {
         id: InstanceID,
         exited_during_startup: bool,
         reported_startup_error: bool,
-        first_error_line: Option<&str>,
+        startup_failure: Option<StartupFailure>,
     ) {
         let was_stopping = self.servers.servers.lock().remove(&id).map(|server| server.stopping).unwrap_or(false);
 
@@ -408,8 +407,8 @@ impl BackendState {
         self.send.send(MessageToFrontend::Refresh);
 
         if exited_during_startup && !was_stopping && !reported_startup_error {
-            let message = match first_error_line {
-                Some(line) => format!("Server '{server_name}' failed to start: {line}"),
+            let message = match &startup_failure {
+                Some(failure) => format!("Server '{server_name}' failed to start: {}", failure.reason),
                 None => format!(
                     "Server '{server_name}' stopped before finishing startup. Check the Console tab for details."
                 ),
@@ -417,7 +416,9 @@ impl BackendState {
             self.send.send_error(message);
         }
 
-        if auto_restart && !was_stopping && !reported_startup_error {
+        let would_fail_again = reported_startup_error
+            || (exited_during_startup && startup_failure.is_some_and(|failure| failure.permanent));
+        if auto_restart && !was_stopping && !would_fail_again {
             log::info!("Restarting server {:?} because it stopped and auto restart is on", id);
             self.send.send_info("The server stopped unexpectedly, restarting it");
             // Goes back through the handler because starting a server resolves a Java runtime,
@@ -1359,8 +1360,10 @@ fn normalize_pumpkin_line(mut message: GameOutputMsg) -> GameOutputMsg {
     message
 }
 
+/// "13:25:05", or "13:25:05.123" as NeoForge prints it
 fn is_log_clock(text: &str) -> bool {
-    let bytes = text.as_bytes();
+    let (clock, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    let bytes = clock.as_bytes();
     bytes.len() == 8
         && bytes[2] == b':'
         && bytes[5] == b':'
@@ -1368,6 +1371,8 @@ fn is_log_clock(text: &str) -> bool {
             .iter()
             .enumerate()
             .all(|(index, byte)| index == 2 || index == 5 || byte.is_ascii_digit())
+        && !fraction.is_empty()
+        && fraction.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 fn split_server_log_prefix(line: &str) -> Option<(bridge::game_output::GameOutputLogLevel, &str)> {

@@ -920,32 +920,6 @@ fn native_capability(
     }
 }
 
-/// Whether Minecraft will draw with OpenGL instead of Vulkan: the Graphics API picked in its video
-/// settings, or else the version's default, which became Vulkan in 26.4
-fn renders_with_opengl(minecraft_version: &str, options: &str) -> bool {
-    let picked = options.lines().find_map(|line| line.strip_prefix("preferredGraphicsBackend:"));
-    match picked.map(|value| value.trim().trim_matches('"')) {
-        Some("opengl") => true,
-        Some("vulkan") => false,
-        _ => !version_at_least(&version_numbers(minecraft_version), &[26, 4]),
-    }
-}
-
-/// The SDL video driver to ask for, or `None` to leave the choice to SDL
-fn sdl_video_driver(
-    preference: LinuxGraphicsBackend,
-    selected: SelectedBackend,
-    nvidia_offload: bool,
-) -> Option<&'static str> {
-    if preference == LinuxGraphicsBackend::Automatic && !nvidia_offload {
-        return None;
-    }
-    match selected {
-        SelectedBackend::X11 => Some("x11"),
-        SelectedBackend::NativeWayland => Some("wayland"),
-    }
-}
-
 struct BackendChoice {
     selected: SelectedBackend,
     mechanism: NativeMechanism,
@@ -969,7 +943,6 @@ fn choose_backend(
     capability: &NativeCapability,
     x11_ok: bool,
     wayland_ok: bool,
-    nvidia_offload: bool,
 ) -> Option<BackendChoice> {
     let native = capability.eligible() && wayland_ok;
     let choose_native = |warning: Option<String>| BackendChoice {
@@ -1016,11 +989,8 @@ fn choose_backend(
             }
         },
         LinuxGraphicsBackend::Automatic => {
-            if matches!(stack, WindowingStack::Sdl) && wayland_ok && !(nvidia_offload && x11_ok) {
-                // SDL-era Minecraft already prefers native Wayland upstream. The exception is OpenGL on an
-                // NVIDIA GPU that isn't driving the display: on native Wayland, NVIDIA's EGL needs its
-                // external platform library, and when it can't find that the game silently ends up on the
-                // integrated GPU. XWayland doesn't need it, and Vulkan picks its GPU itself.
+            if matches!(stack, WindowingStack::Sdl) && wayland_ok {
+                // SDL-era Minecraft already prefers native Wayland upstream.
                 Some(choose_native(None))
             } else if x11_ok {
                 Some(choose_x11(None))
@@ -1098,38 +1068,21 @@ fn display_error(
 pub fn plan_launch(
     configuration: &InstanceConfiguration,
     version: &MinecraftVersion,
-    game_dir: &Path,
 ) -> Result<LinuxDisplayPlan, String> {
     let preference = configuration.linux_wrapper.map(|wrapper| wrapper.graphics_backend).unwrap_or_default();
     let stack = classify_windowing_stack(configuration, version);
     let capability = native_capability(configuration, version, &stack);
     let inherited = SessionEnv::from_process();
     let repaired = repair_environment(inherited.clone(), systemd_user_environment());
-    // Only matters when nothing else decides: a driver set in the environment is the user's own choice
-    let nvidia_offload = matches!(stack, WindowingStack::Sdl)
-        && preference == LinuxGraphicsBackend::Automatic
-        && present_env("SDL_VIDEO_DRIVER").is_none()
-        && configuration.linux_wrapper.unwrap_or_default().use_discrete_gpu
-        && renders_with_opengl(
-            configuration.minecraft_version.as_str(),
-            &fs::read_to_string(game_dir.join("options.txt")).unwrap_or_default(),
-        )
-        && super::linux_gpu::offloads_to_nvidia();
 
-    let choice = match choose_backend(
-        preference,
-        &stack,
-        &capability,
-        repaired.x11.healthy(),
-        repaired.wayland.healthy(),
-        nvidia_offload,
-    ) {
-        Some(choice) => choice,
-        None if configuration.wrapper_command.as_ref().is_some_and(|wrapper| wrapper.enabled) => {
-            wrapper_fallback_choice(preference, &stack, &capability)
-        },
-        None => return Err(display_error(preference, &capability, &repaired)),
-    };
+    let choice =
+        match choose_backend(preference, &stack, &capability, repaired.x11.healthy(), repaired.wayland.healthy()) {
+            Some(choice) => choice,
+            None if configuration.wrapper_command.as_ref().is_some_and(|wrapper| wrapper.enabled) => {
+                wrapper_fallback_choice(preference, &stack, &capability)
+            },
+            None => return Err(display_error(preference, &capability, &repaired)),
+        };
 
     let mut env = Vec::new();
     for key in KEYS {
@@ -1140,10 +1093,18 @@ pub fn plan_launch(
         }
     }
 
-    if matches!(stack, WindowingStack::Sdl)
-        && let Some(driver) = sdl_video_driver(preference, choice.selected, nvidia_offload)
-    {
-        env.push((OsString::from("SDL_VIDEO_DRIVER"), OsString::from(driver)));
+    if matches!(stack, WindowingStack::Sdl) {
+        let user_driver = present_env("SDL_VIDEO_DRIVER");
+        let driver = match (preference, choice.selected) {
+            (LinuxGraphicsBackend::Automatic, _) => None,
+            (_, SelectedBackend::X11) => Some("x11"),
+            (_, SelectedBackend::NativeWayland) => Some("wayland"),
+        };
+        if let Some(driver) = driver
+            && (preference != LinuxGraphicsBackend::Automatic || user_driver.is_none())
+        {
+            env.push((OsString::from("SDL_VIDEO_DRIVER"), OsString::from(driver)));
+        }
     }
 
     let selected_name = match choice.selected {
@@ -1151,7 +1112,7 @@ pub fn plan_launch(
         SelectedBackend::NativeWayland => "native Wayland",
     };
     let summary = format!(
-        "Linux display plan: backend={selected_name}, X11={}, Wayland={}, NVIDIA OpenGL offload={nvidia_offload}, recovered={}, env={}",
+        "Linux display plan: backend={selected_name}, X11={}, Wayland={}, recovered={}, env={}",
         repaired.x11.describe(),
         repaired.wayland.describe(),
         repaired.recovered,
@@ -1314,80 +1275,29 @@ mod tests {
     #[test]
     fn backend_choice_is_capability_aware_without_a_dead_end() {
         let unsupported = NativeCapability::Unsupported;
-        let auto = choose_backend(
-            LinuxGraphicsBackend::Automatic,
-            &WindowingStack::GlfwUnified,
-            &unsupported,
-            true,
-            true,
-            false,
-        )
-        .unwrap();
+        let auto =
+            choose_backend(LinuxGraphicsBackend::Automatic, &WindowingStack::GlfwUnified, &unsupported, true, true)
+                .unwrap();
         assert_eq!(auto.selected, SelectedBackend::X11);
 
-        let native_request = choose_backend(
-            LinuxGraphicsBackend::NativeWayland,
-            &WindowingStack::Lwjgl2,
-            &unsupported,
-            true,
-            true,
-            false,
-        )
-        .unwrap();
+        let native_request =
+            choose_backend(LinuxGraphicsBackend::NativeWayland, &WindowingStack::Lwjgl2, &unsupported, true, true)
+                .unwrap();
         assert_eq!(native_request.selected, SelectedBackend::X11);
         assert!(native_request.warning.is_some());
 
-        let sdl = choose_backend(
-            LinuxGraphicsBackend::Automatic,
-            &WindowingStack::Sdl,
-            &NativeCapability::Sdl,
-            false,
-            true,
-            false,
-        )
-        .unwrap();
+        let sdl =
+            choose_backend(LinuxGraphicsBackend::Automatic, &WindowingStack::Sdl, &NativeCapability::Sdl, false, true)
+                .unwrap();
         assert_eq!(sdl.selected, SelectedBackend::NativeWayland);
 
         assert!(
-            choose_backend(LinuxGraphicsBackend::Automatic, &WindowingStack::Lwjgl2, &unsupported, false, true, false)
+            choose_backend(LinuxGraphicsBackend::Automatic, &WindowingStack::Lwjgl2, &unsupported, false, true)
                 .is_none()
         );
 
         let wrapper = wrapper_fallback_choice(LinuxGraphicsBackend::Automatic, &WindowingStack::Lwjgl2, &unsupported);
         assert_eq!(wrapper.selected, SelectedBackend::X11);
         assert!(wrapper.warning.unwrap().contains("custom wrapper command"));
-    }
-
-    #[test]
-    fn opengl_is_expected_by_version_unless_the_player_picked_an_api() {
-        // No options.txt yet, or one that leaves it to the game
-        for options in ["", "version:4790\npreferredGraphicsBackend:\"default\"\nfov:0.0\n"] {
-            assert!(renders_with_opengl("26.3", options));
-            assert!(!renders_with_opengl("26.4", options));
-            assert!(!renders_with_opengl("26.4.1", options));
-            assert!(!renders_with_opengl("27.1", options));
-        }
-        assert!(renders_with_opengl("26.4.1", "preferredGraphicsBackend:\"opengl\"\r\n"));
-        assert!(!renders_with_opengl("26.3", "preferredGraphicsBackend:\"vulkan\"\n"));
-    }
-
-    #[test]
-    fn sdl_games_offloaded_to_nvidia_avoid_native_wayland_only_on_automatic() {
-        use LinuxGraphicsBackend::{Automatic, NativeWayland, X11};
-        let plan = |preference, x11_ok, wayland_ok, offload| {
-            let choice =
-                choose_backend(preference, &WindowingStack::Sdl, &NativeCapability::Sdl, x11_ok, wayland_ok, offload)
-                    .unwrap();
-            (choice.selected, sdl_video_driver(preference, choice.selected, offload))
-        };
-
-        assert_eq!(plan(Automatic, true, true, true), (SelectedBackend::X11, Some("x11")));
-        // Without the offload, SDL still decides
-        assert_eq!(plan(Automatic, true, true, false), (SelectedBackend::NativeWayland, None));
-        // No X11 to move to
-        assert_eq!(plan(Automatic, false, true, true), (SelectedBackend::NativeWayland, Some("wayland")));
-        // The setting is always followed
-        assert_eq!(plan(NativeWayland, true, true, false), (SelectedBackend::NativeWayland, Some("wayland")));
-        assert_eq!(plan(X11, true, true, false), (SelectedBackend::X11, Some("x11")));
     }
 }

@@ -180,8 +180,8 @@ impl Launcher {
 
         #[cfg(target_os = "linux")]
         let display_plan = {
-            let plan = linux_display::plan_launch(&instance_info, &version_info, &dot_minecraft_path)
-                .map_err(LaunchError::DisplayUnavailable)?;
+            let plan =
+                linux_display::plan_launch(&instance_info, &version_info).map_err(LaunchError::DisplayUnavailable)?;
             log::info!("{}", plan.summary);
             if let Some(warning) = &plan.warning {
                 self.sender.send_warning(warning.as_str());

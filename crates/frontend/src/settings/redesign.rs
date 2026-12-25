@@ -12,7 +12,12 @@ use gpui_component::{
 };
 
 use crate::{
-    component::{generic_title_bar::TitleBar, resize_panel::ResizePanel, setting_component::SettingComponent},
+    component::{
+        generic_title_bar::TitleBar,
+        glass::{glass, glass_pane, has_background},
+        resize_panel::ResizePanel,
+        setting_component::SettingComponent,
+    },
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     settings::{RenderedWidget, SettingPage, SettingsRoot},
@@ -20,6 +25,9 @@ use crate::{
 
 /// Past this, a switch ends up too far from its title to tell which one it belongs to.
 const MAX_CONTENT_WIDTH: Pixels = px(820.0);
+
+/// Between the edges of the glass that's under the settings and what's on it.
+const GLASS_PADDING: Pixels = px(20.0);
 
 /// Keeps state that goes by an item's number apart from that of the old layout.
 const ITEM_IDS: usize = 1_000_000;
@@ -43,34 +51,49 @@ impl SettingsRoot {
             self.render_selected_page(window, cx)
         };
 
-        let content =
-            v_flex()
-                .size_full()
-                .child(TitleBar {
-                    left_content: vec![div().flex_1().min_w_0().truncate().child(title).into_any_element()],
-                    right_content: vec![],
-                    content_only: !self.use_custom_titlebar,
-                })
-                .child(
-                    div()
-                        // Each page keeps its own place, and results start at the top
-                        .id((
-                            "settings-page",
-                            if searching {
-                                usize::MAX
-                            } else {
-                                self.settings.selected_page.unwrap_or(0)
-                            },
-                        ))
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .child(v_flex().size_full().overflow_y_scrollbar().child(
-                            v_flex().w_full().max_w(MAX_CONTENT_WIDTH).mx_auto().p_5().gap_5().children(content),
-                        )),
-                );
+        let content = v_flex().w_full().gap_5().children(content);
+        // Over a picture, the settings are only easy to read with something in between
+        let content = v_flex().w_full().mx_auto().map(|this| {
+            if self.on_glass(cx) {
+                this.max_w(MAX_CONTENT_WIDTH + GLASS_PADDING * 2.0)
+                    .p_4()
+                    .child(div().relative().w_full().child(glass_pane(cx)).child(content.p(GLASS_PADDING)))
+            } else {
+                this.max_w(MAX_CONTENT_WIDTH).p_5().child(content)
+            }
+        });
+
+        let content = v_flex()
+            .size_full()
+            .child(TitleBar {
+                left_content: vec![div().flex_1().min_w_0().truncate().child(title).into_any_element()],
+                right_content: vec![],
+                content_only: !self.use_custom_titlebar,
+            })
+            .child(
+                div()
+                    // Each page keeps its own place, and results start at the top
+                    .id((
+                        "settings-page",
+                        if searching {
+                            usize::MAX
+                        } else {
+                            self.settings.selected_page.unwrap_or(0)
+                        },
+                    ))
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .child(v_flex().size_full().overflow_y_scrollbar().child(content)),
+            );
 
         ResizePanel::new(&self.redesign_sidebar_state, sidebar, content).into_any_element()
+    }
+
+    /// Whether the settings are drawn over the launcher's background, which a window of their own
+    /// doesn't have.
+    fn on_glass(&self, cx: &App) -> bool {
+        self.embedded && has_background(cx)
     }
 
     fn render_sections(&mut self, searching: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -136,9 +159,11 @@ impl SettingsRoot {
         };
 
         v_flex()
+            .relative()
             .size_full()
             .pt_3()
             .when(cfg!(target_os = "macos"), |this| this.pt_8())
+            .when(self.on_glass(cx), |this| this.child(glass()))
             .child(
                 v_flex()
                     .px_3()
@@ -263,7 +288,11 @@ impl SettingsRoot {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let show_descriptions = InterfaceConfig::get(cx).show_settings_descriptions;
-        let (border, muted) = (cx.theme().border, cx.theme().muted_foreground);
+        let (mut border, muted) = (cx.theme().border, cx.theme().muted_foreground);
+        let glass = self.on_glass(cx);
+        if glass {
+            border = cx.theme().foreground.opacity(0.1);
+        }
         let groups = page.searched_groups.as_deref().map(<[_]>::to_vec);
 
         let mut content = Vec::new();
@@ -328,6 +357,7 @@ impl SettingsRoot {
                 .border_1()
                 .border_color(border)
                 .rounded(cx.theme().radius_lg)
+                .when(glass, |this| this.bg(cx.theme().foreground.opacity(0.03)))
                 .line_height(rems(1.1))
                 .children(rows.into_iter().enumerate().map(|(index, row)| {
                     div()

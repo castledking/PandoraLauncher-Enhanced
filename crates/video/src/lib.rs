@@ -1,7 +1,10 @@
 //! Plays MP4 videos and GIFs for backgrounds, decoding each frame shortly before it's shown.
 
+mod frost;
 mod gif;
 mod mp4;
+
+pub use frost::{FROSTED_MARGIN, frosted};
 
 use std::{
     fs::File,

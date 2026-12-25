@@ -67,6 +67,23 @@ pub fn launcher_background_again(path: &Path, cx: &App) -> AnyElement {
     }
 }
 
+/// The picture that's up as the launcher's background right now, unless it hasn't loaded yet. For an
+/// image gpui animates by itself, that's the first of its frames.
+pub fn launcher_picture(path: &Path, window: &mut Window, cx: &mut App) -> Option<Arc<RenderImage>> {
+    if backgrounds::is_animation(path) {
+        let video = cx.try_global::<BackgroundVideos>()?.0[BackgroundSlot::Launcher as usize]
+            .as_ref()?
+            .read(cx);
+        if let Some(shown) = &video.shown {
+            return Some(shown.image.clone());
+        }
+        if !video.shows_image() {
+            return None;
+        }
+    }
+    window.get_asset::<ImgResourceLoader>(&Resource::Path(path.into()), cx)?.ok()
+}
+
 /// An image that gpui loads. It can be an animated WebP, and the id is what lets gpui step through
 /// the frames; without one it keeps (and repaints) frame zero only.
 fn image(path: &Path) -> Stateful<Img> {
@@ -121,10 +138,14 @@ impl BackgroundVideo {
     fn picture(&self) -> Div {
         div().absolute().top_0().left_0().size_full().map(|this| match &self.shown {
             Some(shown) => this.child(cover(img(shown.image.clone()))),
-            // Plenty of files that are called GIFs are another kind of image
-            None if self.ended && !backgrounds::is_video(&self.path) => this.child(image(&self.path)),
+            None if self.shows_image() => this.child(image(&self.path)),
             None => this,
         })
+    }
+
+    /// Whether it's left to gpui, as plenty of files that are called GIFs are another kind of image.
+    fn shows_image(&self) -> bool {
+        self.shown.is_none() && self.ended && !backgrounds::is_video(&self.path)
     }
 
     /// Moves on to the frame that should be up at `now`, if it's time and it has been decoded.

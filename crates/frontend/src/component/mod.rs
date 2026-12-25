@@ -7,6 +7,7 @@ pub mod content_list;
 pub mod error_alert;
 pub mod file_drop;
 pub mod generic_title_bar;
+pub mod glass;
 pub mod horizontal_sections;
 pub mod hytale_model;
 pub mod instance_dropdown;

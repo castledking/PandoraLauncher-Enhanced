@@ -19,7 +19,10 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
     Backwards, CloseWindow, Forwards, OpenSettings, clear_game_output_window,
-    component::background_media::{BackgroundSlot, background_media},
+    component::{
+        background_media::{BackgroundSlot, background_media},
+        glass::behind_glass,
+    },
     entity::DataEntities,
     game_output::{GameOutput, GameOutputRoot, GameOutputTarget},
     get_game_output_window,
@@ -182,6 +185,7 @@ impl Render for LauncherRoot {
                 .relative()
                 .size_full()
                 .child(background)
+                .child(behind_glass())
                 .child(
                     v_flex()
                         .size_full()

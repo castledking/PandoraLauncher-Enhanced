@@ -49,9 +49,32 @@ pub fn has_datapacks(version: &str) -> bool {
 }
 
 /// Whether Minecraft itself can log in to a server that has `online-mode` on. Mojang moved the
-/// address it does that at in Beta 1.8, and the one before is gone.
+/// address it does that at in Beta 1.8, and the one before is gone. The launch wrapper makes up for
+/// it in the launcher's own instances.
 pub fn client_can_log_in(version: &str) -> bool {
     version_order(version) >= (0, 8, 0)
+}
+
+/// Whether a version is from before 1.0: "b1.7.3", "a1.2.6", "inf-20100618", "in-20100105",
+/// "c0.30_01c", "rd-132211".
+pub fn is_before_release(version: &str) -> bool {
+    version.starts_with(['a', 'b', 'c', 'i', 'r'])
+}
+
+/// The year a snapshot is from, as they are named after their week: "13w16a".
+pub fn snapshot_year(version: &str) -> Option<u32> {
+    let (year, week) = version.split_once('w')?;
+    week.starts_with(|c: char| c.is_ascii_digit()).then(|| year.parse().ok())?
+}
+
+/// Whether the game asks for the skins and capes of players at addresses made from their names.
+/// Those are all gone; 1.7.6 moved to ones that come with the player.
+pub fn finds_skins_by_name(version: &str) -> bool {
+    match snapshot_year(version) {
+        // Those from 2014 on are for 1.8
+        Some(year) => year < 14,
+        None => is_before_release(version) || version_order(version) < (1, 7, 6),
+    }
 }
 
 /// What a server instance runs. Mirrors [`Loader`] for the modded platforms, and adds the
@@ -70,6 +93,9 @@ pub enum ServerPlatform {
     #[serde(alias = "NeoForge")]
     NeoForge,
     Poseidon,
+    PoseidonV2,
+    UberBukkit,
+    Babric,
     Pumpkin,
     #[default]
     #[serde(other, alias = "Vanilla")]
@@ -82,9 +108,12 @@ impl ServerPlatform {
             ServerPlatform::Vanilla => "Vanilla",
             ServerPlatform::Pumpkin => "PumpkinMC",
             ServerPlatform::Poseidon => "Poseidon",
+            ServerPlatform::PoseidonV2 => "Poseidon V2",
+            ServerPlatform::UberBukkit => "UberBukkit",
             ServerPlatform::Paper => "Paper",
             ServerPlatform::Purpur => "Purpur",
             ServerPlatform::Fabric => "Fabric",
+            ServerPlatform::Babric => "Babric",
             ServerPlatform::Forge => "Forge",
             ServerPlatform::NeoForge => "NeoForge",
         }
@@ -95,9 +124,12 @@ impl ServerPlatform {
             "Vanilla" | "vanilla" => Some(Self::Vanilla),
             "PumpkinMC" | "Pumpkin" | "pumpkin" => Some(Self::Pumpkin),
             "Poseidon" | "poseidon" => Some(Self::Poseidon),
+            "Poseidon V2" | "poseidonv2" => Some(Self::PoseidonV2),
+            "UberBukkit" | "uberbukkit" => Some(Self::UberBukkit),
             "Paper" | "paper" => Some(Self::Paper),
             "Purpur" | "purpur" => Some(Self::Purpur),
             "Fabric" | "fabric" => Some(Self::Fabric),
+            "Babric" | "babric" => Some(Self::Babric),
             "Forge" | "forge" => Some(Self::Forge),
             "NeoForge" | "neoforge" => Some(Self::NeoForge),
             _ => None,
@@ -110,11 +142,20 @@ impl ServerPlatform {
     pub fn loader(self) -> Loader {
         match self {
             ServerPlatform::Vanilla | ServerPlatform::Pumpkin => Loader::Vanilla,
-            ServerPlatform::Paper | ServerPlatform::Purpur | ServerPlatform::Poseidon => Loader::Paper,
+            ServerPlatform::Paper
+            | ServerPlatform::Purpur
+            | ServerPlatform::Poseidon
+            | ServerPlatform::PoseidonV2
+            | ServerPlatform::UberBukkit => Loader::Paper,
             ServerPlatform::Fabric => Loader::Fabric,
+            ServerPlatform::Babric => Loader::Babric,
             ServerPlatform::Forge => Loader::Forge,
             ServerPlatform::NeoForge => Loader::NeoForge,
         }
+    }
+
+    pub fn beta_only(self) -> bool {
+        matches!(self, Self::Babric | Self::Poseidon | Self::PoseidonV2 | Self::UberBukkit)
     }
 
     pub fn uses_java(self) -> bool {
@@ -125,7 +166,10 @@ impl ServerPlatform {
     /// kind of version it is. The platforms that publish their own list narrow it down further.
     pub fn offers_version(self, version: &str, kind: MinecraftVersionType) -> bool {
         match self {
-            ServerPlatform::Poseidon => version == POSEIDON_VERSION,
+            ServerPlatform::Poseidon | ServerPlatform::PoseidonV2 | ServerPlatform::UberBukkit => {
+                version == POSEIDON_VERSION
+            },
+            ServerPlatform::Babric => version == crate::fabric_meta::BABRIC_VERSION,
             ServerPlatform::Vanilla => matches!(kind, MinecraftVersionType::Release | MinecraftVersionType::OldBeta),
             _ => matches!(kind, MinecraftVersionType::Release),
         }
@@ -141,11 +185,21 @@ impl ServerPlatform {
 
     /// Plugins go in `plugins/`, mods in `mods/`. Vanilla takes neither.
     pub fn uses_plugins(self) -> bool {
-        matches!(self, ServerPlatform::Paper | ServerPlatform::Purpur | ServerPlatform::Poseidon)
+        matches!(
+            self,
+            ServerPlatform::Paper
+                | ServerPlatform::Purpur
+                | ServerPlatform::Poseidon
+                | ServerPlatform::PoseidonV2
+                | ServerPlatform::UberBukkit
+        )
     }
 
     pub fn uses_mods(self) -> bool {
-        matches!(self, ServerPlatform::Fabric | ServerPlatform::Forge | ServerPlatform::NeoForge)
+        matches!(
+            self,
+            ServerPlatform::Babric | ServerPlatform::Fabric | ServerPlatform::Forge | ServerPlatform::NeoForge
+        )
     }
 
     /// The loader to search Modrinth with. Paper and Purpur both accept Paper plugins, and Purpur
@@ -154,8 +208,13 @@ impl ServerPlatform {
     pub fn modrinth_loader(self) -> ModrinthLoader {
         match self {
             ServerPlatform::Vanilla | ServerPlatform::Pumpkin => ModrinthLoader::Unknown,
-            ServerPlatform::Paper | ServerPlatform::Purpur | ServerPlatform::Poseidon => ModrinthLoader::Paper,
+            ServerPlatform::Paper
+            | ServerPlatform::Purpur
+            | ServerPlatform::Poseidon
+            | ServerPlatform::PoseidonV2
+            | ServerPlatform::UberBukkit => ModrinthLoader::Paper,
             ServerPlatform::Fabric => ModrinthLoader::Fabric,
+            ServerPlatform::Babric => ModrinthLoader::Babric,
             ServerPlatform::Forge => ModrinthLoader::Forge,
             ServerPlatform::NeoForge => ModrinthLoader::NeoForge,
         }
@@ -163,7 +222,10 @@ impl ServerPlatform {
 
     /// Whether the provider resolves a separate build identifier for the server download.
     pub fn needs_build(self) -> bool {
-        matches!(self, Self::Paper | Self::Purpur | Self::Poseidon | Self::Pumpkin)
+        matches!(
+            self,
+            Self::Paper | Self::Purpur | Self::Poseidon | Self::PoseidonV2 | Self::UberBukkit | Self::Pumpkin
+        )
     }
 
     /// Forge and NeoForge ship an installer that has to be run to produce the launchable server.
@@ -460,7 +522,32 @@ pub const DEFAULT_SERVER_PROPERTIES: &str = include_str!("../../../assets/server
 /// shows every key the supported versions understand, with the server's own values where it
 /// has them.
 pub fn merge_server_properties(file_contents: &str) -> Vec<ServerProperty> {
-    let defaults = parse_server_properties(DEFAULT_SERVER_PROPERTIES);
+    merge_properties(DEFAULT_SERVER_PROPERTIES, file_contents)
+}
+
+/// Only seed keys understood by Beta. Keep additional properties written by
+/// the particular server or its plugins.
+pub fn beta_server_properties(file_contents: &str) -> Vec<ServerProperty> {
+    merge_properties(
+        "server-port=25565
+server-ip=
+online-mode=true
+white-list=false
+level-name=world
+level-seed=
+max-players=20
+pvp=true
+allow-flight=false
+allow-nether=true
+spawn-animals=true
+spawn-monsters=true
+view-distance=10",
+        file_contents,
+    )
+}
+
+fn merge_properties(defaults: &str, file_contents: &str) -> Vec<ServerProperty> {
+    let defaults = parse_server_properties(defaults);
     let file_values = parse_server_properties(file_contents);
 
     let mut result: Vec<ServerProperty> = defaults
@@ -551,6 +638,10 @@ mod tests {
         assert!(!ServerPlatform::Vanilla.offers_version("a1.2.6", OldAlpha));
         assert!(!ServerPlatform::Vanilla.offers_version("25w41a", Snapshot));
 
+        assert!(ServerPlatform::Babric.offers_version("b1.7.3", OldBeta));
+        assert!(!ServerPlatform::Babric.offers_version("1.7.3", Release));
+        assert!(ServerPlatform::Babric.uses_mods());
+        assert_eq!(ServerPlatform::Babric.loader(), Loader::Babric);
         assert!(ServerPlatform::Poseidon.offers_version("b1.7.3", OldBeta));
         assert!(!ServerPlatform::Poseidon.offers_version("b1.8.1", OldBeta));
         assert!(!ServerPlatform::Poseidon.offers_version("1.7.3", Release));
@@ -660,6 +751,28 @@ mod tests {
         assert_eq!(clear_weather_command("26.4"), Some("weather clear"));
 
         assert!(!client_can_log_in("b1.7.3") && client_can_log_in("b1.8") && client_can_log_in("1.0"));
+        for version in [
+            "c0.30_01c",
+            "inf-20100618",
+            "a1.2.6",
+            "b1.7.3",
+            "1.2.5",
+            "13w16a",
+            "1.7.5",
+        ] {
+            assert!(finds_skins_by_name(version), "{version}");
+        }
+        for version in [
+            "1.7.6-pre1",
+            "1.7.10",
+            "14w02a",
+            "1.8.9",
+            "1.21.1",
+            "25w14craftmine",
+            "26.4",
+        ] {
+            assert!(!finds_skins_by_name(version), "{version}");
+        }
     }
 
     #[test]

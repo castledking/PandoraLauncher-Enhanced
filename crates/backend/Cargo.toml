@@ -72,6 +72,7 @@ windows.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 udev.workspace = true
+object = { version = "0.37", default-features = false, features = ["read_core", "elf", "unaligned"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

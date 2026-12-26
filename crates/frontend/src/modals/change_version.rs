@@ -298,7 +298,7 @@ pub fn open(
     sha1.copy_from_slice(&summary.content_summary.hash);
     let installed_sha1: Arc<str> = hex::encode(sha1).into();
 
-    let modrinth_loaders = summary.content_summary.extra.modrinth_loaders_for(loader);
+    let modrinth_loaders = summary.content_summary.extra.modrinth_loaders_for(loader, &minecraft_version);
     let curseforge_loader = summary.content_summary.extra.curseforge_loader_for(loader);
 
     let content_name: SharedString =

@@ -83,13 +83,11 @@ struct ExportInstanceData {
 
 impl ExportInstanceData {
     async fn determine_loader_version(&self, backend: &BackendState) -> Option<Ustr> {
+        if let Some(fabric) = self.configuration.loader.fabric_meta() {
+            let manifest = backend.meta.fetch(FabricLoaderManifestMetadataItem(fabric)).await.ok()?;
+            return self.configuration.determine_fabric_loader_version(&manifest);
+        }
         match self.configuration.loader {
-            Loader::Fabric => backend
-                .meta
-                .fetch(FabricLoaderManifestMetadataItem)
-                .await
-                .ok()
-                .and_then(|manifest| self.configuration.determine_fabric_loader_version(&manifest)),
             Loader::Forge => backend
                 .meta
                 .fetch(ForgeInstallerMavenMetadataItem)
@@ -102,7 +100,13 @@ impl ExportInstanceData {
                 .await
                 .ok()
                 .and_then(|manifest| self.configuration.determine_neoforge_loader_version(&manifest)),
-            Loader::Vanilla | Loader::Paper => None,
+            Loader::Vanilla
+            | Loader::Paper
+            | Loader::Fabric
+            | Loader::Babric
+            | Loader::OrnitheFabric
+            | Loader::OrnitheQuilt
+            | Loader::LegacyFabric => None,
         }
     }
 }
@@ -737,6 +741,9 @@ fn build_modrinth_index(
             },
             Loader::NeoForge => {
                 dependencies.insert("neoforge".into(), loader_version.as_str().into());
+            },
+            loader @ (Loader::Babric | Loader::OrnitheFabric | Loader::OrnitheQuilt | Loader::LegacyFabric) => {
+                dependencies.insert(format!("{loader:?}").to_lowercase().into(), loader_version.as_str().into());
             },
             _ => {},
         }

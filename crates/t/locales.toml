@@ -2217,6 +2217,8 @@ fr = "Créer une instance"
 it = "Crea istanza"
 [instance.create.new]
 en = "New"
+[instance.create.loader_api]
+en = "Install ${name: &str} too, which most of its mods need (recommended)"
 [instance.create.import_hint]
 en = "Bring in a modpack file (.mrpack or CurseForge .zip), or instances from another launcher."
 [instance.name]
@@ -2743,6 +2745,12 @@ en = "Select Java Folder"
 en = "Override Java Runtime"
 [instance.java_runtime_desc]
 en = "Run on one of Minecraft's own Java runtimes instead of the one this version asks for. The runtime is downloaded on first use."
+[instance.old_versions]
+en = "Older Versions"
+[instance.old_skins]
+en = "Show Player Skins and Capes"
+[instance.old_skins_desc]
+en = "The addresses this version gets skins and capes from are gone, so everyone looks like Steve. This finds them for you, on servers too, and fits skins made for newer versions. The game itself isn't changed."
 [instance.skip_integrity_checks]
 en = "Skip Integrity Checks"
 [instance.skip_integrity_checks_desc]
@@ -6967,10 +6975,12 @@ en = "Runs NeoForge mods. Use this to host a NeoForge modpack."
 
 [server.platform.pumpkin_desc]
 en = "Native Rust server for Minecraft Java Edition. Uses its own worlds and configuration."
+[server.platform.babric_desc]
+en = "Babric mods for Minecraft Beta 1.7.3. Uses Java 21 and starts with account verification enabled."
 [server.platform.poseidon_desc]
 en = "A maintained CraftBukkit for Minecraft Beta 1.7.3. Runs Bukkit plugins made for that version."
 [server.platform.old_login_note]
-en = "The ${version: &str} game can't log in to servers any more without a fix like the one BetaCraft adds. Turn online-mode off in Properties to let everyone join, but then anyone can use any name."
+en = "New Beta servers listen on this computer only. Joining ${version: &str} requires a compatible launcher such as Pandora. Custom jars may use retired login services. Keep online-mode enabled."
 [server.platform.pumpkin_versions_error]
 en = "Could not load PumpkinMC releases. Try again or choose another server software."
 [server.platform.pumpkin_unavailable]

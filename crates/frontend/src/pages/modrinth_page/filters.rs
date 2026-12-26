@@ -244,7 +244,14 @@ impl SearchFilters<'_> {
             let mut loaders = Vec::new();
             for loader in self.loaders {
                 match loader {
-                    ModrinthLoader::Paper => loaders.extend(Loader::Paper.compatible_modrinth_loaders()),
+                    ModrinthLoader::Paper | ModrinthLoader::Babric => {
+                        loaders.extend(
+                            loader
+                                .as_pandora()
+                                .unwrap()
+                                .modrinth_candidates(self.version.as_deref().unwrap_or_default()),
+                        );
+                    },
                     _ => loaders.push(loader),
                 }
             }
@@ -411,6 +418,30 @@ mod tests {
             "categories":tags, "display_categories":["paper"]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn beta_search_keeps_beta_and_bukkit_distinct_from_release_and_paper() {
+        for (kind, loader, expected) in [
+            (ModrinthProjectType::Plugin, ModrinthLoader::Paper, json!(["loaders:bukkit"])),
+            (
+                ModrinthProjectType::Mod,
+                ModrinthLoader::Babric,
+                json!(["loaders:babric", "loaders:fabric"]),
+            ),
+            (ModrinthProjectType::Mod, ModrinthLoader::Ornithe, json!(["loaders:ornithe"])),
+        ] {
+            let filters = SearchFilters {
+                kind,
+                version: Some(Ustr::from("b1.7.3")),
+                loaders: EnumSet::only(loader),
+                categories: &BTreeSet::new(),
+                saved: None,
+            };
+            let facets: Value = serde_json::from_str(&filters.facets(&[])).unwrap();
+            assert_eq!(facets[1], json!(["versions=b1.7.3"]));
+            assert_eq!(facets[2], expected);
+        }
     }
 
     #[test]

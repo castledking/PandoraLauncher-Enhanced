@@ -465,13 +465,15 @@ impl ContentType {
     /// The Modrinth loaders to check for versions of this content on an instance using `loader`.
     /// Everything on a plugin server is a plugin, including jars that also carry a mod
     /// descriptor and so get detected as mods.
-    pub fn modrinth_loaders_for(&self, loader: Loader) -> Arc<[ModrinthLoader]> {
+    pub fn modrinth_loaders_for(&self, loader: Loader, version: &str) -> Arc<[ModrinthLoader]> {
         match self {
             ContentType::ResourcePack
             | ContentType::ShaderPack
             | ContentType::ModrinthModpack { .. }
             | ContentType::CurseforgeModpack { .. } => self.modrinth_loaders(loader.as_modrinth_loader()),
-            _ if loader == Loader::Paper => loader.compatible_modrinth_loaders().into(),
+            _ if loader == Loader::Paper || loader.is_legacy_fabric_family() => {
+                loader.modrinth_candidates(version).into()
+            },
             _ => self.modrinth_loaders(loader.as_modrinth_loader()),
         }
     }

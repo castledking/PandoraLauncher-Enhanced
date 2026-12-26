@@ -249,7 +249,9 @@ impl CurseforgeSearchPage {
                 let minecraft_version = instance.configuration.minecraft_version;
                 can_install_latest = true;
                 instance_version = Some(minecraft_version);
-                if InterfaceConfig::get(cx).content_filter_instance_version {
+                if InterfaceConfig::get(cx).content_filter_instance_version
+                    || schema::server::is_before_release(&minecraft_version)
+                {
                     filter_version = Some(minecraft_version);
                 }
                 // Results start out limited to what the instance can load, so a NeoForge instance
@@ -502,7 +504,7 @@ impl CurseforgeSearchPage {
         let offset = if self.pending_clear { 0 } else { self.hits.len() };
 
         let game_version = if class_id.has_loader_and_version() {
-            self.filter_version
+            self.filter_version.map(schema::curseforge::game_version_label)
         } else {
             None
         };
@@ -989,6 +991,10 @@ impl PrimaryAction {
                         return;
                     }
                     if loader == Loader::Vanilla && project_type.mod_or_modpack() {
+                        if !Loader::Fabric.may_support(&minecraft_version) {
+                            window.push_notification((NotificationType::Error, "Choose a compatible loader in instance settings before installing mods for this version."),cx);
+                            return;
+                        }
                         let data = data.clone();
                         let project_id = hit.id;
                         show_vanilla_change_to_fabric_modal(
@@ -1131,19 +1137,15 @@ impl Render for CurseforgeSearchPage {
 
         let theme = cx.theme();
         let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
-        let content = v_flex()
-            .size_full()
-            .gap_3()
-            .p_3()
-            .pl_0()
-            .child(top_bar)
-            .child(div()
+        let content = v_flex().size_full().gap_3().p_3().pl_0().child(top_bar).child(
+            div()
                 .size_full()
                 .rounded_lg()
                 .border_1()
                 .border_color(theme.border)
                 .bg(theme.group_box.opacity(bg_opacity * 0.4))
-                .child(list));
+                .child(list),
+        );
 
         let disabled_color = cx.theme().button_foreground.opacity(0.5);
         let selection_button = |id: &'static str, selected: bool| -> Button {

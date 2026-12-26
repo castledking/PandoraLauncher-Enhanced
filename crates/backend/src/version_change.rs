@@ -262,7 +262,7 @@ async fn find_for_version(
                         .await
                     },
                     extra => {
-                        let loaders = extra.modrinth_loaders_for(loader);
+                        let loaders = extra.modrinth_loaders_for(loader, &version);
                         // A plain jar on a vanilla instance has no loader to search with
                         if loaders.contains(&ModrinthLoader::Unknown) {
                             return Ok(Retarget::Missing);

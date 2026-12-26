@@ -298,10 +298,10 @@ pub fn platform_icon(platform: ServerPlatform) -> PandoraIcon {
     match platform {
         ServerPlatform::Vanilla => PandoraIcon::Box,
         ServerPlatform::Pumpkin => PandoraIcon::SquareTerminal,
-        ServerPlatform::Poseidon => PandoraIcon::Waves,
+        ServerPlatform::Poseidon | ServerPlatform::PoseidonV2 | ServerPlatform::UberBukkit => PandoraIcon::Waves,
         ServerPlatform::Paper => PandoraIcon::Feather,
         ServerPlatform::Purpur => PandoraIcon::Zap,
-        ServerPlatform::Fabric => PandoraIcon::Layers,
+        ServerPlatform::Babric | ServerPlatform::Fabric => PandoraIcon::Layers,
         ServerPlatform::Forge => PandoraIcon::Anvil,
         ServerPlatform::NeoForge => PandoraIcon::Swords,
     }

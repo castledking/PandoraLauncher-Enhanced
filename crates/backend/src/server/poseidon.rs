@@ -44,6 +44,43 @@ fn jar_name(build: &str) -> String {
 }
 
 impl BackendState {
+    // V2 is a release candidate and UberBukkit's release predates GitHub's
+    // digest field. Pin both independently of the stable Poseidon channel.
+    pub(super) async fn provision_beta_bukkit(
+        self: &Arc<Self>,
+        platform: schema::server::ServerPlatform,
+        server_dir: &Path,
+        version: Ustr,
+        tracker: &ProgressTracker,
+    ) -> Result<ProvisionedServer, ProvisionError> {
+        use schema::server::ServerPlatform;
+        if version != schema::server::POSEIDON_VERSION {
+            return Err(format!("{} requires b1.7.3", platform.pretty_name()).into());
+        }
+        let (build, url, sha256) = match platform {
+            ServerPlatform::PoseidonV2 => (
+                "2.0.0-rc-5",
+                "https://github.com/legacyminecraft/Project-Poseidon-V2/releases/download/2.0.0-rc-5/poseidon-server-2.0.0-rc-5-shaded.jar",
+                "34a45f1eaf100c3e20184d4dd111d12eefea3c738bb8f59a088ade9a2a6e60fd",
+            ),
+            ServerPlatform::UberBukkit => (
+                "2.0.2-241217-1442-3a5552b",
+                "https://github.com/Moresteck/uberbukkit/releases/download/2.0.2-241217-1442-3a5552b/uberbukkit-2.0.2.jar",
+                "66db4b0e9060791d9233dd2475e830a9e9b54da9415539ddcecc738aeb02ce50",
+            ),
+            _ => unreachable!(),
+        };
+        let jar = url.rsplit('/').next().unwrap();
+        self.download_server_file(url, &server_dir.join(jar), Some(sha256), tracker).await?;
+        Ok(ProvisionedServer {
+            target: ServerLaunchTarget::Java {
+                jar: jar.into(),
+                extra_args: console_args(),
+            },
+            build: Some(build.into()),
+        })
+    }
+
     /// Installs the latest build, or carries on with the installed one when GitHub can't be asked,
     /// which only answers so many requests an hour.
     pub(super) async fn provision_poseidon(

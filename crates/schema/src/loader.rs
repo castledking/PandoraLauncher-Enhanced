@@ -1,9 +1,13 @@
 use enumset::EnumSetType;
 use serde::{Deserialize, Serialize};
 
-use crate::{curseforge::CurseforgeModLoaderType, modrinth::ModrinthLoader};
+use crate::{
+    curseforge::CurseforgeModLoaderType,
+    modrinth::ModrinthLoader,
+    server::{is_before_release, snapshot_year, version_order},
+};
 
-#[derive(EnumSetType, Serialize, Deserialize, Debug, Hash, strum::EnumIter)]
+#[derive(EnumSetType, PartialOrd, Ord, Serialize, Deserialize, Debug, Hash, strum::EnumIter)]
 #[serde(rename_all = "lowercase")]
 pub enum Loader {
     #[serde(alias = "Fabric")]
@@ -15,12 +19,29 @@ pub enum Loader {
     /// Bukkit-style plugins, for Paper (and Purpur) servers. Never offered for client instances.
     #[serde(alias = "Paper")]
     Paper,
+    /// Fabric Loader for Beta 1.7.3, with mappings and mods of its own.
+    Babric,
+    OrnitheFabric,
+    OrnitheQuilt,
+    LegacyFabric,
     #[serde(other)]
     #[serde(alias = "Vanilla")]
     Vanilla,
 }
 
 impl Loader {
+    /// The loaders a client instance can use, in the order to list them.
+    pub const CLIENT: [Loader; 8] = [
+        Loader::Vanilla,
+        Loader::Fabric,
+        Loader::Forge,
+        Loader::NeoForge,
+        Loader::Babric,
+        Loader::OrnitheFabric,
+        Loader::OrnitheQuilt,
+        Loader::LegacyFabric,
+    ];
+
     pub fn pretty_name(self) -> &'static str {
         match self {
             Loader::Vanilla => "Vanilla",
@@ -28,12 +49,41 @@ impl Loader {
             Loader::Forge => "Forge",
             Loader::NeoForge => "NeoForge",
             Loader::Paper => "Paper",
+            Loader::Babric => "Babric",
+            Loader::OrnitheFabric => "Ornithe Fabric",
+            Loader::OrnitheQuilt => "Ornithe Quilt",
+            Loader::LegacyFabric => "Legacy Fabric",
         }
     }
 
     /// Whether a client instance can use this loader. Paper only exists server side.
     pub fn is_client_loader(self) -> bool {
         !matches!(self, Loader::Paper)
+    }
+
+    /// Whether to look for a build of this loader for a Minecraft version at all. Goes by where each
+    /// one starts; the ones for old versions list what they are for themselves, see
+    /// [`crate::fabric_meta::FabricMeta::games_url`].
+    pub fn may_support(self, minecraft_version: &str) -> bool {
+        let first_release = match self {
+            Loader::Vanilla
+            | Loader::Paper
+            | Loader::Babric
+            | Loader::OrnitheFabric
+            | Loader::OrnitheQuilt
+            | Loader::LegacyFabric => return true,
+            Loader::Fabric => (1, 14, 0),
+            // The first one with an installer to set it up with
+            Loader::Forge => (1, 5, 2),
+            Loader::NeoForge => (1, 20, 2),
+        };
+        if is_before_release(minecraft_version) {
+            return false;
+        }
+        match snapshot_year(minecraft_version) {
+            Some(year) => self == Loader::Fabric && year >= 18,
+            None => version_order(minecraft_version) >= first_release,
+        }
     }
 
     pub fn from_name(str: &str) -> Option<Self> {
@@ -43,6 +93,10 @@ impl Loader {
             "Forge" | "forge" => Some(Self::Forge),
             "NeoForge" | "neoforge" => Some(Self::NeoForge),
             "Paper" | "paper" => Some(Self::Paper),
+            "Babric" | "babric" => Some(Self::Babric),
+            "Ornithe Fabric" | "ornithefabric" => Some(Self::OrnitheFabric),
+            "Ornithe Quilt" | "ornithequilt" => Some(Self::OrnitheQuilt),
+            "Legacy Fabric" | "legacyfabric" => Some(Self::LegacyFabric),
             _ => None,
         }
     }
@@ -54,6 +108,9 @@ impl Loader {
             Loader::Forge => ModrinthLoader::Forge,
             Loader::NeoForge => ModrinthLoader::NeoForge,
             Loader::Paper => ModrinthLoader::Paper,
+            Loader::Babric => ModrinthLoader::Babric,
+            Loader::OrnitheFabric | Loader::OrnitheQuilt => ModrinthLoader::Ornithe,
+            Loader::LegacyFabric => ModrinthLoader::LegacyFabric,
         }
     }
 
@@ -71,7 +128,26 @@ impl Loader {
                 ModrinthLoader::Bukkit,
                 ModrinthLoader::Purpur,
             ],
+            Loader::Babric => &[ModrinthLoader::Babric],
+            Loader::OrnitheFabric | Loader::OrnitheQuilt => &[ModrinthLoader::Ornithe],
+            Loader::LegacyFabric => &[ModrinthLoader::LegacyFabric],
         }
+    }
+
+    /// Search may include historical Fabric builds. The installer checks those JARs
+    /// against the target mappings before copying them into an instance.
+    pub fn modrinth_candidates(self, version: &str) -> &'static [ModrinthLoader] {
+        match self {
+            Loader::Babric => &[ModrinthLoader::Babric, ModrinthLoader::Fabric],
+            Loader::Paper if is_before_release(version) => &[ModrinthLoader::Bukkit],
+            _ => self.compatible_modrinth_loaders(),
+        }
+    }
+
+    /// A Modrinth loader that some of this loader's mods are filed under instead, next to mods that
+    /// don't run on it. Which of the two a file is shows from what is in it.
+    pub fn ambiguous_modrinth_loader(self) -> Option<ModrinthLoader> {
+        (self == Self::Babric).then_some(ModrinthLoader::Fabric)
     }
 
     pub fn as_curseforge_loader(&self) -> CurseforgeModLoaderType {
@@ -82,6 +158,10 @@ impl Loader {
             Loader::NeoForge => CurseforgeModLoaderType::NeoForge,
             // CurseForge files Bukkit plugins under their own class rather than a loader
             Loader::Paper => CurseforgeModLoaderType::Any,
+            // Nor does it know the loaders for old versions, whose mods are all under Fabric
+            Loader::Babric | Loader::OrnitheFabric | Loader::OrnitheQuilt | Loader::LegacyFabric => {
+                CurseforgeModLoaderType::Fabric
+            },
         }
     }
 }
@@ -255,6 +335,55 @@ mod tests {
         assert_eq!(
             bridged_curseforge_dependency(FABRIC_API_CURSEFORGE_ID, Loader::Forge, connector),
             Some(FORGIFIED_FABRIC_API_CURSEFORGE_ID)
+        );
+    }
+
+    #[test]
+    fn loaders_are_only_looked_for_on_versions_they_could_have() {
+        let offered = |version: &str| Loader::CLIENT.into_iter().filter(|l| l.may_support(version)).collect::<Vec<_>>();
+        use Loader::*;
+        assert_eq!(offered("b1.7.3"), [Vanilla, Babric, OrnitheFabric, OrnitheQuilt, LegacyFabric]);
+        assert_eq!(offered("c0.30_01c"), [Vanilla, Babric, OrnitheFabric, OrnitheQuilt, LegacyFabric]);
+        assert_eq!(offered("1.2.5"), [Vanilla, Babric, OrnitheFabric, OrnitheQuilt, LegacyFabric]);
+        assert_eq!(offered("1.7.10"), [Vanilla, Forge, Babric, OrnitheFabric, OrnitheQuilt, LegacyFabric]);
+        assert_eq!(
+            offered("1.14"),
+            [
+                Vanilla,
+                Fabric,
+                Forge,
+                Babric,
+                OrnitheFabric,
+                OrnitheQuilt,
+                LegacyFabric
+            ]
+        );
+        assert_eq!(
+            offered("1.20.1"),
+            [
+                Vanilla,
+                Fabric,
+                Forge,
+                Babric,
+                OrnitheFabric,
+                OrnitheQuilt,
+                LegacyFabric
+            ]
+        );
+        assert_eq!(offered("13w16a"), [Vanilla, Babric, OrnitheFabric, OrnitheQuilt, LegacyFabric]);
+        assert_eq!(offered("24w14a"), [Vanilla, Fabric, Babric, OrnitheFabric, OrnitheQuilt, LegacyFabric]);
+        assert_eq!(
+            offered("26.1"),
+            [
+                Vanilla,
+                Fabric,
+                Forge,
+                NeoForge,
+                Babric,
+                OrnitheFabric,
+                OrnitheQuilt,
+                LegacyFabric
+            ]
         );
     }
 

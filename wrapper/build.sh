@@ -1,15 +1,18 @@
-#!/bin/sh
+#!/bin/bash
 
+set -e
 cd "$(dirname "$0")"
-rm com/moulberry/pandora/LaunchWrapper.class
 
-JAVAC_VERSION=$(javac -version 2>&1 | head -n 1 | cut -d' ' -f2)
+# The wrapper has to run on Java 8. JAVA_HOME picks the JDK, which can be newer as long as it can
+# still build for 8.
+JAVAC="${JAVA_HOME:+$JAVA_HOME/bin/}javac"
+JAR="${JAVA_HOME:+$JAVA_HOME/bin/}jar"
 
-if [[ "$JAVAC_VERSION" != "1.8."* ]]; then
-    echo "Must use Java 1.8 javac, got $JAVAC_VERSION"
-    javac -version
-    exit 1
+RELEASE="--release 8"
+if [[ "$("$JAVAC" -version 2>&1)" == *"javac 1.8."* ]]; then
+    RELEASE=""
 fi
 
-javac com/moulberry/pandora/LaunchWrapper.java
-jar cvfm LaunchWrapper.jar manifest.txt com/moulberry/pandora/LaunchWrapper.class
+rm -f com/moulberry/pandora/*.class
+"$JAVAC" $RELEASE com/moulberry/pandora/*.java
+"$JAR" cvfm LaunchWrapper.jar manifest.txt com/moulberry/pandora/*.class

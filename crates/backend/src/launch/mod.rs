@@ -28,6 +28,7 @@ use rustc_hash::FxHashMap;
 use schema::{
     assets_index::AssetsIndex,
     fabric_launch::FabricLaunch,
+    fabric_meta::FabricMeta,
     forge::{ForgeInstallProfile, ForgeInstallProfileLegacy, ForgeSide},
     instance::{
         AUTO_LIBRARY_PATH_GLFW, AUTO_LIBRARY_PATH_OPENAL, InstanceConfiguration, InstanceJavaRuntimeConfiguration,
@@ -36,6 +37,7 @@ use schema::{
     java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest},
     loader::Loader,
     maven::MavenCoordinate,
+    server::{finds_skins_by_name, version_order},
     version::{
         GameLibrary, GameLibraryArtifact, GameLibraryDownloads, GameLibraryExtractOptions, GameLogging, LaunchArgument,
         LaunchArgumentValue, MinecraftVersion, OsArch, OsName, PartialMinecraftVersion, Rule, RuleAction,
@@ -45,6 +47,7 @@ use schema::{
 use serde::Deserialize;
 use sha1::{Digest, Sha1};
 use ustr::Ustr;
+use uuid::Uuid;
 
 use crate::{
     account::MinecraftLoginInfo,
@@ -52,9 +55,10 @@ use crate::{
     launch_wrapper,
     metadata::{
         items::{
-            AssetsIndexMetadataItem, FabricLaunchMetadataItem, FabricLoaderManifestMetadataItem,
-            ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem,
-            MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem,
+            AssetsIndexMetadataItem, FabricGameVersionsMetadataItem, FabricLaunchMetadataItem,
+            FabricLoaderManifestMetadataItem, FabricProfileMetadataItem, ForgeInstallerMavenMetadataItem,
+            MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem, MojangJavaRuntimeComponentMetadataItem,
+            MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem,
         },
         manager::{MetaLoadError, MetadataManager},
     },
@@ -63,11 +67,14 @@ use crate::{
 mod defaults;
 pub use defaults::apply_global_launch_defaults;
 pub mod hooks;
+mod legacy;
 
 #[cfg(target_os = "linux")]
 mod linux_display;
 #[cfg(target_os = "linux")]
 mod linux_gpu;
+#[cfg(target_os = "linux")]
+mod linux_lwjgl;
 mod portal_java;
 pub use portal_java::PortalJavaError;
 
@@ -299,11 +306,29 @@ impl Launcher {
                             let Ok(mut outfile) = std::fs::File::create(&output_path) else {
                                 continue;
                             };
+                            #[cfg(target_os = "linux")]
+                            if instance_info.loader.is_legacy_fabric_family()
+                                && output_path.file_name().is_some_and(|name| name == "liblwjgl64.so")
+                            {
+                                linux_lwjgl::extract(file.reader(), outfile)?;
+                                continue;
+                            }
                             let _ = std::io::copy(&mut file.reader(), &mut outfile);
                         },
                         rc_zip_sync::rc_zip::EntryKind::Symlink => {},
                     }
                 }
+            } else if instance_info.loader == Loader::OrnitheQuilt
+                && raw_path.starts_with("net/ornithemc/calamus-intermediary")
+            {
+                classpath.push(legacy::quilt_mappings(&library_path, &natives_dir)?);
+            } else if instance_info.loader == Loader::Vanilla
+                && instance_info.jar_mods
+                && finds_skins_by_name(&instance_info.minecraft_version)
+                && raw_path.starts_with("net/minecraft/")
+                && raw_path.contains("/minecraft-client-")
+            {
+                classpath.push(legacy::jar_mods(&library_path, &dot_minecraft_path)?);
             } else {
                 classpath.push(library_path);
             }
@@ -342,6 +367,69 @@ impl Launcher {
         Ok(child)
     }
 
+    /// The version of a loader built on Fabric Loader to use: the one picked for the instance, or the
+    /// newest.
+    async fn fabric_loader_version(&self, instance_info: &InstanceConfiguration) -> Result<Ustr, LaunchError> {
+        let missing = || LaunchError::CantFindLoader {
+            loader: instance_info.loader,
+            minecraft: instance_info.minecraft_version.as_str(),
+        };
+        if let Some(preferred_version) = instance_info.preferred_loader_version {
+            if !crate::fs::is_single_component_path_str(&preferred_version) || preferred_version.contains(['/', '\\']) {
+                return Err(missing());
+            }
+            return Ok(preferred_version);
+        }
+        let fabric = instance_info.loader.fabric_meta().ok_or_else(missing)?;
+        let manifest = self.meta.fetch(FabricLoaderManifestMetadataItem(fabric)).await?;
+        instance_info.determine_fabric_loader_version(&manifest).ok_or_else(missing)
+    }
+
+    /// For the loaders whose servers describe everything they need, which is all of those built on
+    /// Fabric Loader but Fabric itself.
+    async fn create_fabric_profile_version(
+        &self,
+        launch_tracker: &ProgressTracker,
+        instance_info: &InstanceConfiguration,
+        fabric: &'static FabricMeta,
+    ) -> Result<(Arc<MinecraftVersion>, AddVanillaJar), LaunchError> {
+        launch_tracker.add_total(3);
+        let minecraft_version = instance_info.minecraft_version;
+
+        let (games, versions) = futures::future::try_join(
+            self.meta.fetch(FabricGameVersionsMetadataItem(fabric)),
+            self.meta.fetch(MinecraftVersionManifestMetadataItem),
+        )
+        .await?;
+        if !games.contains(&minecraft_version) {
+            return Err(LaunchError::CantFindLoader {
+                loader: instance_info.loader,
+                minecraft: minecraft_version.as_str(),
+            });
+        }
+        let Some(version) = versions.versions.iter().find(|v| v.id == minecraft_version) else {
+            return Err(LaunchError::CantFindVersion(minecraft_version.as_str()));
+        };
+        launch_tracker.add_count(1);
+
+        let loader_version = self.fabric_loader_version(instance_info).await?;
+        launch_tracker.add_count(1);
+
+        let (version, profile) = futures::future::try_join(
+            self.meta.fetch(MinecraftVersionMetadataItem(version)),
+            self.meta.fetch(FabricProfileMetadataItem {
+                meta: fabric,
+                minecraft_version,
+                loader_version,
+                server: false,
+            }),
+        )
+        .await?;
+        launch_tracker.add_count(1);
+
+        Ok((Arc::new(profile.apply_to(fabric, &version)), AddVanillaJar::Yes))
+    }
+
     async fn create_launch_version(
         &self,
         http_client: &reqwest::Client,
@@ -372,25 +460,7 @@ impl Launcher {
                     let minecraft_version = instance_info.minecraft_version;
 
                     async move {
-                        let loader_version = if let Some(preferred_version) = instance_info.preferred_loader_version {
-                            Ok(preferred_version)
-                        } else {
-                            let manifest =
-                                self.meta.fetch(FabricLoaderManifestMetadataItem).map_err(LaunchError::from).await?;
-
-                            let mut latest_loader_version = manifest.0.iter().find(|v| v.stable);
-                            if latest_loader_version.is_none() {
-                                latest_loader_version = manifest.0.first();
-                            }
-                            if let Some(latest_loader_version) = latest_loader_version {
-                                Ok(latest_loader_version.version)
-                            } else {
-                                Err(LaunchError::CantFindLoader {
-                                    loader: Loader::Fabric,
-                                    minecraft: instance_info.minecraft_version.as_str(),
-                                })
-                            }
-                        }?;
+                        let loader_version = self.fabric_loader_version(instance_info).await?;
 
                         launch_tracker.add_count(1);
 
@@ -499,6 +569,12 @@ impl Launcher {
                 version.main_class = fabric_launch.launcher_meta.main_class.client;
 
                 Ok((Arc::new(version), AddVanillaJar::Yes))
+            },
+            Loader::Babric | Loader::OrnitheFabric | Loader::OrnitheQuilt | Loader::LegacyFabric => {
+                let Some(fabric) = instance_info.loader.fabric_meta() else {
+                    unreachable!("this loader is built on Fabric Loader");
+                };
+                self.create_fabric_profile_version(launch_tracker, instance_info, fabric).await
             },
             Loader::Forge => {
                 launch_tracker.add_total(7);
@@ -2426,6 +2502,7 @@ pub enum ArgumentExpansionKey {
     AssetsIndexName,
     AuthUuid,
     AuthAccessToken,
+    AuthSession,
     Clientid,
     AuthXuid,
     VersionType,
@@ -2454,7 +2531,8 @@ impl ArgumentExpansionKey {
             "assets_root" | "game_assets" => Some(Self::AssetsRoot),
             "assets_index_name" => Some(Self::AssetsIndexName),
             "auth_uuid" => Some(Self::AuthUuid),
-            "auth_access_token" | "auth_session" => Some(Self::AuthAccessToken),
+            "auth_access_token" => Some(Self::AuthAccessToken),
+            "auth_session" => Some(Self::AuthSession),
             "clientid" => Some(Self::Clientid),
             "auth_xuid" => Some(Self::AuthXuid),
             "version_type" => Some(Self::VersionType),
@@ -2468,6 +2546,15 @@ impl ArgumentExpansionKey {
             "quickPlayRealms" => Some(Self::QuickPlayRealms),
             _ => None,
         }
+    }
+}
+
+/// What games up to 1.6.4 get in place of an access token, and pass on as it is when they join a
+/// server. The session server only takes the token with the player it belongs to.
+fn legacy_session(access_token: Option<&str>, uuid: Uuid) -> String {
+    match access_token {
+        Some(access_token) => format!("token:{access_token}:{}", uuid.as_simple()),
+        None => "-".into(),
     }
 }
 
@@ -2967,6 +3054,15 @@ impl LaunchContext {
             stdin_arguments.push('\n');
         }
 
+        // The early login service moved in Beta 1.8. Both generations send the
+        // session in an HTTP URL until the 1.7 authentication rewrite.
+        if version_order(&self.configuration.minecraft_version) < (1, 7, 0) {
+            stdin_arguments.push_str("legacy\nlogin\n");
+        }
+        if self.configuration.old_skins && finds_skins_by_name(&self.configuration.minecraft_version) {
+            stdin_arguments.push_str("legacy\nskins\n");
+        }
+
         stdin_arguments.push_str("launch\n");
         stdin_arguments.push_str(version_info.main_class.as_str());
         stdin_arguments.push('\n');
@@ -3066,6 +3162,10 @@ impl LaunchContext {
                 })
                 .into()
             },
+            ArgumentExpansionKey::AuthSession => {
+                let access_token = self.login_info.access_token.as_ref().map(|token| token.secret());
+                OsString::from(legacy_session(access_token, self.login_info.uuid)).into()
+            },
             ArgumentExpansionKey::Clientid => OsStr::new("").into(), // These are just used for telemetry
             ArgumentExpansionKey::AuthXuid => OsStr::new("").into(), // These are just used for telemetry
             ArgumentExpansionKey::VersionType => OsStr::new("release").into(),
@@ -3146,7 +3246,14 @@ fn expand_forge_argument<'a>(argument: &'a str, map: &FxHashMap<String, OsString
 
 #[cfg(test)]
 mod tests {
-    use super::java_major_version;
+    use super::{java_major_version, legacy_session};
+
+    #[test]
+    fn old_games_get_the_token_together_with_its_player() {
+        let uuid = "069a79f4-44e9-4726-a5be-fca90e38aaf5".parse().unwrap();
+        assert_eq!(legacy_session(Some("abc.def"), uuid), "token:abc.def:069a79f444e94726a5befca90e38aaf5");
+        assert_eq!(legacy_session(None, uuid), "-");
+    }
 
     #[test]
     fn reads_the_major_version_off_a_runtime_version() {

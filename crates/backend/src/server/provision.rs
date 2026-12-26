@@ -106,9 +106,19 @@ impl BackendState {
             ServerPlatform::Vanilla => self.provision_vanilla(server_dir, version, &tracker).await,
             ServerPlatform::Paper => self.provision_papermc("paper", server_dir, version, &tracker).await,
             ServerPlatform::Purpur => self.provision_purpur(server_dir, version, &tracker).await,
+            ServerPlatform::PoseidonV2 | ServerPlatform::UberBukkit => {
+                self.provision_beta_bukkit(server.platform, server_dir, version, &tracker).await
+            },
             ServerPlatform::Poseidon => self.provision_poseidon(server_dir, version, server.build, &tracker).await,
-            ServerPlatform::Fabric => {
-                self.provision_fabric(server_dir, version, configuration.preferred_loader_version, &tracker).await
+            ServerPlatform::Fabric | ServerPlatform::Babric => {
+                self.provision_fabric(
+                    server.platform,
+                    server_dir,
+                    version,
+                    configuration.preferred_loader_version,
+                    &tracker,
+                )
+                .await
             },
             ServerPlatform::Forge | ServerPlatform::NeoForge => {
                 self.provision_forge_like(server.platform, server_dir, version, configuration, &tracker)
@@ -166,7 +176,10 @@ impl BackendState {
         let client = self.http_client_provider.client();
         match platform {
             ServerPlatform::Pumpkin => unreachable!("PumpkinMC uses its own release list"),
-            ServerPlatform::Vanilla | ServerPlatform::Poseidon => Ok(PlatformVersions::All),
+            ServerPlatform::Vanilla
+            | ServerPlatform::Poseidon
+            | ServerPlatform::PoseidonV2
+            | ServerPlatform::UberBukkit => Ok(PlatformVersions::All),
             ServerPlatform::Paper => {
                 #[derive(serde::Deserialize)]
                 struct Project {
@@ -197,13 +210,14 @@ impl BackendState {
                     .map_err(|err| err.to_string())?;
                 Ok(PlatformVersions::Listed(project.versions.into_iter().collect()))
             },
-            ServerPlatform::Fabric => {
+            ServerPlatform::Fabric | ServerPlatform::Babric => {
+                let meta = platform.loader().fabric_meta().unwrap();
                 #[derive(serde::Deserialize)]
                 struct GameVersion {
                     version: String,
                 }
                 let versions: Vec<GameVersion> = client
-                    .get("https://meta.fabricmc.net/v2/versions/game")
+                    .get(meta.games_url())
                     .send()
                     .await
                     .map_err(|err| err.to_string())?
@@ -379,11 +393,17 @@ impl BackendState {
     /// Fabric publishes a self-contained server launcher, so there is no installer step.
     async fn provision_fabric(
         self: &Arc<Self>,
+        platform: ServerPlatform,
         server_dir: &Path,
         version: Ustr,
         preferred_loader: Option<Ustr>,
         tracker: &ProgressTracker,
     ) -> Result<ProvisionedServer, ProvisionError> {
+        let meta = platform.loader().fabric_meta().unwrap();
+        let name = platform.pretty_name();
+        if platform == ServerPlatform::Babric && version != schema::fabric_meta::BABRIC_VERSION {
+            return Err(format!("No Babric server for {version}").into());
+        }
         #[derive(serde::Deserialize)]
         struct LoaderEntry {
             loader: LoaderVersion,
@@ -396,20 +416,20 @@ impl BackendState {
         let loaders: Vec<LoaderEntry> = self
             .http_client_provider
             .client()
-            .get(format!("https://meta.fabricmc.net/v2/versions/loader/{version}"))
+            .get(format!("{}/{version}", meta.loaders_url()))
             .send()
             .await
-            .map_err(|err| format!("Unable to reach the Fabric API: {err}"))?
+            .map_err(|err| format!("Unable to reach the {name} API: {err}"))?
             .json()
             .await
-            .map_err(|_| format!("Fabric does not support Minecraft {version}"))?;
+            .map_err(|_| format!("{name} does not support Minecraft {version}"))?;
 
         let loader = loaders
             .into_iter()
             .find(|entry| preferred_loader.is_none_or(|preferred| entry.loader.version == preferred.as_str()))
             .ok_or_else(|| match preferred_loader {
-                Some(preferred) => format!("Fabric loader {preferred} is unavailable for Minecraft {version}"),
-                None => format!("Fabric does not support Minecraft {version}"),
+                Some(preferred) => format!("{name} loader {preferred} is unavailable for Minecraft {version}"),
+                None => format!("{name} does not support Minecraft {version}"),
             })?
             .loader
             .version;
@@ -423,10 +443,10 @@ impl BackendState {
         let installers: Vec<Installer> = self
             .http_client_provider
             .client()
-            .get("https://meta.fabricmc.net/v2/versions/installer")
+            .get(meta.installers_url())
             .send()
             .await
-            .map_err(|err| format!("Unable to reach the Fabric API: {err}"))?
+            .map_err(|err| format!("Unable to reach the {name} API: {err}"))?
             .json()
             .await
             .map_err(|_| "Unable to read the list of Fabric installers")?;
@@ -439,15 +459,25 @@ impl BackendState {
             .version
             .clone();
 
-        let jar: Arc<str> = format!("fabric-{version}-{loader}.jar").into();
-        let url = format!("https://meta.fabricmc.net/v2/versions/loader/{version}/{loader}/{installer}/server/jar");
+        let jar: Arc<str> = format!("{}-{version}-{loader}.jar", name.to_ascii_lowercase()).into();
+        if !crate::fs::is_single_component_path_str(&jar) {
+            return Err("Invalid server launcher filename".into());
+        }
+        let url = meta.server_launcher_url(&version, &loader, &installer);
         self.download_server_file(&url, &server_dir.join(&*jar), None, tracker).await?;
 
+        // Use the installer's game JAR override. Its default download still
+        // calls the retired login endpoint and refuses every online player.
+        let mut extra_args = Vec::new();
+        if platform == ServerPlatform::Babric {
+            let vanilla = self.provision_vanilla(server_dir, version, tracker).await?;
+            let ServerLaunchTarget::Java { jar, .. } = vanilla.target else {
+                unreachable!()
+            };
+            extra_args.push(format!("-Dfabric.installer.server.gameJar={jar}").into());
+        }
         Ok(ProvisionedServer {
-            target: ServerLaunchTarget::Java {
-                jar,
-                extra_args: Vec::new(),
-            },
+            target: ServerLaunchTarget::Java { jar, extra_args },
             build: Some(loader.into()),
         })
     }

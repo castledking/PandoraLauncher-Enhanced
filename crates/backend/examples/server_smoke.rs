@@ -2,7 +2,7 @@
 //! console, edit server.properties, then stop it. Downloads a real server jar and Java runtime, so
 //! it is an example rather than a test.
 //!
-//! cargo run -p backend --example server_smoke -- [paper|purpur|vanilla|fabric|poseidon|pumpkin] [minecraft version] [whitelist]
+//! cargo run -p backend --example server_smoke -- [paper|purpur|vanilla|fabric|babric|poseidon|poseidonv2|uberbukkit|pumpkin] [minecraft version] [whitelist]
 //!
 //! With `whitelist` at the end the server is created with its whitelist on, and off otherwise.
 //!
@@ -264,8 +264,7 @@ fn main() {
     }
 
     let server_dir: PathBuf = launcher_dir.join("servers").join(&name).join(".minecraft");
-    assert!(server_dir.join("eula.txt").is_file(), "eula.txt should exist once the EULA is accepted");
-    println!("  ok: eula.txt written");
+    assert_eq!(server_dir.join("eula.txt").is_file(), !schema::server::is_before_release(&version));
 
     let read = |file: &str| std::fs::read_to_string(server_dir.join(file)).unwrap_or_default();
     let ops_name = list_name(ServerListFile::Operators).unwrap();
@@ -310,10 +309,16 @@ fn main() {
     step("set server-port before the first start");
     backend_handle.send(MessageToBackend::SetServerProperties {
         id,
-        properties: vec![ServerProperty {
-            key: "server-port".into(),
-            value: port.to_string().into(),
-        }]
+        properties: vec![
+            ServerProperty {
+                key: "server-port".into(),
+                value: port.to_string().into(),
+            },
+            ServerProperty {
+                key: "server-ip".into(),
+                value: "127.0.0.1".into(),
+            },
+        ]
         .into(),
     });
     wait_for("server.properties seeded", Duration::from_secs(10), {
@@ -425,16 +430,21 @@ fn main() {
     let mut properties: Vec<ServerProperty> = helper.block_on(recv).unwrap();
     println!("  {} properties", properties.len());
     assert!(properties.iter().any(|property| &*property.key == "max-players"));
-    properties.iter_mut().find(|property| &*property.key == "motd").unwrap().value = "Pandora smoke test".into();
+    let (key, value) = if schema::server::is_before_release(&version) {
+        ("max-players", "17")
+    } else {
+        ("motd", "Pandora smoke test")
+    };
+    properties.iter_mut().find(|property| &*property.key == key).unwrap().value = value.into();
     backend_handle.send(MessageToBackend::SetServerProperties {
         id,
         properties: properties.into(),
     });
-    wait_for("motd written to disk", Duration::from_secs(10), {
+    wait_for("property written to disk", Duration::from_secs(10), {
         let path = server_dir.join("server.properties");
         Box::new(move || {
             std::fs::read_to_string(&path)
-                .map(|text| text.contains("motd=Pandora smoke test"))
+                .map(|text| text.contains(&format!("{key}={value}")))
                 .unwrap_or(false)
         })
     });
@@ -557,6 +567,11 @@ fn main() {
         Box::new(move || seen.lock().unwrap().status == Some(InstanceStatus::Running))
     });
 
+    if !custom_mode && !sync_mode {
+        let seen = seen.lock().unwrap();
+        let actual = seen.configuration.as_ref().unwrap().server.as_ref().unwrap().platform;
+        assert_eq!(actual, platform, "server software changed after restart");
+    }
     step("stop");
     let before_stop = lines.lock().unwrap().len();
     backend_handle.send(MessageToBackend::StopServer { id });
@@ -660,6 +675,7 @@ fn run_switch_scenario(
         ServerPlatform::Forge,
         ServerPlatform::NeoForge,
         ServerPlatform::Poseidon,
+        ServerPlatform::Babric,
     ] {
         let (send, recv) = tokio::sync::oneshot::channel();
         backend_handle.send(MessageToBackend::GetServerPlatformVersions {
@@ -680,7 +696,10 @@ fn run_switch_scenario(
             ServerPlatform::Vanilla => {
                 assert!(has("1.8.9") && has("1.21.1") && has("b1.7.3") && has("b1.0") && !has("a1.2.6"));
             },
-            ServerPlatform::Poseidon => assert!(versions.len() == 1 && has("b1.7.3")),
+            ServerPlatform::Babric
+            | ServerPlatform::Poseidon
+            | ServerPlatform::PoseidonV2
+            | ServerPlatform::UberBukkit => assert!(versions.len() == 1 && has("b1.7.3")),
             ServerPlatform::Paper => assert!(has("1.20.1") && !has("1.21.2")),
             ServerPlatform::Purpur => assert!(has("1.21.1") && !has("1.12.2")),
             ServerPlatform::Fabric => assert!(has("1.21.1") && !has("1.12.2")),
@@ -777,10 +796,16 @@ fn run_switch_scenario(
     let port = std::net::TcpListener::bind("0.0.0.0:0").unwrap().local_addr().unwrap().port();
     backend_handle.send(MessageToBackend::SetServerProperties {
         id,
-        properties: vec![ServerProperty {
-            key: "server-port".into(),
-            value: port.to_string().into(),
-        }]
+        properties: vec![
+            ServerProperty {
+                key: "server-port".into(),
+                value: port.to_string().into(),
+            },
+            ServerProperty {
+                key: "server-ip".into(),
+                value: "127.0.0.1".into(),
+            },
+        ]
         .into(),
     });
     wait("server-port set", Duration::from_secs(10), {

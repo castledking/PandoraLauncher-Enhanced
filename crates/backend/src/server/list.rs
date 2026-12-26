@@ -54,7 +54,27 @@ impl BackendState {
         // server.properties says otherwise, so leaving it out wouldn't mean off
         let path = server_dir.join("server.properties");
         let original = std::fs::read_to_string(&path).unwrap_or_default();
-        let contents = with_whitelist(&original, defaults.enable_whitelist);
+        let contents = if schema::server::is_before_release(version) {
+            write_server_properties(
+                &original,
+                &[
+                    ServerProperty {
+                        key: "white-list".into(),
+                        value: defaults.enable_whitelist.to_string().into(),
+                    },
+                    ServerProperty {
+                        key: "online-mode".into(),
+                        value: "true".into(),
+                    },
+                    ServerProperty {
+                        key: "server-ip".into(),
+                        value: "127.0.0.1".into(),
+                    },
+                ],
+            )
+        } else {
+            with_whitelist(&original, defaults.enable_whitelist)
+        };
         if let Err(err) = crate::fs::write_safe(&path, contents.as_bytes()) {
             log::error!("Unable to write server.properties: {err}");
         }

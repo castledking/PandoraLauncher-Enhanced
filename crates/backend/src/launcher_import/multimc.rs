@@ -11,10 +11,12 @@ use auth::{
 use bridge::{import::ImportFromOtherLauncherJob, modal_action::ModalAction};
 use chrono::DateTime;
 use schema::{
+    fabric_meta::BABRIC_VERSION,
     instance::{InstanceConfiguration, LwjglLibraryPath},
     loader::Loader,
 };
 use serde::Deserialize;
+use ustr::Ustr;
 use uuid::Uuid;
 
 use crate::{BackendState, account::BackendAccount, instance::InstanceStats};
@@ -27,7 +29,8 @@ struct MMCPack {
 #[derive(Deserialize)]
 struct MMCPackComponent {
     uid: Arc<str>,
-    version: Arc<str>,
+    /// Components a pack brings along itself, like Babric's, don't need to say.
+    version: Option<Arc<str>>,
 }
 
 pub fn try_load_from_multimc(instance_cfg: &Path, mmc_pack: &Path) -> Option<(InstanceConfiguration, InstanceStats)> {
@@ -38,12 +41,14 @@ pub fn try_load_from_multimc(instance_cfg: &Path, mmc_pack: &Path) -> Option<(In
 
     let mut minecraft_version = None;
     let mut loader = None;
+    let mut fabric_loader_version = None;
 
-    for component in mmc_pack.components {
+    for component in &mmc_pack.components {
         if &*component.uid == "net.minecraft" {
-            minecraft_version = Some(component.version.into());
+            minecraft_version = component.version.as_deref().map(Ustr::from);
         } else if &*component.uid == "net.fabricmc.fabric-loader" {
             loader = Some(Loader::Fabric);
+            fabric_loader_version = component.version.as_deref().map(Ustr::from);
         } else if &*component.uid == "net.minecraftforge" {
             loader = Some(Loader::Forge);
         } else if &*component.uid == "net.neoforged" {
@@ -51,7 +56,21 @@ pub fn try_load_from_multimc(instance_cfg: &Path, mmc_pack: &Path) -> Option<(In
         }
     }
 
-    let mut configuration = InstanceConfiguration::new(minecraft_version?, loader.unwrap_or(Loader::Vanilla));
+    let minecraft_version = minecraft_version?;
+    // A Fabric loader plus Beta alone is ambiguous (e.g. Ornithe).
+    let is_babric = minecraft_version == BABRIC_VERSION
+        && mmc_pack
+            .components
+            .iter()
+            .any(|component| &*component.uid == "babric" || component.uid.starts_with("babric."));
+    if is_babric {
+        loader = Some(Loader::Babric);
+    }
+
+    let mut configuration = InstanceConfiguration::new(minecraft_version, loader.unwrap_or(Loader::Vanilla));
+    if is_babric {
+        configuration.preferred_loader_version = fabric_loader_version;
+    }
     let mut stats = InstanceStats::default();
 
     let mut override_native_workarounds = false;
@@ -557,4 +576,34 @@ fn import_instances_from_multimc(
     }
 
     all_tracker.set_finished(bridge::modal_action::ProgressTrackerFinishType::Normal);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prism_babric_marker_is_distinct_from_beta_with_fabric_loader() {
+        let dir = std::env::temp_dir().join(Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let cfg = dir.join("instance.cfg");
+        let pack = dir.join("mmc-pack.json");
+        std::fs::write(&cfg, "[General]\n").unwrap();
+        for (marker, expected) in [("babric", Loader::Babric), ("net.ornithemc", Loader::Fabric)] {
+            std::fs::write(
+                &pack,
+                serde_json::json!({"components":[
+                    {"uid":"net.minecraft","version":"b1.7.3"},
+                    {"uid":marker},
+                    {"uid":"net.fabricmc.fabric-loader","version":"0.18.1"}
+                ]})
+                .to_string(),
+            )
+            .unwrap();
+            let (config, _) = try_load_from_multimc(&cfg, &pack).unwrap();
+            assert_eq!(config.loader, expected);
+            assert_eq!(config.preferred_loader_version, (expected == Loader::Babric).then(|| "0.18.1".into()));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

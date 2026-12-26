@@ -10,6 +10,7 @@ pub mod content_label;
 pub mod curseforge;
 pub mod fabric_launch;
 pub mod fabric_loader_manifest;
+pub mod fabric_meta;
 pub mod fabric_mod;
 pub mod forge;
 pub mod forge_mod;

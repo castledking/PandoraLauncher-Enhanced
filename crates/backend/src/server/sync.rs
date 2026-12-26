@@ -68,6 +68,135 @@ const KNOWN_CLIENT_ONLY: &[&str] = &[
 ];
 
 impl BackendState {
+    /// Resolve the exact server artifacts through Modrinth before creating anything.
+    /// Never redistribute local jars, and don't silently substitute the latest release.
+    pub(crate) async fn matching_client(
+        self: &Arc<Self>,
+        id: InstanceID,
+    ) -> Result<bridge::install::ContentInstall, String> {
+        use crate::metadata::items::{ModrinthProjectMetadataItem, ModrinthVersionsFromHashesMetadataItem};
+        use bridge::install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget};
+        use schema::{
+            content::{ContentInstallReason, ContentSource},
+            modrinth::{
+                ModrinthDependencyType, ModrinthProjectRequest, ModrinthSideRequirement,
+                ModrinthVersionsFromHashesRequest,
+            },
+            server::ServerPlatform,
+        };
+        let (name, configuration, dir) = {
+            let mut state = self.instance_state.write();
+            let instance = state.instances.get_mut(id).ok_or("Server not found")?;
+            if !instance.processes.is_empty() {
+                return Err("Stop the server before matching its mods".into());
+            }
+            (
+                instance.name,
+                instance.configuration.get().clone(),
+                instance.content_state[ContentFolder::Mods].path.clone(),
+            )
+        };
+        let server = configuration
+            .server
+            .filter(|s| s.platform == ServerPlatform::Babric && s.active_custom_jar().is_none())
+            .ok_or("Select a managed Babric server")?;
+        let mods = tokio::task::spawn_blocking(move || {
+            let mut mods = Vec::new();
+            for (filename, path) in try_read_mod_dir(&dir)? {
+                if read_fabric_environment(&path) == Some(ServerSyncSide::ServerOnly) {
+                    continue;
+                }
+                let hash = crate::fs::get_sha1_hash(&path)?;
+                mods.push((filename, hash));
+            }
+            Ok::<_, std::io::Error>(mods)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        let mut files = Vec::new();
+
+        if !mods.is_empty() {
+            let request = ModrinthVersionsFromHashesRequest {
+                algorithm: "sha1".into(),
+                hashes: mods.iter().map(|(_, hash)| hex::encode(hash).into()).collect(),
+            };
+            let results = self
+                .meta
+                .fetch(ModrinthVersionsFromHashesMetadataItem(&request))
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut versions = BTreeMap::new();
+            for (filename, sha1) in mods {
+                let hash: Arc<str> = hex::encode(sha1).into();
+                let version = results
+                    .0
+                    .get(&hash)
+                    .and_then(Option::as_ref)
+                    .ok_or_else(|| format!("Cannot verify {filename} on Modrinth. No client was created."))?;
+                let project = self
+                    .meta
+                    .fetch(ModrinthProjectMetadataItem(&ModrinthProjectRequest {
+                        project_id: version.project_id.clone(),
+                    }))
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if project.client_side == Some(ModrinthSideRequirement::Unsupported) {
+                    continue;
+                }
+                let file = version
+                    .files
+                    .iter()
+                    .find(|file| file.hashes.sha1 == hash)
+                    .ok_or_else(|| format!("Missing exact artifact for {filename}"))?;
+                if versions.insert(version.project_id.clone(), version).is_some() {
+                    return Err(format!("Duplicate project for {filename}"));
+                }
+                files.push(ContentInstallFile {
+                    replace_old: None,
+                    path: ContentInstallPath::automatic(),
+                    download: ContentDownload::Url {
+                        url: file.url.clone(),
+                        sha1,
+                        size: file.size,
+                    },
+                    content_source: ContentSource::ModrinthProject {
+                        project_id: version.project_id.clone(),
+                    },
+                    reason: ContentInstallReason::Standalone,
+                });
+            }
+            for version in versions.values() {
+                for dep in version
+                    .dependencies
+                    .iter()
+                    .flatten()
+                    .filter(|d| d.dependency_type == ModrinthDependencyType::Required)
+                {
+                    if (dep.project_id.is_none() && dep.version_id.is_none())
+                        || !versions.values().any(|v| {
+                            dep.project_id.as_ref().is_none_or(|p| *p == v.project_id)
+                                && dep.version_id.as_ref().is_none_or(|id| *id == v.id)
+                        })
+                    {
+                        return Err(format!("Cannot match a required dependency of {} exactly", version.project_id));
+                    }
+                }
+            }
+        }
+        Ok(ContentInstall {
+            target: InstallTarget::NewInstance {
+                name: Some(format!("{name} Client").into()),
+                group: configuration.group,
+                icon: None,
+                loader_version: configuration.preferred_loader_version.or(server.build),
+            },
+            loader: configuration.loader,
+            minecraft_version: configuration.minecraft_version,
+            files: files.into(),
+        })
+    }
+
     /// Works out what a server's `mods/` folder would need in order to match a client instance.
     ///
     /// Nothing is copied here. The plan is handed to the UI so the user can see what was detected
@@ -227,15 +356,19 @@ impl BackendState {
 }
 
 fn read_mod_dir(dir: &Path) -> BTreeMap<Arc<str>, PathBuf> {
+    try_read_mod_dir(dir).unwrap_or_default()
+}
+
+fn try_read_mod_dir(dir: &Path) -> std::io::Result<BTreeMap<Arc<str>, PathBuf>> {
     let mut mods = BTreeMap::new();
-
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return mods;
+    let entries = match std::fs::read_dir(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(mods),
+        other => other?,
     };
-
-    for entry in entries.flatten() {
+    for entry in entries {
+        let entry = entry?;
         let path = entry.path();
-        if !path.is_file() {
+        if !path.metadata()?.is_file() {
             continue;
         }
         // `.disabled` mods are deliberately switched off, so they aren't part of the mod set
@@ -248,7 +381,7 @@ fn read_mod_dir(dir: &Path) -> BTreeMap<Arc<str>, PathBuf> {
         mods.insert(filename.into(), path);
     }
 
-    mods
+    Ok(mods)
 }
 
 /// Guesses which side a mod jar belongs on.
@@ -288,6 +421,7 @@ fn detect_mod_side(path: &Path) -> ServerSyncSide {
 fn read_fabric_environment(path: &Path) -> Option<ServerSyncSide> {
     #[derive(serde::Deserialize)]
     struct Environment {
+        id: Option<String>,
         environment: Option<String>,
     }
 
@@ -299,6 +433,8 @@ fn read_fabric_environment(path: &Path) -> Option<ServerSyncSide> {
     match parsed.environment?.as_str() {
         "client" => Some(ServerSyncSide::ClientOnly),
         "server" => Some(ServerSyncSide::ServerOnly),
+        // These Beta mods declare "*" but their projects require the client.
+        "*" if matches!(parsed.id.as_deref(), Some("betalan" | "modmenu")) => Some(ServerSyncSide::ClientOnly),
         "*" => Some(ServerSyncSide::Both),
         _ => None,
     }

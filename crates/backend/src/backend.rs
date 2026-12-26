@@ -1637,6 +1637,7 @@ impl BackendState {
         name: &str,
         version: &str,
         loader: Loader,
+        loader_version: Option<ustr::Ustr>,
         icon: Option<EmbeddedOrRaw>,
         group: Option<Arc<str>>,
     ) -> Option<PathBuf> {
@@ -1663,7 +1664,10 @@ impl BackendState {
             }
         }
 
-        return self.create_instance(&name, version, loader, icon, group);
+        self.create_instance_configured(&name, version, loader, icon, |configuration| {
+            configuration.group = group;
+            configuration.preferred_loader_version = loader_version;
+        })
     }
 
     pub fn create_instance(

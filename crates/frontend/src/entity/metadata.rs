@@ -16,7 +16,9 @@ use schema::{
         CurseforgeSearchResult,
     },
     fabric_loader_manifest::FabricLoaderManifest,
+    fabric_meta::FabricGameVersions,
     forge::{ForgeMavenManifest, NeoforgeMavenManifest},
+    loader::Loader,
     modrinth::{
         ModrinthChangelogResult, ModrinthDisclosuresResult, ModrinthProjectResult, ModrinthProjectVersionsResult,
         ModrinthSearchResult,
@@ -157,6 +159,32 @@ impl FrontendMetadata {
     }
 }
 
+/// The loaders to offer for a client instance on `minecraft_version`. The ones for old versions say
+/// themselves which versions they are for, so they are only listed once that is known.
+pub fn loaders_for_version(metadata: &Entity<FrontendMetadata>, minecraft_version: &str, cx: &mut App) -> Vec<Loader> {
+    Loader::CLIENT
+        .into_iter()
+        .filter(|loader| loader.may_support(minecraft_version))
+        .filter(|loader| {
+            if !loader.is_legacy_fabric_family() {
+                return true;
+            }
+            let games = FrontendMetadata::request(metadata, MetadataRequest::FabricGameVersions(*loader), cx);
+            let games: FrontendMetadataResult<FabricGameVersions> = games.read(cx).result();
+            matches!(games, FrontendMetadataResult::Loaded(games) if games.contains(minecraft_version))
+        })
+        .collect()
+}
+
+/// What [`loaders_for_version`] goes by, to follow for when it is known.
+pub fn legacy_loader_versions(metadata: &Entity<FrontendMetadata>, cx: &mut App) -> Vec<Entity<FrontendMetadataState>> {
+    Loader::CLIENT
+        .into_iter()
+        .filter(|loader| loader.is_legacy_fabric_family())
+        .map(|loader| FrontendMetadata::request(metadata, MetadataRequest::FabricGameVersions(loader), cx))
+        .collect()
+}
+
 pub trait AsMetadataResult<T> {
     fn result(&self) -> FrontendMetadataResult<'_, T>;
 }
@@ -182,6 +210,7 @@ define_as_metadata_result!(MinecraftVersionManifest);
 define_as_metadata_result!(ModrinthSearchResult);
 define_as_metadata_result!(ModrinthProjectVersionsResult);
 define_as_metadata_result!(FabricLoaderManifest);
+define_as_metadata_result!(FabricGameVersions);
 define_as_metadata_result!(ForgeMavenManifest);
 define_as_metadata_result!(NeoforgeMavenManifest);
 define_as_metadata_result!(ModrinthProjectResult);

@@ -80,6 +80,7 @@ struct InstallDialog {
     loader_options: Vec<(SharedString, EnumSet<ModrinthLoader>)>,
     single_loader_set: Option<EnumSet<ModrinthLoader>>,
     install_dependencies: bool,
+    install_optional: bool,
     /// The loader picked on the page this was opened from, selected first if it's on offer.
     preferred_loader: Option<ModrinthLoader>,
     /// Whether the project has datapack builds, which can go into any instance whatever its loader.
@@ -216,6 +217,11 @@ pub fn open(
                 let checks_loader = project_type.has_loader_and_version() && instance_loader != Loader::Vanilla;
                 let usable_versions = version_matrix
                     .iter()
+                    .filter(|(version, _)| {
+                        !(instance_loader.is_legacy_fabric_family()
+                            || schema::server::is_before_release(minecraft_version))
+                            || **version == minecraft_version
+                    })
                     .filter(|(_, loaders)| !checks_loader || !loaders.loaders.is_disjoint(usable_loaders))
                     .map(|(version, _)| *version)
                     .collect::<Vec<_>>();
@@ -264,6 +270,7 @@ pub fn open(
                     last_selected_minecraft_version: None,
                     single_loader_set: None,
                     install_dependencies: true,
+                    install_optional: false,
                     mod_version_select_state: None,
                     last_selected_loader: None,
                     preferred_loader,
@@ -329,6 +336,7 @@ pub fn open(
                     last_selected_minecraft_version: None,
                     single_loader_set: None,
                     install_dependencies: true,
+                    install_optional: false,
                     mod_version_select_state: None,
                     last_selected_loader: None,
                     preferred_loader,
@@ -377,7 +385,7 @@ pub fn open(
 fn usable_modrinth_loaders(compat: &InstanceCompat) -> EnumSet<ModrinthLoader> {
     compat
         .loader
-        .compatible_modrinth_loaders()
+        .modrinth_candidates(compat.minecraft_version)
         .iter()
         .copied()
         .chain(compat.bridged.iter().map(Loader::as_modrinth_loader))
@@ -465,13 +473,19 @@ impl InstallDialog {
         };
         let selected_mod_version = selected_mod_version.version;
 
-        let required_dependencies = selected_mod_version
+        let dependencies = selected_mod_version
             .dependencies
             .as_ref()
             .map(|deps| {
                 let mut required = deps
                     .iter()
-                    .filter(|dep| dep.project_id.is_some() && dep.dependency_type == ModrinthDependencyType::Required)
+                    .filter(|dep| {
+                        dep.project_id.is_some()
+                            && matches!(
+                                dep.dependency_type,
+                                ModrinthDependencyType::Required | ModrinthDependencyType::Optional
+                            )
+                    })
                     .cloned()
                     .collect::<Vec<_>>();
 
@@ -516,7 +530,18 @@ impl InstallDialog {
             })
             .unwrap_or_default();
 
+        let (required_dependencies, optional_dependencies): (Vec<_>, Vec<_>) = dependencies
+            .into_iter()
+            .partition(|dep| dep.dependency_type == ModrinthDependencyType::Required);
         let content = content
+            .when(!optional_dependencies.is_empty(), |modal| {
+                modal.child(
+                    Checkbox::new("install_optional")
+                        .checked(self.install_optional)
+                        .label(format!("Install optional dependencies ({})", optional_dependencies.len()))
+                        .on_click(cx.listener(|dialog, value, _, _| dialog.install_optional = *value)),
+                )
+            })
             .when(!required_dependencies.is_empty(), |modal| {
                 modal.child(
                     Checkbox::new("install_deps")
@@ -587,7 +612,11 @@ impl InstallDialog {
                         loader
                     } else if let Some(single_loader_set) = this.single_loader_set {
                         Loader::iter()
-                            .filter(|loader| *loader != Loader::Vanilla && loader.is_client_loader())
+                            .filter(|loader| {
+                                *loader != Loader::Vanilla
+                                    && loader.is_client_loader()
+                                    && loader.may_support(&selected_minecraft_version)
+                            })
                             .find(|loader| single_loader_set.contains(loader.as_modrinth_loader()))
                             .unwrap_or(Loader::Vanilla)
                     } else {
@@ -595,14 +624,18 @@ impl InstallDialog {
                     };
 
                     let mut target = install_target.clone();
-                    if let InstallTarget::NewInstance { name } = &mut target {
+                    if let InstallTarget::NewInstance { name, .. } = &mut target {
                         *name = Some(this.name.as_str().into());
                     }
 
                     let mut files = Vec::new();
 
-                    if this.install_dependencies {
-                        for dep in required_dependencies.iter() {
+                    {
+                        for dep in required_dependencies
+                            .iter()
+                            .filter(|_| this.install_dependencies)
+                            .chain(optional_dependencies.iter().filter(|_| this.install_optional))
+                        {
                             files.push(ContentInstallFile {
                                 replace_old: None,
                                 path: bridge::install::ContentInstallPath::automatic(),
@@ -721,7 +754,12 @@ impl InstallDialog {
             })
             .child(Button::new("create").success().label(create_instance_label).on_click(cx.listener(
                 |this, _, _, _| {
-                    this.target = Some(InstallTarget::NewInstance { name: None });
+                    this.target = Some(InstallTarget::NewInstance {
+                        loader_version: None,
+                        name: None,
+                        icon: None,
+                        group: None,
+                    });
                     this.fixed_minecraft_version = None;
                     this.force_target_loader = false;
                     this.target_loader = None;
@@ -792,7 +830,8 @@ impl InstallDialog {
                     .get(selected_minecraft_version.as_str())
                     .map(|loaders| loaders.loaders)
                     .unwrap_or_default();
-                let own: EnumSet<ModrinthLoader> = loader.compatible_modrinth_loaders().iter().copied().collect();
+                let own: EnumSet<ModrinthLoader> =
+                    loader.modrinth_candidates(selected_minecraft_version.as_str()).iter().copied().collect();
                 let mut options = vec![(SharedString::new_static(loader.as_modrinth_loader().pretty_name()), own)];
                 if let Some(instance) = self.instance {
                     for bridged in instance.bridged {

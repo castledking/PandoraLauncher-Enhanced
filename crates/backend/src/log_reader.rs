@@ -11,12 +11,17 @@ use once_cell::sync::Lazy;
 use regex::Regex;
 use thiserror::Error;
 
-static REPLACEMENTS: Lazy<[(Regex, &'static str); 7]> = Lazy::new(|| {
+static REPLACEMENTS: Lazy<[(Regex, &'static str); 8]> = Lazy::new(|| {
     [
         // Access token replacements
         (regex::Regex::new(r#"SignedJWT: [^\s]+"#).unwrap(), "SignedJWT: *****"),
         (regex::Regex::new(r#"Session ID is [^\s)]+"#).unwrap(), "Session ID is *****"),
         (regex::Regex::new(r#"--accessToken, [^\s,]+"#).unwrap(), "--accessToken, *****"),
+        // Up to 1.6.4 it's part of an address, which gets printed when that can't be reached
+        (
+            regex::Regex::new(r#"(?i)token(?::|%3a)[^\s:&]+(?::|%3a)[0-9a-f]{32}"#).unwrap(),
+            "token:*****",
+        ),
         // Computer username replacements
         (regex::Regex::new(r#"\/home\/[^/]+\/"#).unwrap(), "/home/*****/"),
         (regex::Regex::new(r#"\/Users\/[^/]+\/"#).unwrap(), "/Users/*****/"),
@@ -1184,6 +1189,22 @@ fn is_xml_whitespace(byte: u8) -> bool {
 #[cfg(test)]
 mod plain_output {
     use std::io::Write;
+
+    #[test]
+    fn an_old_games_session_is_masked() {
+        let line = "java.io.IOException: Server returned HTTP response code: 503 for URL: https://session.minecraft.net/\
+                    game/joinserver.jsp?user=Notch&sessionId=token:eyJr.a-b_c:069a79f444e94726a5befca90e38aaf5&serverId=1f";
+        assert_eq!(
+            super::replace(line),
+            "java.io.IOException: Server returned HTTP response code: 503 for URL: https://session.minecraft.net/\
+             game/joinserver.jsp?user=Notch&sessionId=token:*****&serverId=1f"
+        );
+        assert_eq!(
+            super::replace("sessionId=token%3Aopaque%3A069a79f444e94726a5befca90e38aaf5"),
+            "sessionId=token:*****"
+        );
+        assert_eq!(super::replace("got token: 5"), "got token: 5");
+    }
 
     #[test]
     fn a_line_starting_with_markup_is_just_a_line() {

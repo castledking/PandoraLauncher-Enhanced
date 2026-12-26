@@ -34,7 +34,10 @@ use gpui_component::{
     v_flex,
 };
 use schema::{
-    content::ContentSource, loader::Loader, server::ServerPlatform, version_manifest::MinecraftVersionManifest,
+    content::ContentSource,
+    loader::Loader,
+    server::{ServerPlatform, is_before_release},
+    version_manifest::MinecraftVersionManifest,
     version_manifest::MinecraftVersionType,
 };
 use strum::IntoEnumIterator;
@@ -43,7 +46,9 @@ use crate::{
     component::named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem},
     entity::{
         DataEntities,
-        metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult},
+        metadata::{
+            AsMetadataResult, FrontendMetadata, FrontendMetadataResult, legacy_loader_versions, loaders_for_version,
+        },
     },
     icon::PandoraIcon,
     png_render_cache,
@@ -266,6 +271,9 @@ impl DropInstallDialog {
         subscriptions.push(cx.observe_in(&versions, window, |this, versions, window, cx| {
             this.fill_versions(&versions, window, cx);
         }));
+        for versions in legacy_loader_versions(&data.metadata, cx) {
+            subscriptions.push(cx.observe(&versions, |_, _, cx| cx.notify()));
+        }
 
         let target_select = request.target.is_none().then(|| {
             let mut entries: Vec<_> =
@@ -407,11 +415,13 @@ impl DropInstallDialog {
         let releases: Vec<SharedString> = manifest
             .versions
             .iter()
-            .filter(|version| matches!(version.r#type, MinecraftVersionType::Release))
+            .filter(|version| !matches!(version.r#type, MinecraftVersionType::Snapshot))
             .map(|version| SharedString::new(version.id.as_str()))
             .collect();
-        self.version_select =
-            Some(cx.new(|cx| SelectState::new(SearchableVec::new(releases), None, window, cx).searchable(true)));
+        let select = cx.new(|cx| SelectState::new(SearchableVec::new(releases), None, window, cx).searchable(true));
+        // What there is to pick next to the version goes by it
+        self._subscriptions.push(cx.observe(&select, |_, _, cx| cx.notify()));
+        self.version_select = Some(select);
         self.select_suggested_version(window, cx);
     }
 
@@ -681,16 +691,25 @@ impl DropInstallDialog {
 
         match target {
             Some(TargetChoice::NewInstance) => {
-                const LOADERS: [Loader; 4] = [Loader::Vanilla, Loader::Fabric, Loader::Forge, Loader::NeoForge];
-                section = section.child(LOADERS.iter().enumerate().fold(
-                    ButtonGroup::new("drop-loader").outline().w_full().on_click(cx.listener(
-                        |this, clicked: &Vec<usize>, _, cx| {
-                            if let Some(loader) = clicked.first().and_then(|index| LOADERS.get(*index)) {
+                let version = self.version_select.as_ref().and_then(|select| select.read(cx).selected_value().cloned());
+                let mut loaders = match version {
+                    Some(version) => loaders_for_version(&self.data.metadata, &version, cx),
+                    None => vec![Loader::Vanilla],
+                };
+                // Still what the file is for, whichever version is picked
+                if !loaders.contains(&self.loader) {
+                    loaders.push(self.loader);
+                }
+                section = section.child(loaders.iter().enumerate().fold(
+                    ButtonGroup::new("drop-loader").outline().w_full().on_click(cx.listener({
+                        let loaders = loaders.clone();
+                        move |this, clicked: &Vec<usize>, _, cx| {
+                            if let Some(loader) = clicked.first().and_then(|index| loaders.get(*index)) {
                                 this.loader = *loader;
                                 cx.notify();
                             }
-                        },
-                    )),
+                        }
+                    })),
                     |group, (index, loader)| {
                         group.child(
                             Button::new(("drop-loader", index))
@@ -702,9 +721,19 @@ impl DropInstallDialog {
                 ));
             },
             Some(TargetChoice::NewServer) => {
-                // Poseidon only runs Beta 1.7.3, and the versions to pick from here are releases
-                let platforms: Vec<ServerPlatform> =
-                    ServerPlatform::iter().filter(|platform| *platform != ServerPlatform::Poseidon).collect();
+                let version = self.version_select.as_ref().and_then(|select| select.read(cx).selected_value().cloned());
+                let platforms: Vec<ServerPlatform> = ServerPlatform::iter()
+                    .filter(|platform| {
+                        version.as_ref().is_some_and(|version| {
+                            let kind = if is_before_release(version) {
+                                MinecraftVersionType::OldBeta
+                            } else {
+                                MinecraftVersionType::Release
+                            };
+                            platform.offers_version(version, kind)
+                        })
+                    })
+                    .collect();
                 section = section
                     .child(platforms.iter().enumerate().fold(
                         ButtonGroup::new("drop-platform").outline().w_full().on_click(cx.listener({
@@ -759,6 +788,7 @@ fn suggested_platform(info: &DroppedFileInfo, loader: Loader) -> ServerPlatform 
     }
     match loader {
         Loader::Fabric => ServerPlatform::Fabric,
+        Loader::Babric => ServerPlatform::Babric,
         Loader::Forge => ServerPlatform::Forge,
         Loader::NeoForge => ServerPlatform::NeoForge,
         _ => ServerPlatform::Vanilla,

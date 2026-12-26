@@ -6,6 +6,11 @@ use ustr::Ustr;
 
 use crate::loader::Loader;
 
+/// CurseForge labels Beta game releases separately from CraftBukkit builds (e.g. CB 1060).
+pub fn game_version_label(game: Ustr) -> Ustr {
+    if game == "b1.7.3" { "Beta 1.7.3".into() } else { game }
+}
+
 pub const CURSEFORGE_SEARCH_URL: &str = "https://api.curseforge.com/v1/mods/search";
 pub const CURSEFORGE_API_KEY: &str = "$2a$10$YXf6dyJfJZM4zeChdr.RDOvWN.L48AN0dQShQO8/cVc5ho1wA8ZbS";
 pub const MINECRAFT_GAME_ID: u32 = 432;

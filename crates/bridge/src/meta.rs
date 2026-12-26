@@ -6,7 +6,9 @@ use schema::{
         CurseforgeGetModFilesResult, CurseforgeSearchRequest, CurseforgeSearchResult,
     },
     fabric_loader_manifest::FabricLoaderManifest,
+    fabric_meta::FabricGameVersions,
     forge::{ForgeMavenManifest, NeoforgeMavenManifest},
+    loader::Loader,
     modrinth::{
         ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest, ModrinthProjectResult,
         ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthSearchRequest, ModrinthSearchResult,
@@ -17,7 +19,10 @@ use schema::{
 #[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MetadataRequest {
     MinecraftVersionManifest,
-    FabricLoaderManifest,
+    /// The versions of a loader built on Fabric Loader.
+    FabricLoaderManifest(Loader),
+    /// The Minecraft versions such a loader is for.
+    FabricGameVersions(Loader),
     ForgeMavenManifest,
     NeoforgeMavenManifest,
     ModrinthSearch(ModrinthSearchRequest),
@@ -36,6 +41,7 @@ pub enum MetadataRequest {
 pub enum MetadataResult {
     MinecraftVersionManifest(Arc<MinecraftVersionManifest>),
     FabricLoaderManifest(Arc<FabricLoaderManifest>),
+    FabricGameVersions(Arc<FabricGameVersions>),
     ForgeMavenManifest(Arc<ForgeMavenManifest>),
     NeoforgeMavenManifest(Arc<NeoforgeMavenManifest>),
     ModrinthSearchResult(Arc<ModrinthSearchResult>),

@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use bridge::{
     handle::BackendHandle,
+    install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
     message::{EmbeddedOrRaw, MessageToBackend},
 };
 use gpui::{prelude::*, *};
@@ -15,12 +16,15 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
-    select::{Select, SelectState},
+    select::{SearchableVec, Select, SelectState},
     skeleton::Skeleton,
     tab::{Tab, TabBar},
     v_flex,
 };
 use schema::{
+    content::{ContentInstallReason, ContentSource},
+    fabric_loader_manifest::FabricLoaderManifest,
+    fabric_meta::RecommendedMod,
     loader::Loader,
     version_manifest::{MinecraftVersionManifest, MinecraftVersionType},
 };
@@ -28,7 +32,10 @@ use schema::{
 use crate::{
     entity::{
         instance::InstanceEntries,
-        metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState},
+        metadata::{
+            AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState, legacy_loader_versions,
+            loaders_for_version,
+        },
     },
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
@@ -43,6 +50,12 @@ struct CreateInstanceModalState {
     minecraft_version_dropdown: Entity<SelectState<VersionList>>,
     name_input_state: Entity<InputState>,
     selected_loader: Loader,
+    loader_version: Option<Entity<SelectState<SearchableVec<&'static str>>>>,
+    loader_manifest: Option<Subscription>,
+    /// The loaders the selected version has.
+    loaders: Vec<Loader>,
+    /// Whether to also install the mod most others for the loader build on.
+    with_loader_api: bool,
     loaded_versions: bool,
     error_loading_versions: Option<SharedString>,
     name_invalid: bool,
@@ -59,6 +72,7 @@ struct CreateInstanceModalState {
     _versions_updated_subscription: Subscription,
     _name_input_subscription: Subscription,
     _version_selected_subscription: Subscription,
+    _loader_versions_subscriptions: Vec<Subscription>,
 }
 
 impl CreateInstanceModalState {
@@ -111,7 +125,12 @@ impl CreateInstanceModalState {
         let _version_selected_subscription =
             cx.observe_in(&minecraft_version_dropdown, window, |this, _, window, cx| {
                 this.update_fallback_name(window, cx);
+                this.update_loaders(cx);
             });
+        let _loader_versions_subscriptions = legacy_loader_versions(&metadata, cx)
+            .iter()
+            .map(|versions| cx.observe(versions, |this, _, cx| this.update_loaders(cx)))
+            .collect();
 
         let name_input_state = cx.new(|cx| InputState::new(window, cx).placeholder(t::instance::unnamed()));
 
@@ -145,6 +164,10 @@ impl CreateInstanceModalState {
             minecraft_version_dropdown,
             name_input_state,
             selected_loader: Loader::Vanilla,
+            loader_version: None,
+            loader_manifest: None,
+            loaders: vec![Loader::Vanilla],
+            with_loader_api: false,
             loaded_versions: false,
             error_loading_versions: None,
             name_invalid: false,
@@ -160,11 +183,74 @@ impl CreateInstanceModalState {
             _versions_updated_subscription,
             _name_input_subscription,
             _version_selected_subscription,
+            _loader_versions_subscriptions,
         };
 
         this.reload_version_dropdown(window, cx);
 
         this
+    }
+
+    fn update_loaders(&mut self, cx: &mut Context<Self>) {
+        let Some(version) = self.minecraft_version_dropdown.read(cx).selected_value().cloned() else {
+            return;
+        };
+        let loaders = loaders_for_version(&self.metadata, &version, cx);
+        if loaders != self.loaders {
+            self.loaders = loaders;
+            if !self.loaders.contains(&self.selected_loader) {
+                self.selected_loader = Loader::Vanilla;
+                self.loader_manifest = None;
+                self.loader_version = None;
+            }
+            cx.notify();
+        }
+    }
+
+    fn select_loader(&mut self, loader: Loader, window: &mut Window, cx: &mut Context<Self>) {
+        if loader == self.selected_loader {
+            return;
+        }
+        self.selected_loader = loader;
+        self.loader_version = None;
+        self.loader_manifest = None;
+        if loader.is_legacy_fabric_family() {
+            let manifest = FrontendMetadata::request(
+                &self.metadata,
+                bridge::meta::MetadataRequest::FabricLoaderManifest(loader),
+                cx,
+            );
+            self.loader_manifest = Some(cx.observe_in(&manifest, window, |this, manifest, window, cx| {
+                this.populate_versions(&manifest, window, cx);
+            }));
+            self.populate_versions(&manifest, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn populate_versions(
+        &mut self,
+        request: &Entity<FrontendMetadataState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let result: FrontendMetadataResult<FabricLoaderManifest> = request.read(cx).result();
+        if let FrontendMetadataResult::Loaded(manifest) = result {
+            let latest = t::common::latest();
+            let versions: Vec<_> =
+                std::iter::once(latest).chain(manifest.0.iter().map(|v| v.version.as_str())).collect();
+            self.loader_version = Some(cx.new(|cx| {
+                let mut select = SelectState::new(SearchableVec::new(versions), None, window, cx).searchable(true);
+                select.set_selected_value(&latest, window, cx);
+                select
+            }));
+            cx.notify();
+        }
+    }
+
+    /// The mod to offer along with the selected loader.
+    fn loader_api(&self) -> Option<RecommendedMod> {
+        self.selected_loader.fabric_meta().and_then(|meta| meta.api)
     }
 
     pub fn update_fallback_name(&mut self, window: &mut Window, cx: &mut App) {
@@ -269,6 +355,7 @@ impl CreateInstanceModalState {
 
         if self.loaded_versions {
             self.update_fallback_name(window, cx);
+            self.update_loaders(cx);
         }
     }
 
@@ -373,37 +460,22 @@ impl CreateInstanceModalState {
                     this.reload_version_dropdown(window, cx);
                 }))
                 .into_any_element();
-            loader_button_group = ButtonGroup::new("loader")
-                .outline()
-                .h_full()
-                .child(
-                    Button::new("loader-vanilla")
-                        .label(t::instance::vanilla())
-                        .selected(self.selected_loader == Loader::Vanilla),
-                )
-                .child(
-                    Button::new("loader-fabric")
-                        .label(t::modrinth::category::fabric())
-                        .selected(self.selected_loader == Loader::Fabric),
-                )
-                .child(
-                    Button::new("loader-forge")
-                        .label(t::modrinth::category::forge())
-                        .selected(self.selected_loader == Loader::Forge),
-                )
-                .child(
-                    Button::new("loader-neoforge")
-                        .label(t::modrinth::category::neoforge())
-                        .selected(self.selected_loader == Loader::NeoForge),
-                )
-                .on_click(cx.listener(move |this, selected: &Vec<usize>, _, _| {
-                    match selected.first() {
-                        Some(0) => this.selected_loader = Loader::Vanilla,
-                        Some(1) => this.selected_loader = Loader::Fabric,
-                        Some(2) => this.selected_loader = Loader::Forge,
-                        Some(3) => this.selected_loader = Loader::NeoForge,
-                        _ => {},
-                    };
+            let loaders = self.loaders.clone();
+            loader_button_group = self
+                .loaders
+                .iter()
+                .enumerate()
+                .fold(ButtonGroup::new("loader").outline().h_full(), |group, (index, loader)| {
+                    group.child(
+                        Button::new(("loader", index))
+                            .label(loader.pretty_name())
+                            .selected(self.selected_loader == *loader),
+                    )
+                })
+                .on_click(cx.listener(move |this, selected: &Vec<usize>, window, cx| {
+                    if let Some(loader) = selected.first().and_then(|index| loaders.get(*index)) {
+                        this.select_loader(*loader, window, cx);
+                    }
                 }))
                 .into_any_element();
         };
@@ -419,7 +491,29 @@ impl CreateInstanceModalState {
                 t::instance::version(),
                 v_flex().gap_2().child(version_dropdown).child(show_snapshots_button),
             ))
-            .child(crate::labelled(t::instance::modloader(), loader_button_group))
+            .child(crate::labelled(
+                t::instance::modloader(),
+                v_flex()
+                    .gap_2()
+                    .child(loader_button_group)
+                    .when_some(self.loader_version.as_ref(), |this, version| {
+                        this.child(Select::new(version).w_full().title_prefix(format!(
+                            "{}: ",
+                            t::instance::loader_version(self.selected_loader.pretty_name())
+                        )))
+                    })
+                    .when_some(self.loader_api(), |this, api| {
+                        this.child(
+                            Checkbox::new("loader_api")
+                                .checked(self.with_loader_api)
+                                .label(t::instance::create::loader_api(api.name))
+                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                    this.with_loader_api = *checked;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            ))
             .child(
                 h_flex()
                     .gap_2()
@@ -530,6 +624,47 @@ impl CreateInstanceModalState {
                                 let group = this.group_input_state.read(cx).value().clone();
                                 let group = group.trim_ascii();
                                 let group = (!group.is_empty()).then(|| Arc::<str>::from(group));
+
+                                let loader_version = this
+                                    .loader_version
+                                    .as_ref()
+                                    .and_then(|state| state.read(cx).selected_value().copied())
+                                    .filter(|version| *version != t::common::latest())
+                                    .map(Into::into);
+                                let api = this.loader_api().filter(|_| this.with_loader_api);
+                                if api.is_some() || loader_version.is_some() {
+                                    let install = ContentInstall {
+                                        target: InstallTarget::NewInstance {
+                                            loader_version,
+                                            name: Some(name.as_str().into()),
+                                            icon: this.icon.clone(),
+                                            group,
+                                        },
+                                        loader: this.selected_loader,
+                                        minecraft_version: selected_version.as_str().into(),
+                                        files: api
+                                            .into_iter()
+                                            .map(|api| {
+                                                let project_id: Arc<str> = api.modrinth_project_id.into();
+                                                ContentInstallFile {
+                                                    replace_old: None,
+                                                    path: ContentInstallPath::automatic(),
+                                                    download: ContentDownload::Modrinth {
+                                                        project_id: project_id.clone(),
+                                                        version_id: None,
+                                                        install_dependencies: true,
+                                                        only_loaders: None,
+                                                    },
+                                                    content_source: ContentSource::ModrinthProject { project_id },
+                                                    reason: ContentInstallReason::Standalone,
+                                                }
+                                            })
+                                            .collect(),
+                                    };
+                                    window.close_dialog(cx);
+                                    crate::root::start_install(install, &this.backend_handle, window, cx);
+                                    return;
+                                }
 
                                 this.backend_handle.send(MessageToBackend::CreateInstance {
                                     name: name.as_str().into(),

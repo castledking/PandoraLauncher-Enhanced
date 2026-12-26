@@ -156,6 +156,14 @@ pub enum MessageToBackend {
         id: InstanceID,
         sandbox_network_access: bool,
     },
+    SetInstanceJarMods {
+        id: InstanceID,
+        enabled: bool,
+    },
+    SetInstanceOldSkins {
+        id: InstanceID,
+        old_skins: bool,
+    },
     SetInstanceSkipIntegrityChecks {
         id: InstanceID,
         skip_integrity_checks: bool,
@@ -673,6 +681,10 @@ pub enum MessageToBackend {
     GetHytaleCharacter {
         default: bool,
         channel: tokio::sync::oneshot::Sender<Option<Arc<HytaleCharacter>>>,
+    },
+    CreateMatchingClient {
+        server_id: InstanceID,
+        modal_action: ModalAction,
     },
     PlanServerSync {
         server_id: InstanceID,

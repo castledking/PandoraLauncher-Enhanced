@@ -274,7 +274,15 @@ pub fn default_filter_loaders(loader: Loader, bridged: EnumSet<Loader>) -> EnumS
 /// The loaders a search for `project_type` can be narrowed to.
 fn loaders_offered_for(project_type: ModrinthProjectType) -> EnumSet<Loader> {
     match project_type {
-        ModrinthProjectType::Mod | ModrinthProjectType::Modpack => Loader::Fabric | Loader::Forge | Loader::NeoForge,
+        ModrinthProjectType::Mod | ModrinthProjectType::Modpack => {
+            Loader::Fabric
+                | Loader::Forge
+                | Loader::NeoForge
+                | Loader::Babric
+                | Loader::OrnitheFabric
+                | Loader::OrnitheQuilt
+                | Loader::LegacyFabric
+        },
         ModrinthProjectType::Plugin => EnumSet::only(Loader::Paper),
         _ => EnumSet::empty(),
     }
@@ -292,7 +300,16 @@ fn correct_project_type_for(loader: Loader, cx: &mut App) {
             | ModrinthProjectType::Shader
             | ModrinthProjectType::Other,
         ) => ModrinthProjectType::Plugin,
-        (Loader::Fabric | Loader::Forge | Loader::NeoForge, ModrinthProjectType::Plugin) => ModrinthProjectType::Mod,
+        (
+            Loader::Fabric
+            | Loader::Forge
+            | Loader::NeoForge
+            | Loader::Babric
+            | Loader::OrnitheFabric
+            | Loader::OrnitheQuilt
+            | Loader::LegacyFabric,
+            ModrinthProjectType::Plugin,
+        ) => ModrinthProjectType::Mod,
         _ => return,
     };
     InterfaceConfig::get_mut(cx).modrinth_page_project_type = corrected;
@@ -353,7 +370,10 @@ impl ModrinthSearchPage {
                 let minecraft_version = instance.configuration.minecraft_version;
                 can_install_latest = true;
                 instance_version = Some(minecraft_version);
-                if InterfaceConfig::get(cx).content_filter_instance_version {
+                if InterfaceConfig::get(cx).content_filter_instance_version
+                    || loader.is_legacy_fabric_family()
+                    || schema::server::is_before_release(&minecraft_version)
+                {
                     filter_version = Some(minecraft_version);
                 }
                 // Results start out limited to what the instance can load, so a NeoForge instance
@@ -660,7 +680,18 @@ impl ModrinthSearchPage {
 
         let config = InterfaceConfig::get(cx);
         let filters = self.filters(config);
-        let exclusions = filters.exclusions();
+        let mut exclusions = filters.exclusions();
+        if self.filter_loaders.contains(Loader::Babric)
+            && let Some(entry) = self.install_for.and_then(|id| self.data.instances.read(cx).entries.get(&id))
+        {
+            use ModrinthEnvironment::*;
+            let excluded = if entry.read(cx).configuration.server.is_some() {
+                [ClientOnly, SingleplayerOnly]
+            } else {
+                [ServerOnly, DedicatedServerOnly]
+            };
+            exclusions.extend(excluded.map(filters::Exclusion::Environment));
+        }
         let facets = filters.facets(&exclusions);
         let request = ModrinthSearchRequest {
             query,
@@ -1156,6 +1187,10 @@ impl PrimaryAction {
                     return;
                 }
                 if loader == Loader::Vanilla && project_type.mod_or_modpack() {
+                    if !Loader::Fabric.may_support(&minecraft_version) {
+                        window.push_notification((NotificationType::Error, "Choose a compatible loader in instance settings before installing mods for this version."),cx);
+                        return;
+                    }
                     let data = data.clone();
                     let project_id = project_id.clone();
                     show_vanilla_change_to_fabric_modal(
@@ -1390,6 +1425,19 @@ impl Render for ModrinthSearchPage {
                         selection_button("neoforge", self.filter_loaders.contains(Loader::NeoForge))
                             .label(t::modrinth::category::neoforge()),
                     )
+                    .child(selection_button("babric", self.filter_loaders.contains(Loader::Babric)).label("Babric"))
+                    .child(
+                        selection_button(
+                            "ornithe",
+                            self.filter_loaders.contains(Loader::OrnitheFabric)
+                                || self.filter_loaders.contains(Loader::OrnitheQuilt),
+                        )
+                        .label("Ornithe"),
+                    )
+                    .child(
+                        selection_button("legacyfabric", self.filter_loaders.contains(Loader::LegacyFabric))
+                            .label("Legacy Fabric"),
+                    )
                     .on_click(cx.listener(|page, clicked: &Vec<usize>, window, cx| {
                         page.set_filter_loaders(
                             clicked
@@ -1398,6 +1446,9 @@ impl Render for ModrinthSearchPage {
                                     0 => Some(Loader::Fabric),
                                     1 => Some(Loader::Forge),
                                     2 => Some(Loader::NeoForge),
+                                    3 => Some(Loader::Babric),
+                                    4 => Some(Loader::OrnitheFabric),
+                                    5 => Some(Loader::LegacyFabric),
                                     _ => None,
                                 })
                                 .collect(),

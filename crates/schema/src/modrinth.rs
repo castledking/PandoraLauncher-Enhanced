@@ -229,6 +229,10 @@ pub enum ModrinthLoader {
     Fabric,
     Forge,
     NeoForge,
+    Babric,
+    Ornithe,
+    #[serde(rename = "legacy-fabric")]
+    LegacyFabric,
     // Resourcepacks
     Minecraft,
     // Shaders
@@ -251,7 +255,12 @@ pub enum ModrinthLoader {
 impl ModrinthLoader {
     pub fn install_directory(self) -> Option<&'static str> {
         match self {
-            ModrinthLoader::Fabric | ModrinthLoader::Forge | ModrinthLoader::NeoForge => Some("mods"),
+            ModrinthLoader::Fabric
+            | ModrinthLoader::Forge
+            | ModrinthLoader::NeoForge
+            | ModrinthLoader::Babric
+            | ModrinthLoader::Ornithe
+            | ModrinthLoader::LegacyFabric => Some("mods"),
             ModrinthLoader::Minecraft => Some("resourcepacks"),
             ModrinthLoader::Iris | ModrinthLoader::Optifine => Some("shaderpacks"),
             ModrinthLoader::Canvas => Some("resourcepacks"),
@@ -272,6 +281,9 @@ impl ModrinthLoader {
             Self::Fabric => "Fabric",
             Self::Forge => "Forge",
             Self::NeoForge => "NeoForge",
+            Self::Babric => "Babric",
+            Self::Ornithe => "Ornithe",
+            Self::LegacyFabric => "Legacy Fabric",
             Self::Minecraft => "Minecraft",
             Self::Iris => "Iris",
             Self::Optifine => "Optifine",
@@ -291,6 +303,9 @@ impl ModrinthLoader {
             Self::Fabric => "fabric",
             Self::Forge => "forge",
             Self::NeoForge => "neoforge",
+            Self::Babric => "babric",
+            Self::Ornithe => "ornithe",
+            Self::LegacyFabric => "legacy-fabric",
             Self::Minecraft => "minecraft",
             Self::Iris => "iris",
             Self::Optifine => "optifine",
@@ -310,6 +325,9 @@ impl ModrinthLoader {
             "Fabric" | "fabric" => Self::Fabric,
             "Forge" | "forge" => Self::Forge,
             "NeoForge" | "neoforge" => Self::NeoForge,
+            "Babric" | "babric" => Self::Babric,
+            "Ornithe" | "ornithe" => Self::Ornithe,
+            "Legacy Fabric" | "legacy-fabric" => Self::LegacyFabric,
             "Minecraft" | "minecraft" => Self::Minecraft,
             "Iris" | "iris" => Self::Iris,
             "Optifine" | "optifine" => Self::Optifine,
@@ -329,6 +347,9 @@ impl ModrinthLoader {
             ModrinthLoader::Fabric => Some(Loader::Fabric),
             ModrinthLoader::Forge => Some(Loader::Forge),
             ModrinthLoader::NeoForge => Some(Loader::NeoForge),
+            ModrinthLoader::Babric => Some(Loader::Babric),
+            ModrinthLoader::Ornithe => Some(Loader::OrnitheFabric),
+            ModrinthLoader::LegacyFabric => Some(Loader::LegacyFabric),
             ModrinthLoader::Minecraft => None,
             ModrinthLoader::Iris => None,
             ModrinthLoader::Optifine => None,

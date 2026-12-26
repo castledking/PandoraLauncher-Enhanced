@@ -118,6 +118,20 @@ pub struct InstanceConfiguration {
         deserialize_with = "crate::try_deserialize"
     )]
     pub skip_integrity_checks: bool,
+    /// Find the skins and capes of players for versions whose own addresses for them are gone;
+    /// see [`crate::server::finds_skins_by_name`].
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub old_skins: bool,
+    #[serde(
+        default,
+        skip_serializing_if = "std::ops::Not::not",
+        deserialize_with = "crate::try_deserialize"
+    )]
+    pub jar_mods: bool,
     #[serde(
         default,
         skip_serializing_if = "crate::skip_if_none",
@@ -185,6 +199,8 @@ impl InstanceConfiguration {
             sandbox: false, // todo: for now, off by default. In the future, turn this on by default
             sandbox_network_access: true,
             skip_integrity_checks: false,
+            old_skins: false,
+            jar_mods: false,
             group: None,
             server: None,
             preset: None,

@@ -15,10 +15,12 @@ use schema::{
         CurseforgeSearchRequest, CurseforgeSearchResult, MINECRAFT_GAME_ID,
     },
     fabric_launch::FabricLaunch,
-    fabric_loader_manifest::{FABRIC_LOADER_MANIFEST_URL, FabricLoaderManifest},
+    fabric_loader_manifest::FabricLoaderManifest,
+    fabric_meta::{FabricGameVersions, FabricMeta, FabricProfile},
     forge::{ForgeMavenManifest, NeoforgeMavenManifest, VersionFragment},
     java_runtime_component::JavaRuntimeComponentManifest,
     java_runtimes::{JAVA_RUNTIMES_URL, JavaRuntimes},
+    loader::Loader,
     maven::MavenMetadataXml,
     modrinth::{
         MODRINTH_PROJECT_URL, MODRINTH_SEARCH_URL, ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthLoader,
@@ -242,17 +244,17 @@ impl MetadataItem for MojangJavaRuntimeComponentMetadataItem {
 }
 
 #[derive(Debug)]
-pub struct FabricLoaderManifestMetadataItem;
+pub struct FabricLoaderManifestMetadataItem(pub &'static FabricMeta);
 
 impl MetadataItem for FabricLoaderManifestMetadataItem {
     type T = FabricLoaderManifest;
 
     fn request(&self, client: &reqwest::Client) -> RequestBuilder {
-        client.get(FABRIC_LOADER_MANIFEST_URL)
+        client.get(self.0.loaders_url())
     }
 
     fn host(&self) -> &str {
-        parse_host(FABRIC_LOADER_MANIFEST_URL)
+        parse_host(self.0.base())
     }
 
     fn expires(&self) -> bool {
@@ -260,11 +262,92 @@ impl MetadataItem for FabricLoaderManifestMetadataItem {
     }
 
     fn cache_file(&self, metadata_manager: &MetadataManager) -> Option<impl AsRef<Path> + Send + Sync + 'static> {
-        Some(Arc::clone(&metadata_manager.fabric_loader_manifest_cache))
+        Some(match self.0.loader {
+            Loader::Fabric => metadata_manager.metadata_cache.join("fabric_loader_manifest.json"),
+            loader => fabric_meta_cache(metadata_manager, loader).join("loaders.json"),
+        })
     }
 
     fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {
-        states.fabric_loader_manifest.clone()
+        states.fabric_loader_manifests.entry(self.0.loader).or_default().clone()
+    }
+
+    fn deserialize(bytes: &[u8]) -> Result<Self::T, MetaLoadError> {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+}
+
+fn fabric_meta_cache(metadata_manager: &MetadataManager, loader: Loader) -> PathBuf {
+    let mut path = metadata_manager.metadata_cache.join("fabric_meta");
+    path.push(loader.pretty_name().to_ascii_lowercase());
+    path
+}
+
+#[derive(Debug)]
+pub struct FabricGameVersionsMetadataItem(pub &'static FabricMeta);
+
+impl MetadataItem for FabricGameVersionsMetadataItem {
+    type T = FabricGameVersions;
+
+    fn request(&self, client: &reqwest::Client) -> RequestBuilder {
+        client.get(self.0.games_url())
+    }
+
+    fn host(&self) -> &str {
+        parse_host(self.0.base())
+    }
+
+    fn expires(&self) -> bool {
+        true
+    }
+
+    fn cache_file(&self, metadata_manager: &MetadataManager) -> Option<impl AsRef<Path> + Send + Sync + 'static> {
+        Some(fabric_meta_cache(metadata_manager, self.0.loader).join("games.json"))
+    }
+
+    fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {
+        states.fabric_game_versions.entry(self.0.loader).or_default().clone()
+    }
+
+    fn deserialize(bytes: &[u8]) -> Result<Self::T, MetaLoadError> {
+        Ok(serde_json::from_slice(bytes)?)
+    }
+}
+
+#[derive(Debug)]
+pub struct FabricProfileMetadataItem {
+    pub meta: &'static FabricMeta,
+    pub minecraft_version: Ustr,
+    pub loader_version: Ustr,
+    pub server: bool,
+}
+
+impl MetadataItem for FabricProfileMetadataItem {
+    type T = FabricProfile;
+
+    fn request(&self, client: &reqwest::Client) -> RequestBuilder {
+        client.get(self.meta.profile_url(&self.minecraft_version, &self.loader_version, self.server))
+    }
+
+    fn host(&self) -> &str {
+        parse_host(self.meta.base())
+    }
+
+    fn expires(&self) -> bool {
+        false
+    }
+
+    fn cache_file(&self, metadata_manager: &MetadataManager) -> Option<impl AsRef<Path> + Send + Sync + 'static> {
+        let mut path = fabric_meta_cache(metadata_manager, self.meta.loader);
+        path.push(if self.server { "server" } else { "client" });
+        path.push(self.minecraft_version.as_str());
+        path.push(self.loader_version.as_str());
+        Some(path)
+    }
+
+    fn state(&self, states: &mut MetadataManagerStates) -> MetaStateWrapper<Self::T> {
+        let key = (self.meta.loader, self.minecraft_version, self.loader_version, self.server);
+        states.fabric_profiles.entry(key).or_default().clone()
     }
 
     fn deserialize(bytes: &[u8]) -> Result<Self::T, MetaLoadError> {
@@ -813,7 +896,7 @@ impl<'a> MetadataItem for CurseforgeGetModFilesMetadataItem<'a> {
             req = req.query(&[("pageSize", page_size)]);
         }
         if let Some(game_version) = self.0.game_version {
-            req = req.query(&[("gameVersion", &game_version)]);
+            req = req.query(&[("gameVersion", schema::curseforge::game_version_label(game_version))]);
         }
 
         req

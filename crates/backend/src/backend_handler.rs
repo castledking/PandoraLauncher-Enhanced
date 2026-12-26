@@ -54,13 +54,13 @@ use crate::{
     metadata::{
         items::{
             AssetsIndexMetadataItem, CurseforgeChangelogMetadataItem, CurseforgeFingerprintMetadataItem,
-            CurseforgeGetModFilesMetadataItem, CurseforgeSearchMetadataItem, FabricLoaderManifestMetadataItem,
-            ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem, MinecraftVersionMetadataItem,
-            ModrinthChangelogMetadataItem, ModrinthProjectMetadataItem, ModrinthProjectVersionsMetadataItem,
-            ModrinthSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem, ModrinthVersionUpdateMetadataItem,
-            ModrinthVersionsFromHashesMetadataItem, MojangJavaRuntimeComponentMetadataItem,
-            MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem, VersionUpdateParameters,
-            VersionV3LoaderFields, VersionV3UpdateParameters,
+            CurseforgeGetModFilesMetadataItem, CurseforgeSearchMetadataItem, FabricGameVersionsMetadataItem,
+            FabricLoaderManifestMetadataItem, ForgeInstallerMavenMetadataItem, MinecraftVersionManifestMetadataItem,
+            MinecraftVersionMetadataItem, ModrinthChangelogMetadataItem, ModrinthProjectMetadataItem,
+            ModrinthProjectVersionsMetadataItem, ModrinthSearchMetadataItem, ModrinthV3VersionUpdateMetadataItem,
+            ModrinthVersionUpdateMetadataItem, ModrinthVersionsFromHashesMetadataItem,
+            MojangJavaRuntimeComponentMetadataItem, MojangJavaRuntimesMetadataItem, NeoforgeInstallerMavenMetadataItem,
+            VersionUpdateParameters, VersionV3LoaderFields, VersionV3UpdateParameters,
         },
         manager::MetaLoadError,
     },
@@ -81,10 +81,21 @@ impl BackendState {
                                 meta.fetch_with_keepalive(MinecraftVersionManifestMetadataItem, force_reload).await;
                             (result.map(MetadataResult::MinecraftVersionManifest), handle)
                         },
-                        bridge::meta::MetadataRequest::FabricLoaderManifest => {
+                        bridge::meta::MetadataRequest::FabricLoaderManifest(loader) => {
+                            let Some(fabric) = loader.fabric_meta() else {
+                                return;
+                            };
                             let (result, handle) =
-                                meta.fetch_with_keepalive(FabricLoaderManifestMetadataItem, force_reload).await;
+                                meta.fetch_with_keepalive(FabricLoaderManifestMetadataItem(fabric), force_reload).await;
                             (result.map(MetadataResult::FabricLoaderManifest), handle)
+                        },
+                        bridge::meta::MetadataRequest::FabricGameVersions(loader) => {
+                            let Some(fabric) = loader.fabric_meta() else {
+                                return;
+                            };
+                            let (result, handle) =
+                                meta.fetch_with_keepalive(FabricGameVersionsMetadataItem(fabric), force_reload).await;
+                            (result.map(MetadataResult::FabricGameVersions), handle)
                         },
                         bridge::meta::MetadataRequest::ForgeMavenManifest => {
                             let (result, handle) =
@@ -342,6 +353,24 @@ impl BackendState {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
                     instance.configuration.modify(|configuration| {
                         configuration.sandbox_network_access = sandbox_network_access;
+                    });
+                }
+            },
+            MessageToBackend::SetInstanceJarMods { id, enabled } => {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    if enabled && let Err(error) = std::fs::create_dir_all(instance.dot_minecraft_path.join("jarmods"))
+                    {
+                        self.send.send_error(format!("Cannot create jarmods directory: {error}"));
+                        return;
+                    }
+                    instance.configuration.modify(|configuration| configuration.jar_mods = enabled);
+                    self.send.send(instance.create_modify_message());
+                }
+            },
+            MessageToBackend::SetInstanceOldSkins { id, old_skins } => {
+                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    instance.configuration.modify(|configuration| {
+                        configuration.old_skins = old_skins;
                     });
                 }
             },
@@ -709,11 +738,17 @@ impl BackendState {
                     ContentType::ModrinthModpack { dependencies, .. } => {
                         let mut minecraft_version = None;
                         let mut loader = Loader::Vanilla;
+                        // Modrinth has no id for the loaders of old versions, so a pack for one either
+                        // goes by the loader's own name, as Pandora exports it, or says Fabric
                         for (key, value) in dependencies {
                             match &**key {
                                 "forge" => loader = Loader::Forge,
                                 "neoforge" => loader = Loader::NeoForge,
                                 "fabric-loader" => loader = Loader::Fabric,
+                                "babric" => loader = Loader::Babric,
+                                "ornithefabric" => loader = Loader::OrnitheFabric,
+                                "ornithequilt" => loader = Loader::OrnitheQuilt,
+                                "legacyfabric" => loader = Loader::LegacyFabric,
                                 "minecraft" => minecraft_version = Some(value.clone()),
                                 _ => {},
                             }
@@ -742,7 +777,12 @@ impl BackendState {
                 };
 
                 let content_install = ContentInstall {
-                    target: InstallTarget::NewInstance { name: Some(name) },
+                    target: InstallTarget::NewInstance {
+                        loader_version: None,
+                        name: Some(name),
+                        icon: None,
+                        group: None,
+                    },
                     loader,
                     minecraft_version: minecraft_version.into(),
                     files: Arc::from([ContentInstallFile {
@@ -971,7 +1011,7 @@ impl BackendState {
                                                     }).await
                                                 },
                                                 extra => {
-                                                    let loaders = extra.modrinth_loaders_for(loader);
+                                                    let loaders = extra.modrinth_loaders_for(loader, &version);
                                                     meta.fetch(ModrinthVersionUpdateMetadataItem {
                                                         sha1: sha1.clone(),
                                                         params: VersionUpdateParameters {
@@ -2172,6 +2212,22 @@ impl BackendState {
                 let this = self.clone();
                 tokio::task::spawn(async move {
                     _ = channel.send(this.get_hytale_character(default).await);
+                });
+            },
+            MessageToBackend::CreateMatchingClient {
+                server_id,
+                modal_action,
+            } => {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    match this.matching_client(server_id).await {
+                        Ok(content) => {
+                            this.install_content(content, modal_action.clone()).await;
+                            modal_action.set_finished();
+                            this.send.send(MessageToFrontend::Refresh);
+                        },
+                        Err(error) => modal_action.set_finished_with_error(error.into()),
+                    }
                 });
             },
             MessageToBackend::PlanServerSync {

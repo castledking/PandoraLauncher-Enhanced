@@ -19,9 +19,11 @@ use schema::{
     },
     fabric_launch::FabricLaunch,
     fabric_loader_manifest::FabricLoaderManifest,
+    fabric_meta::{FabricGameVersions, FabricProfile},
     forge::{ForgeMavenManifest, NeoforgeMavenManifest},
     java_runtime_component::JavaRuntimeComponentManifest,
     java_runtimes::JavaRuntimes,
+    loader::Loader,
     modrinth::{
         ModrinthChangelogRequest, ModrinthChangelogResult, ModrinthProjectRequest, ModrinthProjectResult,
         ModrinthProjectVersion, ModrinthProjectVersionsRequest, ModrinthProjectVersionsResult, ModrinthProjectsRequest,
@@ -85,7 +87,9 @@ pub type MetaStateWrapper<T> = Arc<Mutex<MetaState<T>>>;
 pub struct MetadataManagerStates {
     pub(super) minecraft_version_manifest: MetaStateWrapper<MinecraftVersionManifest>,
     pub(super) mojang_java_runtimes: MetaStateWrapper<JavaRuntimes>,
-    pub(super) fabric_loader_manifest: MetaStateWrapper<FabricLoaderManifest>,
+    pub(super) fabric_loader_manifests: HashMap<Loader, MetaStateWrapper<FabricLoaderManifest>>,
+    pub(super) fabric_game_versions: HashMap<Loader, MetaStateWrapper<FabricGameVersions>>,
+    pub(super) fabric_profiles: HashMap<(Loader, Ustr, Ustr, bool), MetaStateWrapper<FabricProfile>>,
     pub(super) neoforge_installer_maven_manifest: MetaStateWrapper<NeoforgeMavenManifest>,
     pub(super) forge_installer_maven_manifest: MetaStateWrapper<ForgeMavenManifest>,
     pub(super) fabric_launch: HashMap<(Ustr, Ustr), MetaStateWrapper<FabricLaunch>>,
@@ -152,7 +156,6 @@ pub struct MetadataManager {
     pub(super) metadata_cache: Arc<Path>,
     pub(super) version_manifest_cache: Arc<Path>,
     pub(super) mojang_java_runtimes_cache: Arc<Path>,
-    pub(super) fabric_loader_manifest_cache: Arc<Path>,
     pub(super) neoforge_installer_maven_cache: Arc<Path>,
     pub(super) forge_installer_maven_cache: Arc<Path>,
 
@@ -266,7 +269,6 @@ impl MetadataManager {
 
             version_manifest_cache: directory.join("version_manifest.json").into(),
             mojang_java_runtimes_cache: directory.join("mojang_java_runtimes.json").into(),
-            fabric_loader_manifest_cache: directory.join("fabric_loader_manifest.json").into(),
             neoforge_installer_maven_cache: directory.join("neoforge_installer_maven.xml").into(),
             forge_installer_maven_cache: directory.join("forge_installer_maven.xml").into(),
             metadata_cache: directory,

@@ -8,6 +8,7 @@ use ustr::Ustr;
 
 use crate::{
     instance::{ContentFolder, InstanceID, InstancePath},
+    message::EmbeddedOrRaw,
     safe_path::SafePath,
 };
 
@@ -16,7 +17,10 @@ pub enum InstallTarget {
     Instance(InstanceID),
     Library,
     NewInstance {
+        loader_version: Option<Ustr>,
         name: Option<Arc<str>>,
+        icon: Option<EmbeddedOrRaw>,
+        group: Option<Arc<str>>,
     },
 }
 

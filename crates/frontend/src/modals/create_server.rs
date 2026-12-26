@@ -41,7 +41,12 @@ const JAVA_PLATFORM_ROWS: [[ServerPlatform; 3]; 2] = [
 
 /// The ones that go below the usual choices: a version of the game most people aren't after, and a
 /// server that isn't Minecraft's own underneath.
-const OTHER_PLATFORMS: [ServerPlatform; 2] = [ServerPlatform::Poseidon, ServerPlatform::Pumpkin];
+const OTHER_PLATFORMS: [ServerPlatform; 3] = [
+    ServerPlatform::Poseidon,
+    ServerPlatform::Babric,
+    ServerPlatform::Pumpkin,
+];
+const BETA_BUKKIT: [ServerPlatform; 2] = [ServerPlatform::PoseidonV2, ServerPlatform::UberBukkit];
 
 /// One line under the platform picker saying what the platform is for, so someone who has never
 /// run a server can still pick sensibly.
@@ -50,6 +55,9 @@ fn platform_blurb(platform: ServerPlatform) -> &'static str {
         ServerPlatform::Vanilla => t::server::platform::vanilla_desc(),
         ServerPlatform::Pumpkin => t::server::platform::pumpkin_desc(),
         ServerPlatform::Poseidon => t::server::platform::poseidon_desc(),
+        ServerPlatform::PoseidonV2 => "Experimental Poseidon 2.0 release candidate for Beta 1.7.3. Requires Java 25.",
+        ServerPlatform::UberBukkit => "A CraftBukkit 1060 fork for Beta 1.7.3. Uses Bukkit plugins.",
+        ServerPlatform::Babric => t::server::platform::babric_desc(),
         ServerPlatform::Paper => t::server::platform::paper_desc(),
         ServerPlatform::Purpur => t::server::platform::purpur_desc(),
         ServerPlatform::Fabric => t::server::platform::fabric_desc(),
@@ -104,6 +112,7 @@ pub fn platform_picker(
         .gap_1p5()
         .children(JAVA_PLATFORM_ROWS.map(|row| h_flex().gap_2().children(row.map(|platform| tile(platform).flex_1()))))
         .child(h_flex().gap_2().children(OTHER_PLATFORMS.map(|platform| tile(platform).flex_1())))
+        .child(h_flex().gap_2().children(BETA_BUKKIT.map(|platform| tile(platform).flex_1())))
         .child(div().text_xs().text_color(theme.muted_foreground).child(platform_blurb(selected)))
 }
 
@@ -130,8 +139,8 @@ struct CreateServerModalState {
     group_input_state: Entity<InputState>,
     existing_groups: Vec<SharedString>,
     platform: ServerPlatform,
-    /// The version that was picked before Poseidon, which only has the one, to go back to.
-    version_before_poseidon: Option<SharedString>,
+    /// The version that was picked before a Beta-only platform, to go back to.
+    version_before_beta: Option<SharedString>,
     custom_jar_enabled: bool,
     custom_jar: Option<Arc<Path>>,
     eula_accepted: bool,
@@ -176,7 +185,10 @@ impl CreateServerModalState {
             let entry = entry.read(cx);
             if entry.configuration.server.is_some()
                 || entry.name == schema::quickplay::INSTANCE_NAME
-                || entry.configuration.loader == Loader::Vanilla
+                || matches!(
+                    entry.configuration.loader,
+                    Loader::Vanilla | Loader::OrnitheFabric | Loader::OrnitheQuilt | Loader::LegacyFabric
+                )
             {
                 continue;
             }
@@ -272,7 +284,7 @@ impl CreateServerModalState {
             group_input_state,
             existing_groups,
             platform: ServerPlatform::Paper,
-            version_before_poseidon: None,
+            version_before_beta: None,
             custom_jar_enabled: false,
             custom_jar: None,
             eula_accepted: false,
@@ -301,7 +313,10 @@ impl CreateServerModalState {
                 Loader::Forge => ServerPlatform::Forge,
                 Loader::NeoForge => ServerPlatform::NeoForge,
                 Loader::Paper => ServerPlatform::Paper,
-                Loader::Vanilla => ServerPlatform::Vanilla,
+                Loader::Babric => ServerPlatform::Babric,
+                Loader::Vanilla | Loader::OrnitheFabric | Loader::OrnitheQuilt | Loader::LegacyFabric => {
+                    ServerPlatform::Vanilla
+                },
             };
             self.select_platform(platform, window, cx);
         }
@@ -351,14 +366,14 @@ impl CreateServerModalState {
         // A server generated from an instance has to match its version, which wins over whatever
         // was picked before, even if the source was chosen before this list finished loading
         let source_version = self.source_dropdown.read(cx).selected_value().and_then(|source| source.version.clone());
-        let version_before_poseidon = if self.platform == ServerPlatform::Poseidon || versions.is_empty() {
+        let version_before_beta = if self.platform.beta_only() || versions.is_empty() {
             None
         } else {
-            self.version_before_poseidon.take()
+            self.version_before_beta.take()
         };
 
         self.version_dropdown.update(cx, |dropdown, cx| {
-            let previous = version_before_poseidon.or(dropdown.selected_value().cloned());
+            let previous = version_before_beta.or(dropdown.selected_value().cloned());
             let to_select = source_version
                 .filter(|version| versions.contains(version))
                 .or(previous.filter(|previous| versions.contains(previous)))
@@ -382,9 +397,9 @@ impl CreateServerModalState {
 
     fn select_platform(&mut self, platform: ServerPlatform, window: &mut Window, cx: &mut Context<Self>) {
         let changed = self.platform != platform;
-        if changed && platform == ServerPlatform::Poseidon {
-            self.version_before_poseidon = self.version_dropdown.read(cx).selected_value().cloned();
-        } else if changed && self.platform == ServerPlatform::Poseidon {
+        if changed && platform.beta_only() && !self.platform.beta_only() {
+            self.version_before_beta = self.version_dropdown.read(cx).selected_value().cloned();
+        } else if changed && self.platform.beta_only() {
             self.version_dropdown
                 .update(cx, |dropdown, cx| dropdown.set_selected_index(None, window, cx));
         }

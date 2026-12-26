@@ -106,7 +106,11 @@ pub fn open(
 
         let loaders = EnumSet::only(mod_loader);
 
-        match version_matrix.entry(version.game_version.as_str()) {
+        let game = match version.game_version.as_str() {
+            "Beta 1.7.3" => "b1.7.3",
+            game => game,
+        };
+        match version_matrix.entry(game) {
             std::collections::hash_map::Entry::Occupied(mut occupied_entry) => {
                 occupied_entry.get_mut().same_loaders_for_all_versions &= occupied_entry.get().loaders == loaders;
                 occupied_entry.get_mut().loaders |= loaders;
@@ -142,6 +146,7 @@ pub fn open(
         let checks_loader = project_type.supports_loader_filter() && instance_loader != Loader::Vanilla;
         let usable_versions = version_matrix
             .iter()
+            .filter(|(version, _)| minecraft_version != "b1.7.3" || **version == minecraft_version)
             .filter(|(_, loaders)| !checks_loader || !loaders.loaders.is_disjoint(usable_loaders))
             .map(|(version, _)| *version)
             .collect::<Vec<_>>();
@@ -448,7 +453,7 @@ impl InstallDialog {
                     };
 
                     let mut target = install_target.clone();
-                    if let InstallTarget::NewInstance { name } = &mut target {
+                    if let InstallTarget::NewInstance { name, .. } = &mut target {
                         *name = Some(this.name.as_str().into());
                     }
 
@@ -587,7 +592,12 @@ impl InstallDialog {
             })
             .child(Button::new("create").success().label(create_instance_label).on_click(cx.listener(
                 |this, _, _, _| {
-                    this.target = Some(InstallTarget::NewInstance { name: None });
+                    this.target = Some(InstallTarget::NewInstance {
+                        loader_version: None,
+                        name: None,
+                        icon: None,
+                        group: None,
+                    });
                     this.fixed_minecraft_version = None;
                     this.force_target_loader = false;
                     this.target_loader = None;

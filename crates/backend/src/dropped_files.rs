@@ -379,7 +379,8 @@ impl BackendState {
                 minecraft_version,
                 loader,
             } => {
-                let Some(dir) = self.create_instance_sanitized(&name, &minecraft_version, loader, None, None) else {
+                let Some(dir) = self.create_instance_sanitized(&name, &minecraft_version, loader, None, None, None)
+                else {
                     modal_action.set_finished_with_error("Unable to create the instance".into());
                     return;
                 };

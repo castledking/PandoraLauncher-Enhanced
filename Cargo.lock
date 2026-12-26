@@ -722,6 +722,7 @@ dependencies = [
  "nbt",
  "notify 8.2.0",
  "notify-debouncer-full",
+ "object",
  "once_cell",
  "os_info",
  "parking_lot",

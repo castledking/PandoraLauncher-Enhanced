@@ -290,7 +290,7 @@ impl ServerSettingsSubpage {
         if self.software_platform == platform {
             return;
         }
-        if self.software_platform == ServerPlatform::Poseidon {
+        if self.software_platform.beta_only() {
             // Its one version wasn't picked, so the next platform starts from the server's own again
             self.software_version.update(cx, |select, cx| select.set_selected_index(None, window, cx));
         }
@@ -873,6 +873,21 @@ impl Render for ServerSettingsSubpage {
                 t::server::settings::sync_desc(),
                 cx,
             )
+            .when(server.platform == ServerPlatform::Babric && server.active_custom_jar().is_none(), |this| {
+                this.child(Button::new("matching-client").small().outline()
+                    .label("Create matching client instance")
+                    .disabled(is_running)
+                    .on_click({
+                        let backend = self.backend_handle.clone();
+                        move |_, window, cx| {
+                            let modal_action = ModalAction::default();
+                            backend.send(MessageToBackend::CreateMatchingClient {server_id:id, modal_action:modal_action.clone()});
+                            crate::modals::generic::show_notification(window, cx, "Could not create matching client".into(), modal_action);
+                        }
+                    }))
+                    .child(div().text_xs().text_color(theme.muted_foreground)
+                        .child("Installs exact Modrinth versions of enabled client-compatible mods. Unknown files require manual review."))
+            })
             .when_some(server.linked_instance.clone(), |this, linked| {
                 this.child(
                     h_flex()

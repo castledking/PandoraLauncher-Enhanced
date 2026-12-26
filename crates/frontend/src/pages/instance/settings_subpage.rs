@@ -29,9 +29,10 @@ use schema::{
         LinuxGraphicsBackend, LwjglLibraryPath, UpdateChannel,
     },
     loader::Loader,
+    server::finds_skins_by_name,
     version_manifest::MinecraftVersionManifest,
 };
-use strum::IntoEnumIterator;
+use ustr::Ustr;
 use uuid::Uuid;
 
 use crate::{
@@ -47,7 +48,7 @@ use crate::{
         instance::InstanceEntry,
         metadata::{
             AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState,
-            TypelessFrontendMetadataResult,
+            TypelessFrontendMetadataResult, legacy_loader_versions, loaders_for_version,
         },
     },
     icon::PandoraIcon,
@@ -106,6 +107,8 @@ pub struct InstanceSettingsSubpage {
     account_items: Entity<SelectState<NamedDropdown<Uuid>>>,
     loader: Loader,
     loader_select_state: Entity<SelectState<Vec<&'static str>>>,
+    /// The Minecraft version the loaders to pick from are listed for.
+    loaders_for: Ustr,
     loader_versions_state: TypelessFrontendMetadataResult,
     loader_version_select_state: Entity<SelectState<SearchableVec<&'static str>>>,
     loader_version_latest_string: &'static str,
@@ -115,6 +118,8 @@ pub struct InstanceSettingsSubpage {
     sandbox: bool,
     sandbox_network_access: bool,
     skip_integrity_checks: bool,
+    old_skins: bool,
+    jar_mods: bool,
 
     memory_override_enabled: bool,
     memory_min_input_state: Entity<InputState>,
@@ -188,6 +193,8 @@ impl InstanceSettingsSubpage {
         let sandbox = entry.configuration.sandbox;
         let sandbox_network_access = entry.configuration.sandbox_network_access;
         let skip_integrity_checks = entry.configuration.skip_integrity_checks;
+        let old_skins = entry.configuration.old_skins;
+        let jar_mods = entry.configuration.jar_mods;
 
         let sandbox_available = if cfg!(target_os = "linux") {
             command::linux_sandbox_available()
@@ -253,11 +260,14 @@ impl InstanceSettingsSubpage {
         cx.subscribe(&account_items, Self::on_account_selected).detach();
 
         let loader_select_state = cx.new(|cx| {
-            let loaders = Loader::iter().filter(|l| l.is_client_loader()).map(|l| l.pretty_name()).collect();
-            let mut state = SelectState::new(loaders, None, window, cx);
+            let mut state = SelectState::new(vec![loader.pretty_name()], None, window, cx);
             state.set_selected_value(&loader.pretty_name(), window, cx);
             state
         });
+        for versions in legacy_loader_versions(&data.metadata, cx) {
+            cx.observe_in(&versions, window, |page, _, window, cx| page.update_loaders(window, cx))
+                .detach();
+        }
         cx.subscribe_in(&loader_select_state, window, Self::on_loader_selected).detach();
 
         cx.observe_in(instance, window, |page, instance, window, cx| {
@@ -279,6 +289,9 @@ impl InstanceSettingsSubpage {
                 page.loader_version_select_state.update(cx, |select_state, cx| {
                     select_state.set_selected_value(&version, window, cx);
                 });
+            }
+            if page.instance.read(cx).configuration.minecraft_version != page.loaders_for {
+                page.update_loaders(window, cx);
             }
         })
         .detach();
@@ -357,6 +370,7 @@ impl InstanceSettingsSubpage {
             account_items,
             loader,
             loader_select_state,
+            loaders_for: Ustr::default(),
             loader_version_select_state,
             loader_version_latest_string,
             update_channel_select_state,
@@ -365,6 +379,8 @@ impl InstanceSettingsSubpage {
             sandbox,
             sandbox_network_access,
             skip_integrity_checks,
+            old_skins,
+            jar_mods,
             memory_override_enabled: memory.enabled,
             memory_min_input_state,
             memory_max_input_state,
@@ -416,6 +432,7 @@ impl InstanceSettingsSubpage {
             _java_runtimes_task: Task::ready(()),
         };
         page.update_minecraft_versions(window, cx);
+        page.update_loaders(window, cx);
         page.update_loader_versions(window, cx);
         page.load_java_runtimes(window, cx);
         page
@@ -496,6 +513,23 @@ impl InstanceSettingsSubpage {
         });
     }
 
+    /// Offers the loaders the instance's Minecraft version has, and the one it is set to even if that
+    /// isn't among them.
+    fn update_loaders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let version = self.instance.read(cx).configuration.minecraft_version;
+        let mut loaders = loaders_for_version(&self.data.metadata, &version, cx);
+        if !loaders.contains(&self.loader) {
+            loaders.push(self.loader);
+        }
+        let selected = self.loader.pretty_name();
+        self.loader_select_state.update(cx, |state, cx| {
+            state.set_items(loaders.into_iter().map(Loader::pretty_name).collect(), window, cx);
+            state.set_selected_value(&selected, window, cx);
+        });
+        self.loaders_for = version;
+        cx.notify();
+    }
+
     fn update_loader_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self._observe_loader_version_subscription = None;
         self.loader_versions_state = TypelessFrontendMetadataResult::Loaded;
@@ -506,14 +540,16 @@ impl InstanceSettingsSubpage {
             Loader::Vanilla | Loader::Paper => {
                 vec![""]
             },
-            Loader::Fabric => self.update_loader_versions_for_loader(
-                MetadataRequest::FabricLoaderManifest,
-                move |manifest: &FabricLoaderManifest| {
-                    std::iter::once(latest_str).chain(manifest.0.iter().map(|s| s.version.as_str())).collect()
-                },
-                window,
-                cx,
-            ),
+            Loader::Fabric | Loader::Babric | Loader::OrnitheFabric | Loader::OrnitheQuilt | Loader::LegacyFabric => {
+                self.update_loader_versions_for_loader(
+                    MetadataRequest::FabricLoaderManifest(self.loader),
+                    move |manifest: &FabricLoaderManifest| {
+                        std::iter::once(latest_str).chain(manifest.0.iter().map(|s| s.version.as_str())).collect()
+                    },
+                    window,
+                    cx,
+                )
+            },
             Loader::Forge => self.update_loader_versions_for_loader(
                 MetadataRequest::ForgeMavenManifest,
                 move |manifest: &ForgeMavenManifest| {
@@ -991,12 +1027,13 @@ impl Render for InstanceSettingsSubpage {
 
         let header = h_flex().gap_3().mb_1().ml_1().child(div().text_lg().child(t::settings::title()));
 
-        let (is_running, rename_pending) = {
+        let (is_running, rename_pending, minecraft_version) = {
             let instance = self.instance.read(cx);
             let folder_name = instance.root_path.file_name();
             (
                 instance.status != InstanceStatus::NotRunning,
                 folder_name.is_some_and(|folder_name| folder_name != std::ffi::OsStr::new(instance.name.as_str())),
+                instance.configuration.minecraft_version,
             )
         };
 
@@ -1123,20 +1160,7 @@ impl Render for InstanceSettingsSubpage {
                     version_content = version_content.child(
                         Select::new(&self.loader_version_select_state)
                             .search_placeholder(t::common::search())
-                            .title_prefix(match self.loader {
-                                Loader::Fabric => {
-                                    format!("{}: ", t::instance::loader_version(t::modrinth::category::fabric()))
-                                },
-                                Loader::Forge => {
-                                    format!("{}: ", t::instance::loader_version(t::modrinth::category::forge()))
-                                },
-                                Loader::NeoForge => {
-                                    format!("{}: ", t::instance::loader_version(t::modrinth::category::neoforge()))
-                                },
-                                Loader::Vanilla | Loader::Paper => {
-                                    format!("{}: ", t::instance::loader_version(t::instance::loader()))
-                                },
-                            })
+                            .title_prefix(format!("{}: ", t::instance::loader_version(self.loader.pretty_name())))
                             .w_full(),
                     )
                 },
@@ -1165,6 +1189,39 @@ impl Render for InstanceSettingsSubpage {
                         .cleanable(true),
                 ),
             ))
+            .when(finds_skins_by_name(&minecraft_version), |this| {
+                this.child(crate::labelled(
+                    t::instance::old_versions(),
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            Checkbox::new("old_skins")
+                                .label(t::instance::old_skins())
+                                .checked(self.old_skins)
+                                .on_click(cx.listener(|page, value, _, _| {
+                                    page.old_skins = *value;
+                                    page.backend_handle.send(MessageToBackend::SetInstanceOldSkins {
+                                        id: page.instance_id,
+                                        old_skins: *value,
+                                    });
+                                })),
+                        )
+                        .child(div().text_xs().opacity(0.6).child(t::instance::old_skins_desc()))
+                        .when(self.loader == Loader::Vanilla, |view| view.child(
+                            Checkbox::new("jar_mods")
+                                .label("Enable legacy JAR mods")
+                                .checked(self.jar_mods)
+                                .on_click(cx.listener(|page, value, _, _| {
+                                    page.jar_mods = *value;
+                                    page.backend_handle.send(MessageToBackend::SetInstanceJarMods {
+                                        id: page.instance_id, enabled: *value,
+                                    });
+                                }))
+                        ).child(div().text_xs().opacity(0.6).child(
+                            "Place trusted ZIP or JAR files in .minecraft/jarmods. Files load in filename order, with later files overriding earlier ones. Rename a file to .disabled to skip it."
+                        ))),
+                ))
+            })
             .child(crate::labelled(
                 t::instance::sync::label(),
                 Checkbox::new("syncing")

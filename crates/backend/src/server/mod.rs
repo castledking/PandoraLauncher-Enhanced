@@ -161,7 +161,16 @@ impl BackendState {
             return;
         }
         if uses_java {
-            write_eula(&server_dir);
+            if schema::server::is_before_release(&configuration.minecraft_version) {
+                // Missing properties must not fall back to listening on all interfaces.
+                let path = server_dir.join("server.properties");
+                if !path.is_file() && let Err(err) = crate::fs::write_safe(&path, b"server-ip=127.0.0.1\nonline-mode=true\n") {
+                    modal_action.set_finished_with_error(format!("Unable to prepare local Beta server settings: {err}").into());
+                    return;
+                }
+            } else {
+                write_eula(&server_dir);
+            }
         } else if let Err(err) = pumpkin::prepare_config(&server_dir) {
             modal_action.set_finished_with_error(err.into());
             return;
@@ -569,6 +578,15 @@ impl BackendState {
         };
 
         let contents = std::fs::read_to_string(server_dir.join("server.properties")).unwrap_or_default();
+        if self
+            .instance_state
+            .write()
+            .instances
+            .get_mut(id)
+            .is_some_and(|i| schema::server::is_before_release(&i.configuration.get().minecraft_version))
+        {
+            return schema::server::beta_server_properties(&contents);
+        }
         merge_server_properties(&contents)
     }
 
@@ -605,6 +623,9 @@ impl BackendState {
                 }
             });
             self.send.send(instance.create_modify_message());
+            if schema::server::is_before_release(&instance.configuration.get().minecraft_version) {
+                return;
+            }
             instance.dot_minecraft_path.clone()
         };
 
@@ -803,6 +824,15 @@ impl BackendState {
         let mut required_component = jar_req.as_ref().and_then(|req| req.java_component);
         let mut required_major = jar_req.as_ref().and_then(|req| req.java_major);
         let lookup_version = jar_req.as_ref().and_then(|req| req.mc_version).unwrap_or(configuration.minecraft_version);
+
+        if let Some(minimum) = configuration.server.as_ref().and_then(|server| match server.platform {
+            ServerPlatform::Babric => Some(21),
+            ServerPlatform::PoseidonV2 => Some(25),
+            _ => None,
+        }) {
+            required_major = Some(required_major.unwrap_or_default().max(minimum));
+            required_component = required_major.and_then(component_for_java_major);
+        }
 
         if required_component.is_none() || required_major.is_none() {
             if let Ok(manifest) = self.meta.fetch(MinecraftVersionManifestMetadataItem).await
@@ -1156,7 +1186,13 @@ fn parse_server_runtime_line(line: &str) -> Option<DetectedServerRuntime> {
         } else {
             raw_software
         };
-        detected.software = classify_plugin_software(effective_name);
+        detected.software = if effective_name.starts_with("Project Poseidon") && version_rest.starts_with("2.") {
+            Some(("Poseidon V2".into(), DetectedSoftwareKind::Known(ServerPlatform::PoseidonV2)))
+        } else if effective_name.starts_with("UberBukkit") {
+            Some(("UberBukkit".into(), DetectedSoftwareKind::Known(ServerPlatform::UberBukkit)))
+        } else {
+            classify_plugin_software(effective_name)
+        };
         if detected.version.is_none()
             && let Some((_, after_mc)) = version_rest.split_once("(MC: ")
             && let Some((ver, _)) = after_mc.split_once(')')
@@ -1178,7 +1214,10 @@ fn parse_server_runtime_line(line: &str) -> Option<DetectedServerRuntime> {
             detected.version = Some(ver.to_string());
         }
         if detected.software.is_none() {
-            if loader_rest.starts_with("Fabric Loader") {
+            if loader_rest.starts_with("Fabric Loader") && ver == "Beta 1.7.3" {
+                detected.software = Some(("Babric".to_string(), DetectedSoftwareKind::Known(ServerPlatform::Babric)));
+                detected.version = Some(schema::fabric_meta::BABRIC_VERSION.to_string());
+            } else if loader_rest.starts_with("Fabric Loader") {
                 detected.software = Some(("Fabric".to_string(), DetectedSoftwareKind::Known(ServerPlatform::Fabric)));
             } else if loader_rest.starts_with("Quilt Loader") {
                 detected.software = Some(("Quilt".to_string(), DetectedSoftwareKind::ModFork(ServerPlatform::Fabric)));
@@ -1252,6 +1291,10 @@ fn apply_detected_runtime_to_config(cfg: &mut InstanceConfiguration, detected: &
     if let Some((name, kind)) = &detected.software {
         match *kind {
             DetectedSoftwareKind::Known(platform) => {
+                // UberBukkit retains the Poseidon banner of its upstream.
+                if server.platform == ServerPlatform::UberBukkit && platform == ServerPlatform::Poseidon {
+                    return (changed, version_or_loader_changed);
+                }
                 if server.platform != platform {
                     server.platform = platform;
                     server.build = None;
@@ -1573,7 +1616,7 @@ impl BackendState {
         // anything tries to write a jar or server.properties into it
         _ = std::fs::create_dir_all(instance_dir.join(".minecraft"));
 
-        if platform.uses_java() && eula_accepted {
+        if platform.uses_java() && eula_accepted && !schema::server::is_before_release(&version) {
             write_eula(&instance_dir.join(".minecraft"));
         }
 
@@ -1759,12 +1802,22 @@ mod tests {
         let known = DetectedSoftwareKind::Known(ServerPlatform::Poseidon);
         assert_eq!(running.software, Some(("Poseidon".to_string(), known)));
         let second = parse_server_runtime_line("This server is running Project Poseidon version 2.0.0-rc-5").unwrap();
-        assert_eq!(second.software, Some(("Poseidon".to_string(), known)));
+        assert_eq!(
+            second.software,
+            Some(("Poseidon V2".to_string(), DetectedSoftwareKind::Known(ServerPlatform::PoseidonV2)))
+        );
 
         let mut cfg = InstanceConfiguration::new("b1.7.3".into(), Loader::Paper);
-        cfg.server = Some(ServerConfiguration::new(ServerPlatform::Poseidon));
-        for line in [&starting, &running, &second] {
-            assert_eq!(apply_detected_runtime_to_config(&mut cfg, line), (false, false));
+        for (platform, banner) in [
+            (ServerPlatform::Poseidon, &running),
+            (ServerPlatform::PoseidonV2, &second),
+            (ServerPlatform::UberBukkit, &running),
+        ] {
+            cfg.server = Some(ServerConfiguration::new(platform));
+            for line in [&starting, banner] {
+                assert_eq!(apply_detected_runtime_to_config(&mut cfg, line), (false, false));
+            }
+            assert_eq!(cfg.server.as_ref().unwrap().platform, platform);
         }
 
         // A CraftBukkit jar picked for some other version finds out what it is, and isn't taken for

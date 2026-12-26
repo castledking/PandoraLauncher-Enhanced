@@ -12,8 +12,8 @@ use bridge::{
     modal_action::{ModalAction, ProgressTrackerFinishType},
     safe_path::SafePath,
 };
-use enumset::EnumSet;
 use enum_map::EnumMap;
+use enumset::EnumSet;
 use parking_lot::Mutex;
 use reqwest::StatusCode;
 use rustc_hash::FxHashSet;
@@ -32,6 +32,8 @@ use sha1::{Digest, Sha1};
 use strum::IntoEnumIterator;
 use ustr::Ustr;
 
+mod legacy;
+
 use crate::{
     BackendState,
     fs::FolderChanges,
@@ -47,6 +49,8 @@ use crate::{
 
 #[derive(thiserror::Error, Debug)]
 pub enum ContentInstallError {
+    #[error("{0}")]
+    Incompatible(String),
     #[error("Unable to find appropriate version")]
     UnableToFindVersion,
     #[error("Invalid filename: {0}")]
@@ -125,6 +129,8 @@ struct InstalledContentIds {
     modrinth_projects: FxHashSet<Arc<str>>,
     curseforge_projects: FxHashSet<u32>,
     summary_ids: FxHashSet<Arc<str>>,
+    enabled_hashes: FxHashSet<[u8; 20]>,
+    required_versions: FxHashSet<Arc<str>>,
 }
 
 impl BackendState {
@@ -185,6 +191,9 @@ impl BackendState {
                     continue;
                 };
                 for summary in summaries.iter() {
+                    if summary.enabled && legacy::strict_target(&content) {
+                        installed_content_ids.enabled_hashes.insert(summary.content_summary.hash);
+                    }
                     match summary.content_source {
                         ContentSource::ModrinthProject { ref project_id } => {
                             installed_content_ids.modrinth_projects.insert(project_id.clone());
@@ -236,6 +245,14 @@ impl BackendState {
             let mut new_tasks = Vec::new();
 
             for dependency in &dependencies {
+                if legacy::strict_target(&content)
+                    && let ContentDownload::Modrinth {
+                        version_id: Some(pin), ..
+                    } = &dependency.download
+                    && let Some(ids) = &installed_content_ids
+                {
+                    ids.lock().required_versions.insert(pin.clone());
+                }
                 new_tasks.push(self.install_into_content_library(
                     &content,
                     &modal_action,
@@ -251,11 +268,38 @@ impl BackendState {
             dependencies.clear();
 
             for result in new_results {
-                let Ok(mut file) = result else {
-                    continue;
+                let mut file = match result {
+                    Ok(file) => file,
+                    Err(ContentInstallError::ContentAlreadyInstalled) => continue,
+                    Err(error) if legacy::strict_target(&content) => {
+                        modal_action.set_finished_with_error(format!("Required dependency failed: {error}").into());
+                        return;
+                    },
+                    Err(_) => continue,
                 };
                 dependencies.extend(std::mem::take(&mut file.dependencies));
                 files.push(file);
+            }
+        }
+
+        // Project deduplication can skip a pinned transitive dependency if another
+        // version is already installed or was requested by an earlier dependency.
+        if let Some(ids) = installed_content_ids.map(Mutex::into_inner)
+            && !ids.required_versions.is_empty()
+        {
+            let mut hashes = ids.enabled_hashes;
+            hashes.extend(files.iter().map(|file| file.mod_summary.hash));
+            for pin in ids.required_versions {
+                let version = self.meta.fetch(ModrinthVersionMetadataItem(pin.clone())).await;
+                if !version.is_ok_and(|version| {
+                    version.files.iter().any(|f| {
+                        let mut hash = [0u8; 20];
+                        hex::decode_to_slice(&*f.hashes.sha1, &mut hash).is_ok() && hashes.contains(&hash)
+                    })
+                }) {
+                    modal_action.set_finished_with_error(format!("A required Modrinth version ({pin}) is missing, disabled or conflicts with another version.").into());
+                    return;
+                }
             }
         }
 
@@ -282,7 +326,13 @@ impl BackendState {
                 instance_lock_guard = Some(instance_state);
                 None
             }
-        } else if let bridge::install::InstallTarget::NewInstance { name } = &content.target {
+        } else if let bridge::install::InstallTarget::NewInstance {
+            name,
+            icon,
+            group,
+            loader_version,
+        } = &content.target
+        {
             let mut name = name.clone();
             if name.is_none() {
                 // todo: remove this
@@ -291,7 +341,15 @@ impl BackendState {
             let name = name.as_deref().unwrap_or("New Instance");
 
             // todo: use icon of mod/modpack/etc. for icon of instance
-            let dot_minecraft_dir = self.create_instance_sanitized(&name, &minecraft_version, loader, None, None)
+            let dot_minecraft_dir = self
+                .create_instance_sanitized(
+                    &name,
+                    &minecraft_version,
+                    loader,
+                    *loader_version,
+                    icon.clone(),
+                    group.clone(),
+                )
                 .map(|v| v.join(".minecraft"));
 
             dot_minecraft_dir.map(|dot_minecraft_dir| InstanceContentDirectories {
@@ -306,9 +364,7 @@ impl BackendState {
 
         if let Some(content_directories) = content_directories {
             let mut cannot_modify_while_running = false;
-            let mut instance_state = instance_lock_guard.unwrap_or_else(|| {
-                self.instance_state.write()
-            });
+            let mut instance_state = instance_lock_guard.unwrap_or_else(|| self.instance_state.write());
 
             for install in files {
                 let target_path = content_directories.resolve(install.install_path.clone());
@@ -316,7 +372,13 @@ impl BackendState {
                 _ = std::fs::create_dir_all(target_path.parent().unwrap());
 
                 if instance_running
-                    && matches!(install.install_path, InstancePath::InContentFolder { folder: ContentFolder::Mods, .. })
+                    && matches!(
+                        install.install_path,
+                        InstancePath::InContentFolder {
+                            folder: ContentFolder::Mods,
+                            ..
+                        }
+                    )
                     && !self.config.lock().get().allow_modify_while_running
                 {
                     cannot_modify_while_running = true;
@@ -439,7 +501,7 @@ impl BackendState {
 
                     let mut result = fetch(Some(Arc::new([content.minecraft_version.into()]))).await;
                     tracker.add_count(1);
-                    if is_empty(&result) {
+                    if is_empty(&result) && !legacy::strict_target(content) {
                         tracker.add_total(1);
                         result = fetch(None).await;
                         is_wrong_version = true;
@@ -453,7 +515,7 @@ impl BackendState {
                     result?.0.first().map(|v| Arc::new(v.clone()))
                 } else {
                     let modrinth_loader = content.loader.as_modrinth_loader();
-                    let compatible = content.loader.compatible_modrinth_loaders();
+                    let compatible = content.loader.modrinth_candidates(&content.minecraft_version);
                     let loaders = if !compatible.is_empty() {
                         Some(Arc::from(compatible))
                     } else {
@@ -510,7 +572,7 @@ impl BackendState {
 
                         tracker.add_count(1);
                     }
-                    if not_found {
+                    if not_found && !legacy::strict_target(content) {
                         tracker.add_total(1);
 
                         result = self
@@ -532,7 +594,15 @@ impl BackendState {
                     tracker.set_finished(ProgressTrackerFinishType::from_err(not_found || result.is_err()));
                     drop(tracker);
 
-                    result?.0.first().map(|v| Arc::new(v.clone()))
+                    let versions = result?;
+                    // Prefer explicit Babric releases over historical Fabric-only candidates.
+                    let native = content.loader.ambiguous_modrinth_loader().and_then(|_| {
+                        versions
+                            .0
+                            .iter()
+                            .find(|v| v.loaders.as_deref().unwrap_or_default().contains(&modrinth_loader))
+                    });
+                    native.or_else(|| versions.0.first()).cloned().map(Arc::new)
                 };
 
                 drop(permit);
@@ -549,8 +619,12 @@ impl BackendState {
                     ));
                 }
 
-                let install_file =
-                    version.files.iter().find(|file| file.primary).unwrap_or(version.files.first().unwrap());
+                let install_file = version
+                    .files
+                    .iter()
+                    .find(|file| file.primary)
+                    .or(version.files.first())
+                    .ok_or(ContentInstallError::UnableToFindVersion)?;
 
                 let url = &install_file.url;
                 let sha1 = &install_file.hashes.sha1;
@@ -587,6 +661,8 @@ impl BackendState {
                 if is_wrong_loader && mod_summary.extra.is_strict_loader() && !loads_through_bridge(&mod_summary) {
                     return Err(ContentInstallError::UnableToFindVersion);
                 }
+
+                self.check_legacy_file(content, &version, &path, &mod_summary.extra).await?;
 
                 let dependencies = if install_dependencies {
                     if let Some(dependencies) = &version.dependencies {
@@ -653,9 +729,12 @@ impl BackendState {
                     {
                         for loader in loaders.iter() {
                             let folder_from_loader = match loader {
-                                ModrinthLoader::Fabric | ModrinthLoader::Forge | ModrinthLoader::NeoForge => {
-                                    Some(ContentFolder::Mods)
-                                },
+                                ModrinthLoader::Fabric
+                                | ModrinthLoader::Forge
+                                | ModrinthLoader::NeoForge
+                                | ModrinthLoader::Babric
+                                | ModrinthLoader::Ornithe
+                                | ModrinthLoader::LegacyFabric => Some(ContentFolder::Mods),
                                 ModrinthLoader::Minecraft => Some(ContentFolder::ResourcePacks),
                                 ModrinthLoader::Iris | ModrinthLoader::Optifine => Some(ContentFolder::Shaders),
                                 ModrinthLoader::Canvas => Some(ContentFolder::ResourcePacks),
@@ -681,8 +760,9 @@ impl BackendState {
                 // datapack build stays a datapack, and a non-pack file installed onto a Paper
                 // server (a universal jar with a plugin descriptor, say) goes to its plugins.
                 let install_path = match install_path {
-                    InstancePath::InContentFolder { path, .. } if datapack_build => {
-                        InstancePath::InContentFolder { folder: ContentFolder::Datapacks, path }
+                    InstancePath::InContentFolder { path, .. } if datapack_build => InstancePath::InContentFolder {
+                        folder: ContentFolder::Datapacks,
+                        path,
                     },
                     InstancePath::InContentFolder { path, .. }
                         if content.loader == Loader::Paper
@@ -691,7 +771,10 @@ impl BackendState {
                                 ContentType::ResourcePack | ContentType::ShaderPack | ContentType::Datapack
                             ) =>
                     {
-                        InstancePath::InContentFolder { folder: ContentFolder::Plugins, path }
+                        InstancePath::InContentFolder {
+                            folder: ContentFolder::Plugins,
+                            path,
+                        }
                     },
                     other => other,
                 };
@@ -723,7 +806,11 @@ impl BackendState {
 
                 let mod_loader_type = match content.loader {
                     Loader::Vanilla | Loader::Paper => None,
-                    Loader::Fabric => Some(CurseforgeModLoaderType::Fabric as u32),
+                    Loader::Fabric
+                    | Loader::Babric
+                    | Loader::OrnitheFabric
+                    | Loader::OrnitheQuilt
+                    | Loader::LegacyFabric => Some(CurseforgeModLoaderType::Fabric as u32),
                     Loader::Forge => Some(CurseforgeModLoaderType::Forge as u32),
                     Loader::NeoForge => Some(CurseforgeModLoaderType::NeoForge as u32),
                 };
@@ -788,7 +875,7 @@ impl BackendState {
 
                     tracker.add_count(1);
                 }
-                if not_found {
+                if not_found && !legacy::strict_target(content) {
                     tracker.add_total(1);
 
                     result = self
@@ -872,6 +959,7 @@ impl BackendState {
                     return Err(ContentInstallError::UnableToFindVersion);
                 }
 
+                legacy::check_curseforge(content, &mod_summary.extra, file)?;
                 let dependencies = if install_dependencies {
                     file.dependencies
                         .iter()
@@ -913,7 +1001,10 @@ impl BackendState {
                                 ContentType::ResourcePack | ContentType::ShaderPack | ContentType::Datapack
                             ) =>
                     {
-                        InstancePath::InContentFolder { folder: ContentFolder::Plugins, path }
+                        InstancePath::InContentFolder {
+                            folder: ContentFolder::Plugins,
+                            path,
+                        }
                     },
                     other => other,
                 };
@@ -956,6 +1047,55 @@ impl BackendState {
                     .download_file_into_library(&modal_action, name, url, *sha1, size, Some(source), download_meta)
                     .await?;
 
+                if legacy::needs_check(content, &mod_summary.extra)
+                    && let ContentSource::ModrinthProject { project_id } = &content_file.content_source
+                {
+                    // Version changes and updates arrive as URLs. Resolve the actual file, since
+                    // a project can publish multiple sets of mappings for the same game.
+                    let versions = self
+                        .meta
+                        .fetch(ModrinthProjectVersionsMetadataItem(ModrinthProjectVersionsRequest {
+                            project_id: project_id.clone(),
+                            game_versions: Some([content.minecraft_version.into()].into()),
+                            loaders: None,
+                        }))
+                        .await?;
+                    let hash = hex::encode(sha1);
+                    let version = versions
+                        .0
+                        .iter()
+                        .find(|v| v.files.iter().any(|f| *f.hashes.sha1 == hash))
+                        .ok_or(ContentInstallError::UnableToFindVersion)?;
+                    self.check_legacy_file(content, version, &path, &mod_summary.extra).await?;
+                }
+
+                if legacy::needs_check(content, &mod_summary.extra)
+                    && let ContentSource::CurseforgeProject { project_id } = &content_file.content_source
+                {
+                    let files = self
+                        .meta
+                        .fetch(CurseforgeGetModFilesMetadataItem(&CurseforgeGetModFilesRequest {
+                            mod_id: *project_id,
+                            game_version: Some(content.minecraft_version),
+                            mod_loader_type: None,
+                            release_types: None,
+                            page_size: None,
+                        }))
+                        .await?;
+                    let hash = hex::encode(sha1);
+                    let file = files
+                        .data
+                        .iter()
+                        .find(|file| {
+                            file.mod_id == *project_id
+                                && file
+                                    .hashes
+                                    .iter()
+                                    .any(|h| h.algo == CurseforgeHashAlgo::Sha1 && h.value.eq_ignore_ascii_case(&hash))
+                        })
+                        .ok_or(ContentInstallError::UnableToFindVersion)?;
+                    legacy::check_curseforge(content, &mod_summary.extra, file)?;
+                }
                 let url = url.clone();
                 let install_path =
                     resolve_install_path(content_file.path.clone(), &mod_summary, move || url_to_filename(&*url))?;
@@ -1052,6 +1192,14 @@ impl BackendState {
                 }
             },
         };
+
+        if legacy::strict_target(content)
+            && content.loader == Loader::Paper
+            && matches!(content_install_file.mod_summary.extra, ContentType::BukkitPlugin)
+            && !matches!(content_file.download, ContentDownload::File { .. })
+        {
+            legacy::check_beta_bukkit(&content_install_file.from).await?;
+        }
 
         if let Some(installed_content_ids) = installed_content_ids
             && let Some(id) = &content_install_file.mod_summary.id

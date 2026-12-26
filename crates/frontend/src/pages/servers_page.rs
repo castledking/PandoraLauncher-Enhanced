@@ -32,7 +32,6 @@ use crate::{
 };
 
 pub struct ServersPage {
-    data: DataEntities,
     server_table: Entity<TableState<InstanceList>>,
     view_dropdown: Entity<SelectState<NamedDropdown<ViewMode>>>,
 }
@@ -62,21 +61,13 @@ impl ServersPage {
         .detach();
 
         Self {
-            data: data.clone(),
             server_table,
             view_dropdown,
         }
     }
 
     fn open_create(&self, window: &mut Window, cx: &mut App) {
-        crate::modals::create_server::open_create_server(
-            self.data.metadata.clone(),
-            self.data.instances.clone(),
-            self.data.backend_handle.clone(),
-            None,
-            window,
-            cx,
-        );
+        InstanceList::open_create(&self.server_table, window, cx);
     }
 }
 
@@ -105,11 +96,18 @@ impl Page for ServersPage {
 
 impl Render for ServersPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.server_table.read(cx).delegate().is_empty() {
-            return render_empty_state(cx).into_any_element();
+        let view = InterfaceConfig::get(cx).servers_view_mode;
+        let background = || InstanceList::creation_background(&self.server_table, px(0.));
+        if self.server_table.read(cx).delegate().show_empty_state(view, cx) {
+            return div()
+                .relative()
+                .size_full()
+                .child(background())
+                .child(render_empty_state(cx))
+                .into_any_element();
         }
 
-        match InterfaceConfig::get(cx).servers_view_mode {
+        match view {
             ViewMode::Cards => {
                 let (total, running) = self.server_table.read(cx).delegate().summary();
                 let header = h_flex()
@@ -120,7 +118,17 @@ impl Render for ServersPage {
 
                 let cards = self.server_table.update(cx, |table, cx| table.delegate().render_cards(cx));
 
-                v_flex().size_full().p_4().gap_3().child(header).child(cards).into_any_element()
+                v_flex()
+                    .relative()
+                    .w_full()
+                    .min_h_full()
+                    .flex_shrink_0()
+                    .p_4()
+                    .gap_3()
+                    .child(background())
+                    .child(header)
+                    .child(cards)
+                    .into_any_element()
             },
             view => InstanceList::render_table(&self.server_table, view, cx),
         }
@@ -285,6 +293,7 @@ fn render_empty_state(cx: &mut Context<ServersPage>) -> impl IntoElement {
             )
             .child(
                 Button::new("create_first_server")
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .success()
                     .large()
                     .icon(PandoraIcon::Plus)

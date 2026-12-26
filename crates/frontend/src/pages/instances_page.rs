@@ -1,4 +1,3 @@
-use bridge::handle::BackendHandle;
 use gpui::{prelude::*, *};
 use gpui_component::{
     IndexPath,
@@ -15,7 +14,7 @@ use crate::{
         instance_list::InstanceList,
         named_dropdown::{NamedDropdown, NamedDropdownItem},
     },
-    entity::{DataEntities, instance::InstanceEntries, metadata::FrontendMetadata},
+    entity::DataEntities,
     icon::PandoraIcon,
     interface_config::{InterfaceConfig, ViewMode},
     pages::page::Page,
@@ -24,11 +23,6 @@ use crate::{
 pub struct InstancesPage {
     instance_table: Entity<TableState<InstanceList>>,
     view_dropdown: Entity<SelectState<NamedDropdown<ViewMode>>>,
-
-    metadata: Entity<FrontendMetadata>,
-    instances: Entity<InstanceEntries>,
-
-    backend_handle: BackendHandle,
 }
 
 impl InstancesPage {
@@ -59,9 +53,6 @@ impl InstancesPage {
         Self {
             instance_table,
             view_dropdown,
-            metadata: data.metadata.clone(),
-            instances: data.instances.clone(),
-            backend_handle: data.backend_handle.clone(),
         }
     }
 }
@@ -73,14 +64,7 @@ impl Page for InstancesPage {
             .icon(PandoraIcon::Plus)
             .label(t::instance::create())
             .on_click(cx.listener(|this, _, window, cx| {
-                crate::modals::create_instance::open_create_instance(
-                    this.metadata.clone(),
-                    this.instances.clone(),
-                    this.backend_handle.clone(),
-                    None,
-                    window,
-                    cx,
-                );
+                InstanceList::open_create(&this.instance_table, window, cx);
             }));
         // wrapping in div makes it not take up the full space of the titlebar
         let select_view =
@@ -102,7 +86,15 @@ impl Render for InstancesPage {
         match InterfaceConfig::get(cx).instances_view_mode {
             ViewMode::Cards => {
                 let cards = self.instance_table.update(cx, |table, cx| table.delegate().render_cards(cx));
-                div().size_full().p_4().child(cards).into_any_element()
+                div()
+                    .relative()
+                    .w_full()
+                    .min_h_full()
+                    .flex_shrink_0()
+                    .p_4()
+                    .child(InstanceList::creation_background(&self.instance_table, px(0.)))
+                    .child(cards)
+                    .into_any_element()
             },
             view => InstanceList::render_table(&self.instance_table, view, cx),
         }

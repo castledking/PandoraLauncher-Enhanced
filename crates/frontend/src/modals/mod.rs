@@ -2,6 +2,7 @@ pub mod accounts;
 pub mod associate_source;
 pub mod change_version;
 pub mod content_label;
+pub mod create_group;
 pub mod create_instance;
 pub mod create_server;
 pub mod curseforge_install;

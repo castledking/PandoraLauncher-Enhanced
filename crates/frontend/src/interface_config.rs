@@ -173,6 +173,20 @@ pub struct InterfaceConfig {
     pub hytale_add_source: HytaleAddSource,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_group_order: Vec<Arc<str>>,
+    /// Explicitly created groups survive without members. Ordering alone can
+    /// contain stale names of groups that used to be populated.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    saved_instance_groups: Vec<Arc<str>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    saved_server_groups: Vec<Arc<str>>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_groups_closed: FxHashSet<SharedString>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -823,6 +837,8 @@ impl Default for InterfaceConfig {
             hytale_servers_view_mode: Default::default(),
             hytale_add_source: Default::default(),
             instance_group_order: Vec::new(),
+            saved_instance_groups: Vec::new(),
+            saved_server_groups: Vec::new(),
             instance_groups_closed: Default::default(),
             server_group_order: Vec::new(),
             server_groups_closed: Default::default(),
@@ -925,6 +941,42 @@ impl ViewMode {
 }
 
 impl InterfaceConfig {
+    pub fn saved_groups(&self, kind: InstanceKind) -> &[Arc<str>] {
+        match kind {
+            InstanceKind::Client => &self.saved_instance_groups,
+            InstanceKind::DedicatedServer => &self.saved_server_groups,
+        }
+    }
+
+    pub fn save_group(&mut self, kind: InstanceKind, name: SharedString) {
+        self.forget_group(kind, &name);
+        let (groups, order) = match kind {
+            InstanceKind::Client => (&mut self.saved_instance_groups, &mut self.instance_group_order),
+            InstanceKind::DedicatedServer => (&mut self.saved_server_groups, &mut self.server_group_order),
+        };
+        let name: Arc<str> = name.into();
+        groups.push(name.clone());
+        order.push(name);
+    }
+
+    pub fn forget_group(&mut self, kind: InstanceKind, name: &SharedString) {
+        let (groups, order, closed) = match kind {
+            InstanceKind::Client => (
+                &mut self.saved_instance_groups,
+                &mut self.instance_group_order,
+                &mut self.instance_groups_closed,
+            ),
+            InstanceKind::DedicatedServer => (
+                &mut self.saved_server_groups,
+                &mut self.server_group_order,
+                &mut self.server_groups_closed,
+            ),
+        };
+        groups.retain(|group| **group != **name);
+        order.retain(|group| **group != **name);
+        closed.remove(name);
+    }
+
     pub fn manual_order(&self, kind: InstanceKind) -> &[SharedString] {
         match kind {
             InstanceKind::Client => &self.instance_card_order,
@@ -1093,6 +1145,23 @@ pub fn migrate_instance_group(instance_id: InstanceID, backend_handle: &BackendH
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_groups_survive_restart_and_are_scoped_to_their_page() {
+        use InstanceKind::*;
+        let mut config: InterfaceConfig = serde_json::from_str(r#"{"instance_group_order":["stale"]}"#).unwrap();
+        assert!(config.saved_groups(Client).is_empty());
+        config.save_group(Client, "Friends".into());
+        config.save_group(DedicatedServer, "Friends".into());
+        config.instance_groups_closed.insert("Friends".into());
+        let mut restored: InterfaceConfig = serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert_eq!(restored.saved_groups(Client), &[Arc::<str>::from("Friends")]);
+        restored.forget_group(Client, &"Friends".into());
+        assert!(restored.saved_groups(Client).is_empty());
+        assert!(restored.instance_groups_closed.is_empty());
+        assert_eq!(restored.saved_groups(DedicatedServer), &[Arc::<str>::from("Friends")]);
+        assert_eq!(restored.server_group_order, restored.saved_groups(DedicatedServer));
+    }
 
     #[test]
     fn list_densities_and_manual_orders_are_independent_and_survive_restart() {

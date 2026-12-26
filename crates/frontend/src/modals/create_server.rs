@@ -28,7 +28,6 @@ use crate::{
         metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState},
     },
     icon::PandoraIcon,
-    interface_config::InterfaceConfig,
     pages::{instances_page::VersionList, servers_page::platform_icon},
 };
 
@@ -226,23 +225,7 @@ impl CreateServerModalState {
         let group_input_state =
             cx.new(|cx| InputState::new(window, cx).placeholder(t::server::create::group_placeholder()));
 
-        let existing_groups = instances
-            .read(cx)
-            .entries
-            .values()
-            .filter_map(|entry| entry.read(cx).configuration.group.clone())
-            .collect::<rustc_hash::FxHashSet<_>>();
-        let mut existing_groups = existing_groups.into_iter().map(SharedString::from).collect::<Vec<_>>();
-        let server_ordering = &InterfaceConfig::get(cx).server_group_order;
-        let instance_ordering = &InterfaceConfig::get(cx).instance_group_order;
-        existing_groups.sort_by_cached_key(|group_name| {
-            server_ordering
-                .iter()
-                .position(|ordering_name| &**ordering_name == group_name.as_str())
-                .or_else(|| instance_ordering.iter().position(|ordering_name| &**ordering_name == group_name.as_str()))
-                .map(|v| v + 1)
-                .unwrap_or(0)
-        });
+        let existing_groups = instances.read(cx).group_names(schema::game::InstanceKind::DedicatedServer, cx);
 
         let versions =
             FrontendMetadata::request(&metadata, bridge::meta::MetadataRequest::MinecraftVersionManifest, cx);

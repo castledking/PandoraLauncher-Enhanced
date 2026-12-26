@@ -10,6 +10,7 @@ use crate::interface_config::InterfaceConfig;
 
 /// Confirms deleting every instance in a group, naming each one so nothing goes by surprise.
 pub fn open_delete_group(
+    kind: schema::game::InstanceKind,
     group_name: SharedString,
     members: Vec<(InstanceID, SharedString)>,
     backend_handle: BackendHandle,
@@ -34,7 +35,7 @@ pub fn open_delete_group(
                 for (id, _) in &members {
                     backend_handle.send(MessageToBackend::DeleteInstance { id: *id });
                 }
-                forget_group(&group_name, cx);
+                InterfaceConfig::get_mut(cx).forget_group(kind, &group_name);
                 window.close_all_dialogs(cx);
             }
         });
@@ -47,14 +48,4 @@ pub fn open_delete_group(
                 .child(delete),
         )
     });
-}
-
-/// Drops a group's ordering and collapsed state, so a group made later under the same name starts
-/// out fresh rather than inheriting them.
-pub fn forget_group(group_name: &SharedString, cx: &mut App) {
-    let config = InterfaceConfig::get_mut(cx);
-    config.instance_group_order.retain(|name| **name != **group_name);
-    config.instance_groups_closed.remove(group_name);
-    config.server_group_order.retain(|name| **name != **group_name);
-    config.server_groups_closed.remove(group_name);
 }

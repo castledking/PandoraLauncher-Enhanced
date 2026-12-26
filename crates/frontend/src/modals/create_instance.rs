@@ -94,22 +94,7 @@ impl CreateInstanceModalState {
             })
             .collect();
 
-        let existing_groups = {
-            let mut seen = rustc_hash::FxHashSet::default();
-            let mut groups = Vec::new();
-            for (_, entry) in instances.read(cx).entries.iter() {
-                if let Some(group) = entry.read(cx).configuration.group.clone()
-                    && seen.insert(group.clone())
-                {
-                    groups.push(SharedString::from(group));
-                }
-            }
-            let ordering = &InterfaceConfig::get(cx).instance_group_order;
-            groups.sort_by_cached_key(|group| {
-                ordering.iter().position(|name| &**name == group.as_str()).map(|v| v + 1).unwrap_or(0)
-            });
-            groups
-        };
+        let existing_groups = instances.read(cx).group_names(schema::game::InstanceKind::Client, cx);
 
         let group_input_state = cx.new(|cx| {
             let mut state = InputState::new(window, cx).placeholder(t::server::create::group_placeholder());

@@ -25,6 +25,27 @@ pub struct InstanceEntries {
 }
 
 impl InstanceEntries {
+    pub fn group_names(&self, kind: InstanceKind, cx: &App) -> Vec<SharedString> {
+        let config = InterfaceConfig::get(cx);
+        let mut names = indexmap::IndexSet::new();
+        for entry in self.entries.values() {
+            let entry = entry.read(cx);
+            if entry.configuration.is_for(GameId::Minecraft, kind)
+                && let Some(group) = &entry.configuration.group
+            {
+                names.insert(group.clone());
+            }
+        }
+        names.extend(config.saved_groups(kind).iter().cloned());
+        let order = match kind {
+            InstanceKind::Client => &config.instance_group_order,
+            InstanceKind::DedicatedServer => &config.server_group_order,
+        };
+        let mut names: Vec<_> = names.into_iter().collect();
+        names.sort_by_cached_key(|name| order.iter().position(|group| group == name));
+        names.into_iter().map(SharedString::from).collect()
+    }
+
     pub fn add(
         entity: &Entity<Self>,
         id: InstanceID,

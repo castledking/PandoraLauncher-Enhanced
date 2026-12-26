@@ -6,7 +6,7 @@ use gpui_component::{
     ActiveTheme, Icon, Sizable, StyledExt,
     button::{Button, ButtonVariants},
     h_flex,
-    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
     separator::Separator,
     table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
     v_flex,
@@ -216,8 +216,55 @@ impl InstanceList {
         table.clear_selection(cx);
     }
 
-    pub fn is_empty(&self) -> bool {
+    pub fn show_empty_state(&self, view: ViewMode, cx: &App) -> bool {
         self.items.is_empty()
+            && (view != ViewMode::Cards || InterfaceConfig::get(cx).saved_groups(self.kind).is_empty())
+    }
+
+    pub fn open_create(table: &Entity<TableState<Self>>, window: &mut Window, cx: &mut App) {
+        let list = table.read(cx).delegate();
+        let data = &list.data;
+        let metadata = data.metadata.clone();
+        let instances = data.instances.clone();
+        let backend = data.backend_handle.clone();
+        match list.kind {
+            InstanceKind::Client => {
+                modals::create_instance::open_create_instance(metadata, instances, backend, None, window, cx)
+            },
+            InstanceKind::DedicatedServer => {
+                modals::create_server::open_create_server(metadata, instances, backend, None, window, cx)
+            },
+        }
+    }
+
+    /// Paint this layer first so cards and group headers can consume right-clicks.
+    pub fn creation_background(table: &Entity<TableState<Self>>, top: Pixels) -> impl IntoElement + use<> {
+        let table = table.clone();
+        div()
+            .id(("creation-background", table.entity_id()))
+            .absolute()
+            .inset_0()
+            .top(top)
+            .context_menu(move |menu, _, cx| {
+                let table = table.clone();
+                let list = table.read(cx).delegate();
+                let kind = list.kind;
+                let instances = list.data.instances.clone();
+                let label = match kind {
+                    InstanceKind::Client => t::instance::new(),
+                    InstanceKind::DedicatedServer => t::server::create::title(),
+                };
+                menu.item(PopupMenuItem::new(label).icon(PandoraIcon::Plus).on_click(move |_, window, cx| {
+                    Self::open_create(&table, window, cx);
+                }))
+                .item(
+                    PopupMenuItem::new(t::instance::group::new()).icon(PandoraIcon::Folder).on_click(
+                        move |_, window, cx| {
+                            modals::create_group::open(kind, instances.clone(), window, cx);
+                        },
+                    ),
+                )
+            })
     }
 
     pub fn summary(&self) -> (usize, usize) {
@@ -228,10 +275,15 @@ impl InstanceList {
     }
 
     pub fn render_table(table: &Entity<TableState<Self>>, view: ViewMode, cx: &App) -> AnyElement {
-        DataTable::new(table)
-            .with_size(view.row_height(cx))
-            .bordered(false)
-            .scrollbar_visible(true, true)
+        let list = table.read(cx).delegate();
+        let height = view.row_height(cx);
+        // The table has one header row and fills the unused space with placeholder rows.
+        let top = height * (list.items.len() + 1) as f32;
+        div()
+            .relative()
+            .size_full()
+            .child(Self::creation_background(table, top))
+            .child(DataTable::new(table).with_size(height).bordered(false).scrollbar_visible(true, true))
             .into_any_element()
     }
 
@@ -242,6 +294,9 @@ impl InstanceList {
         for item in &self.items {
             members.entry(item.configuration.group.clone()).or_default().push(item);
         }
+        for group in InterfaceConfig::get(cx).saved_groups(self.kind) {
+            members.entry(Some(group.clone())).or_default();
+        }
         let mut menus = FxHashMap::default();
         let mut by_group = IndexMap::<Option<Arc<str>>, Vec<AnyElement>>::default();
         for (group, items) in members {
@@ -250,13 +305,16 @@ impl InstanceList {
                 menus.insert(
                     group.clone(),
                     GroupMenu {
+                        kind: self.kind,
                         members,
                         backend_handle: self.data.backend_handle.clone(),
                     },
                 );
             }
-            let cards =
-                items.into_iter().map(|item| self.render_card(item, cx, bg_opacity).into_any_element()).collect();
+            let cards = items
+                .into_iter()
+                .map(|item| self.render_card(item, cx, bg_opacity).into_any_element())
+                .collect();
             by_group.insert(group, cards);
         }
 
@@ -415,6 +473,7 @@ impl InstanceList {
                 h_flex()
                     .pb_1()
                     .gap_2()
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .drag_over(move |style, drag: &CardDragInfo, _, cx| {
                         if drag.is_server == is_server {
                             style.bg(cx.theme().primary.opacity(0.12)).rounded(cx.theme().radius)
@@ -522,6 +581,7 @@ impl InstanceList {
         };
         let display_name = item.display_name();
         card.cursor_grab()
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_drag(drag_info, move |_, _, _, cx| {
                 cx.new(|_| SimpleDragPreview {
                     name: display_name.clone(),
@@ -845,12 +905,20 @@ fn preset_position(item: &InstanceEntry) -> usize {
 /// The actions on a group's header menu, over the instances in it.
 #[derive(Clone)]
 struct GroupMenu {
+    kind: InstanceKind,
     members: Vec<(bridge::instance::InstanceID, SharedString)>,
     backend_handle: bridge::handle::BackendHandle,
 }
 
 impl GroupMenu {
     fn build(&self, menu: PopupMenu, group_name: SharedString) -> PopupMenu {
+        let kind = self.kind;
+        if self.members.is_empty() {
+            return menu.item(delete_menu_item(t::instance::group::delete()).on_click(move |_, window, cx| {
+                InterfaceConfig::get_mut(cx).forget_group(kind, &group_name);
+                window.refresh();
+            }));
+        }
         menu.item(PopupMenuItem::new(t::instance::group::ungroup()).on_click({
             let menu = self.clone();
             let group_name = group_name.clone();
@@ -861,7 +929,7 @@ impl GroupMenu {
                         group: "".into(),
                     });
                 }
-                modals::delete_group::forget_group(&group_name, cx);
+                InterfaceConfig::get_mut(cx).forget_group(kind, &group_name);
             }
         }))
         .separator()
@@ -869,6 +937,7 @@ impl GroupMenu {
             let menu = self.clone();
             move |_, window, cx| {
                 modals::delete_group::open_delete_group(
+                    kind,
                     group_name.clone(),
                     menu.members.clone(),
                     menu.backend_handle.clone(),

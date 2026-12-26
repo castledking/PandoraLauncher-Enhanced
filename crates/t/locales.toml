@@ -2126,6 +2126,18 @@ sv = "Visa"
 ru = "Подробнее"
 fr = "Afficher"
 it = "Visualizza"
+[instance.group.new]
+en = "New Group"
+[instance.group.name]
+en = "Group name"
+[instance.group.create]
+en = "Create Group"
+[instance.group.invalid]
+en = "Enter a group name other than “No Group”."
+[instance.group.duplicate]
+en = "A group with that name already exists."
+[instance.group.created]
+en = "Group created. Switch to Cards to manage groups."
 [instance.group.ungroup]
 en = "Ungroup"
 [instance.group.delete]

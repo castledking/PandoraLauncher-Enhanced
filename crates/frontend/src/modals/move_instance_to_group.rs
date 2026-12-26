@@ -8,9 +8,8 @@ use gpui_component::{
     input::{Input, InputState},
     v_flex,
 };
-use rustc_hash::FxHashSet;
 
-use crate::{entity::instance::InstanceEntries, interface_config::InterfaceConfig};
+use crate::entity::instance::InstanceEntries;
 
 struct MoveInstanceToGroupModalState {
     instance_id: InstanceID,
@@ -33,28 +32,12 @@ impl MoveInstanceToGroupModalState {
 
         let title = format!("Move \"{}\" to Group", instance_name);
 
-        let existing_groups = instances
-            .read(cx)
+        let entries = instances.read(cx);
+        let existing_groups = entries
             .entries
-            .values()
-            .filter_map(|entry| entry.read(cx).configuration.group.clone())
-            .collect::<FxHashSet<_>>();
-
-        let mut existing_groups = existing_groups.into_iter().map(SharedString::from).collect::<Vec<_>>();
-        let instance_ordering = &InterfaceConfig::get(cx).instance_group_order;
-        let server_ordering = &InterfaceConfig::get(cx).server_group_order;
-        existing_groups.sort_by_cached_key(|group_name| {
-            server_ordering
-                .iter()
-                .position(|ordering_name| &**ordering_name == group_name.as_str())
-                .or_else(|| {
-                    instance_ordering
-                        .iter()
-                        .position(|ordering_name| &**ordering_name == group_name.as_str())
-                })
-                .map(|v| v + 1)
-                .unwrap_or(0)
-        });
+            .get(&instance_id)
+            .map(|entry| entries.group_names(entry.read(cx).configuration.kind(), cx))
+            .unwrap_or_default();
 
         Self {
             instance_id,

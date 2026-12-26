@@ -27,6 +27,7 @@ use crate::{
     cape_library::{self, LastSaved, SavedCape},
     component::{
         cape_view::CapeView,
+        file_drop,
         player_model::{DEFAULT_YAW, PlayerModel, PlayerModelState},
     },
     entity::DataEntities,
@@ -663,25 +664,29 @@ impl Render for CapesPage {
                 .children(shelves.map(|(_, title)| Tab::new().label(title)))
                 .on_click(cx.listener(move |this, index: &usize, _, cx| this.show_shelf(shelves[*index].0, cx)))
         });
-        h_flex().size_full().p_4().gap_4().overflow_hidden().child(self.render_preview(cx)).child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .gap_3()
-                .children(tabs)
-                .child(h_flex().gap_2().flex_wrap().children(buttons))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .drag_over(|style, _: &ExternalPaths, _, cx| style.bg(cx.theme().accent.opacity(0.5)))
-                        .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                            this.add_files(paths.paths(), window, cx);
-                        }))
-                        .child(div().size_full().child(capes).overflow_y_scrollbar()),
-                ),
-        )
+        file_drop::take_pictures(h_flex(), &self.data, cx.listener(Self::add_files))
+            .relative()
+            .size_full()
+            .p_4()
+            .gap_4()
+            .overflow_hidden()
+            .child(self.render_preview(cx))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .gap_3()
+                    .children(tabs)
+                    .child(h_flex().gap_2().flex_wrap().children(buttons))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .child(div().size_full().child(capes).overflow_y_scrollbar()),
+                    ),
+            )
+            .children(file_drop::picture_hint(t::capes::library::drop_hint(), cx))
     }
 }

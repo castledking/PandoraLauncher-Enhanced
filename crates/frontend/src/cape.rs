@@ -54,6 +54,17 @@ fn has_nothing_below(picture: &RgbaImage) -> bool {
     (0..22).all(|x| (17..32).all(|y| unused(x, y)))
 }
 
+/// Whether a picture is a skin rather than a cape. Those without a second layer are as large as a
+/// cape, but have a leg where that has nothing.
+pub fn is_skin(png: &[u8]) -> bool {
+    if is_from_pandora(png) {
+        return false;
+    }
+    image::load_from_memory_with_format(png, ImageFormat::Png).is_ok_and(|picture| {
+        matches!((picture.width(), picture.height()), (WIDTH, 32 | 64)) && !has_nothing_below(&picture.into_rgba8())
+    })
+}
+
 /// How many frames there's room for in a cape this wide, those of its overlay included.
 pub fn most_frames(width: u32) -> usize {
     (MAX_PIXELS / (width * width / 2).max(1)).min(MAX_FRAMES) as usize
@@ -421,6 +432,32 @@ pub mod tests {
         assert_eq!((colors(&cape.frames), colors(&cape.overlay)), (vec![RED, GREEN], vec![BLUE]));
         assert_eq!(cape.frames[1].picture.dimensions(), (128, 64));
         assert_eq!(cape.overlay[0].duration, DEFAULT_DURATION, "for one that doesn't say");
+    }
+
+    #[test]
+    fn skins_are_told_from_capes() {
+        let skin = include_bytes!("../../../assets/images/default_skin.png");
+        assert!(is_skin(skin));
+        let picture = image::load_from_memory(skin).unwrap().into_rgba8();
+        let png = |picture: &RgbaImage| {
+            let mut png = Cursor::new(Vec::new());
+            picture.write_to(&mut png, ImageFormat::Png).unwrap();
+            png.into_inner()
+        };
+        // Without a second layer it's as large as a cape
+        let old = image::imageops::crop_imm(&picture, 0, 0, 64, 32).to_image();
+        assert!(is_skin(&png(&old)));
+
+        // With the cape and its wings drawn on it, and two frames of that
+        let cape_like = |frames: u32| {
+            let drawn = |x: u32, y: u32| (x < 22 && y < 17) || ((22..46).contains(&x) && y < 22);
+            RgbaImage::from_fn(64, 32 * frames, |x, y| Rgba(if drawn(x, y % 32) { RED } else { [0; 4] }))
+        };
+        assert!(!is_skin(&png(&cape_like(1))));
+        assert!(!is_skin(&png(&cape_like(2))));
+        assert!(!is_skin(&cape(Some(r#"{"version":1,"frames":2}"#), 64, &[RED, GREEN])));
+        assert!(!is_skin(&png(&RgbaImage::new(128, 128))));
+        assert!(!is_skin(b"not a picture"));
     }
 
     #[test]

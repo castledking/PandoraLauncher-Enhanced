@@ -1,7 +1,9 @@
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 
 use crate::{
+    cape_library::{self, LastSaved, SkinOrCape},
     component::{
+        file_drop,
         player_model_widget::{OpenSkinEditor, PlayerModelWidget},
         shrinking_text::ShrinkingText,
     },
@@ -13,9 +15,10 @@ use crate::{
     png_render_cache::ImageTransformation,
     skin_renderer::determine_skin_variant,
     skin_thumbnail_cache::SkinThumbnailCache,
+    ui::PageType,
 };
 use bridge::{
-    message::{AccountCapesResult, AccountSkinResult, MessageToBackend, UrlOrFile},
+    message::{AccountCapesResult, AccountSkinResult, MessageToBackend, SkinDestination, UrlOrFile},
     modal_action::ModalAction,
 };
 use futures::FutureExt;
@@ -69,6 +72,16 @@ pub struct SkinsPage {
     hovering_skin_idx: Option<usize>,
 }
 
+/// What became of files that were dropped or picked.
+#[derive(Default)]
+struct AddedFiles {
+    skins: Vec<(PathBuf, UniqueBytes)>,
+    /// The name each was given and the file it's in.
+    capes: Vec<std::io::Result<(String, Arc<str>)>>,
+    /// Those that are neither.
+    others: Vec<PathBuf>,
+}
+
 pub static DEFAULT_SKIN: Lazy<UniqueBytes> =
     Lazy::new(|| UniqueBytes::new(include_bytes!("../../../../assets/images/default_skin.png")));
 
@@ -115,6 +128,85 @@ impl SkinsPage {
         self.player_model_widget.update(cx, |widget, cx| {
             widget.set_skin(cx, skin, variant);
         });
+    }
+
+    /// Selects a skin that isn't the account's, whose own may still be loading.
+    fn try_on(&mut self, skin: UniqueBytes, variant: SkinVariant, cx: &mut Context<Self>) {
+        self.select_skin(skin, variant, cx);
+        let account = self.data.accounts.read(cx).selected_account_uuid;
+        self.keep_selected_skin = account.is_some_and(|account| !self.account_skins.contains_key(&account));
+    }
+
+    /// Adds skins to the library, and capes to the one on the capes page.
+    fn add_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let folder = cape_library::folder(cx);
+        let read = cx.background_executor().spawn(async move {
+            let mut added = AddedFiles::default();
+            for path in paths {
+                match SkinOrCape::read(&path) {
+                    Some(SkinOrCape::Skin(skin)) => added.skins.push((path, skin)),
+                    Some(SkinOrCape::Cape(png)) => {
+                        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+                        let destination = SkinDestination::New {
+                            name: name.as_str().into(),
+                        };
+                        let saved = cape_library::save(&folder, &png, &destination);
+                        added.capes.push(saved.map(|file| (name, file)));
+                    },
+                    None => added.others.push(path),
+                }
+            }
+            added
+        });
+        cx.spawn_in(window, async move |page, cx| {
+            let added = read.await;
+            _ = page.update_in(cx, |page, window, cx| page.show_added(added, window, cx));
+        })
+        .detach();
+    }
+
+    fn show_added(&mut self, added: AddedFiles, window: &mut Window, cx: &mut Context<Self>) {
+        if let [(_, skin)] = added.skins.as_slice() {
+            let variant = determine_skin_variant(skin).unwrap_or(SkinVariant::Classic);
+            self.try_on(skin.clone(), variant, cx);
+            cx.notify();
+        }
+        for (path, _) in added.skins {
+            self.data.backend_handle.send(MessageToBackend::AddToSkinLibrary {
+                source: UrlOrFile::File { path },
+            });
+        }
+
+        // Before the capes' notifications, which go by themselves and would do so unseen under this one
+        let error = match added.others.as_slice() {
+            [] => None,
+            [path] => Some(t::skins::not_added::one(&path.file_name().unwrap_or_default().to_string_lossy())),
+            several => Some(t::skins::not_added::several(several.len())),
+        };
+        if let Some(error) = error {
+            window.push_notification(Notification::error(error).autohide(false), cx);
+        }
+
+        for saved in added.capes {
+            let notification = match saved {
+                Ok((name, file)) => {
+                    // They aren't on this page, so it has to say where they went
+                    let show = move |_: &mut Notification, _: &mut Window, cx: &mut Context<Notification>| {
+                        let file = file.clone();
+                        Button::new("show-cape").label(t::skins::show_cape()).on_click(cx.listener(
+                            move |notification, _, window, cx| {
+                                notification.dismiss(window, cx);
+                                cx.set_global(LastSaved(Some(file.clone())));
+                                crate::root::switch_page(PageType::Capes, &[], window, cx);
+                            },
+                        ))
+                    };
+                    Notification::success(t::capes::library::added(&name)).action(show).autohide(true)
+                },
+                Err(error) => Notification::error(t::skins::editor::save_failed(&error.to_string())).autohide(false),
+            };
+            window.push_notification(notification, cx);
+        }
     }
 
     fn select_cape(&mut self, id: Uuid, url: Arc<str>) {
@@ -230,9 +322,7 @@ impl Page for SkinsPage {
 impl Render for SkinsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some((skin, variant)) = crate::skin_editor::take_selected(cx) {
-            self.select_skin(skin, variant, cx);
-            let account = self.data.accounts.read(cx).selected_account_uuid;
-            self.keep_selected_skin = account.is_some_and(|account| !self.account_skins.contains_key(&account));
+            self.try_on(skin, variant, cx);
         }
 
         let config = InterfaceConfig::get(cx);
@@ -654,13 +744,7 @@ impl Render for SkinsPage {
                                             return;
                                         };
                                         _ = cx.update_window_entity(&entity, move |this, window, cx| match result {
-                                            Ok(Some(paths)) => {
-                                                for path in paths {
-                                                    this.data.backend_handle.send(MessageToBackend::AddToSkinLibrary {
-                                                        source: UrlOrFile::File { path },
-                                                    });
-                                                }
-                                            },
+                                            Ok(Some(paths)) => this.add_files(paths, window, cx),
                                             Ok(None) => {},
                                             Err(error) => {
                                                 let error = format!("{}", error);
@@ -909,22 +993,15 @@ impl Render for SkinsPage {
                 )
             })));
 
-        h_flex()
+        let add = cx.listener(|page, files: &[PathBuf], window, cx| page.add_files(files.to_vec(), window, cx));
+        file_drop::take_pictures(h_flex(), &self.data, add)
+            .relative()
+            .size_full()
             .p_4()
             .gap_4()
             .child(v_flex().gap_4().h_full().child(controls).child(self.player_model_widget.clone()))
-            .child(
-                library
-                    .overflow_y_scrollbar()
-                    .drag_over(|style, _: &ExternalPaths, _, cx| style.bg(cx.theme().accent.opacity(0.5)))
-                    .on_drop(cx.listener(|page, paths: &ExternalPaths, _window, _cx| {
-                        for path in paths.paths() {
-                            page.data.backend_handle.send(MessageToBackend::AddToSkinLibrary {
-                                source: UrlOrFile::File { path: path.clone() },
-                            });
-                        }
-                    })),
-            )
+            .child(library.overflow_y_scrollbar())
             .overflow_hidden()
+            .children(file_drop::picture_hint(t::skins::drop_hint(), cx))
     }
 }

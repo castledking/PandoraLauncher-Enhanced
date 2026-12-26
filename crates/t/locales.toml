@@ -5874,6 +5874,14 @@ sv = "Lägg till från fil"
 ru = "Добавить из файла"
 fr = "Ajouter à partir d'un fichier"
 it = "Aggiungi da file"
+[skins.drop_hint]
+en = "Add to your skins and capes"
+[skins.show_cape]
+en = "Show it"
+[skins.not_added.one]
+en = "${file: &str} isn't a skin or a cape. Skins are PNG images of 64x64 or 64x32 pixels."
+[skins.not_added.several]
+en = "${count: usize} of those files aren't skins or capes. Skins are PNG images of 64x64 or 64x32 pixels."
 [skins.select_skin]
 en = "Select Skin"
 tr = "Dış Görünüş Seç"
@@ -6335,6 +6343,8 @@ en = "Browse MinecraftCapes"
 en = "Opens its gallery in your browser. Download a cape there, then drop the file on this page."
 [capes.library.select]
 en = "Select capes, or a GIF or picture to make one of"
+[capes.library.drop_hint]
+en = "Add to your capes, or make one of it"
 [capes.library.empty]
 en = "The capes you make are kept here. Draw one, or drop a GIF or picture here to start with that."
 [capes.library.edit]

@@ -2,6 +2,7 @@
 //! dropped content once it lands in its folder.
 
 use std::{
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -10,7 +11,11 @@ use bridge::instance::{ContentFolder, InstanceID};
 use gpui::{prelude::*, *};
 use gpui_component::{ActiveTheme, Icon, v_flex};
 
-use crate::icon::PandoraIcon;
+use crate::{
+    entity::DataEntities,
+    icon::PandoraIcon,
+    modals::drop_install::{self, DropRequest},
+};
 
 /// A pending request to highlight and scroll to newly dropped content once its tab loads it.
 #[derive(Clone, Debug)]
@@ -52,8 +57,9 @@ pub fn clear_pending_reveal(cx: &mut App) {
     }
 }
 
-/// Whether the files being dragged are over an instance's or server's content, which shows its own
-/// hint, so the main window keeps its own out of the way. Set as the drag moves.
+/// Whether the files being dragged are over something that takes them itself, such as an instance's
+/// or server's content. It shows its own hint, so the main window keeps its own out of the way. Set
+/// as the drag moves.
 #[derive(Default)]
 pub struct FileDragOverContent(pub bool);
 
@@ -68,6 +74,54 @@ pub fn set_over_content(over: bool, window: &mut Window, cx: &mut App) {
         cx.set_global(FileDragOverContent(over));
         window.refresh();
     }
+}
+
+/// Whether a file is a picture, going by its name.
+fn is_picture(path: &Path) -> bool {
+    let Some(extension) = path.extension() else {
+        // Like the skins in the game's own files, unlike anything that could be installed
+        return path.is_file();
+    };
+    ["png", "apng", "gif", "webp", "jpg", "jpeg", "bmp"]
+        .iter()
+        .any(|kind| extension.eq_ignore_ascii_case(kind))
+}
+
+fn has_picture(paths: &ExternalPaths) -> bool {
+    paths.paths().iter().any(|path| is_picture(path))
+}
+
+/// Has a page take the files dropped on it when there are pictures among them. Any others are
+/// installed, just as if they were dropped elsewhere in the main window: GPUI drops what a page
+/// turns down with `can_drop`, instead of leaving it to the window.
+pub fn take_pictures<E: InteractiveElement>(
+    page: E,
+    data: &DataEntities,
+    take: impl Fn(&[PathBuf], &mut Window, &mut App) + 'static,
+) -> E {
+    let data = data.clone();
+    page.on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
+        let over = event.bounds.contains(&event.event.position) && has_picture(event.drag(cx));
+        set_over_content(over, window, cx);
+    })
+    .on_drop(move |files: &ExternalPaths, window, cx| {
+        set_over_content(false, window, cx);
+        if has_picture(files) {
+            take(files.paths(), window, cx);
+        } else {
+            let request = DropRequest {
+                files: files.paths().to_vec(),
+                target: None,
+                fallback_folder: None,
+            };
+            drop_install::handle_drop(request, &data, window, cx);
+        }
+    })
+}
+
+/// The hint for a page that takes pictures, while there are some over it.
+pub fn picture_hint(text: &'static str, cx: &App) -> Option<impl IntoElement> {
+    (cx.has_active_drag() && is_over_content(cx)).then(|| drop_overlay("picture-drop", text.into(), cx))
 }
 
 /// Laid over a drop target: an upload icon and what dropping there will do.
@@ -94,4 +148,21 @@ pub fn drop_overlay(id: &'static str, text: SharedString, cx: &App) -> impl Into
                 .child(Icon::new(PandoraIcon::Upload).size_12().text_color(theme.primary))
                 .child(div().text_xl().text_center().child(text)),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::is_picture;
+
+    #[test]
+    fn mods_are_installed() {
+        for picture in ["skin.png", "Cape.PNG", "dir/animated.gif"] {
+            assert!(is_picture(Path::new(picture)), "{picture}");
+        }
+        for other in ["sodium.jar", "pack.zip", "folder", ".png", "skin.png.disabled"] {
+            assert!(!is_picture(Path::new(other)), "{other}");
+        }
+    }
 }

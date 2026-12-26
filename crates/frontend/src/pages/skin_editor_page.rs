@@ -1,6 +1,12 @@
 //! Drawing a skin or a cape, laid out flat or straight on the player.
 
-use std::{cell::Cell, path::Path, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    cell::Cell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+    time::Instant,
+};
 
 use bridge::message::{MessageToBackend, SkinDestination};
 use gpui::{prelude::*, *};
@@ -18,7 +24,10 @@ use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
 use crate::{
     cape::Cape,
     cape_library,
-    component::player_model::{DEFAULT_PITCH, DEFAULT_YAW, PlayerModel, PlayerModelState},
+    component::{
+        file_drop::take_pictures,
+        player_model::{DEFAULT_PITCH, DEFAULT_YAW, PlayerModel, PlayerModelState},
+    },
     entity::DataEntities,
     interface_config::InterfaceConfig,
     pages::page::Page,
@@ -1480,7 +1489,7 @@ impl SkinEditorPage {
         let page = cx.entity().downgrade();
         let session = Cell::new(Some(session));
         let kind = self.kind;
-        skin_editor::when_discardable(kind, window, cx, move |window, cx| {
+        let start = move |window: &mut Window, cx: &mut App| {
             let Some(session) = session.take() else {
                 return;
             };
@@ -1492,7 +1501,10 @@ impl SkinEditorPage {
                     cx.notify();
                 }
             });
-        });
+        };
+        // It goes ahead at once when there's nothing to lose, but can't replace the page while that's
+        // the one calling this
+        window.defer(cx, move |window, cx| skin_editor::when_discardable(kind, window, cx, start));
     }
 
     fn load_file(&mut self, path: Arc<Path>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1941,7 +1953,13 @@ impl Render for SkinEditorPage {
             self.comparing = false;
         }
 
-        h_flex()
+        let open = cx.listener(|this, files: &[PathBuf], window, cx| {
+            if let Some(path) = files.first() {
+                this.load_file(path.as_path().into(), window, cx);
+            }
+        });
+        // Without a hint, which would cover the reference that pictures can be dropped on too
+        take_pictures(h_flex(), &self.data, open)
             .id("skin-editor")
             .key_context("SkinEditor")
             .track_focus(&self.focus)
@@ -1965,11 +1983,6 @@ impl Render for SkinEditorPage {
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.finish_drag(cx)))
             .on_mouse_up_out(MouseButton::Right, cx.listener(|this, _, _, cx| this.finish_drag(cx)))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(|this, _, _, cx| this.finish_drag(cx)))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                if let Some(path) = paths.paths().first() {
-                    this.load_file(path.as_path().into(), window, cx);
-                }
-            }))
             .child(self.render_tools(cx))
             .child(
                 v_flex()

@@ -16,7 +16,7 @@ use schema::unique_bytes::UniqueBytes;
 
 use crate::{
     FrontendDirectories,
-    cape::{Cape, CapePreview},
+    cape::{self, Cape, CapePreview},
     minecraft_capes::MOD_NAME,
     skin_editor::footage::Footage,
 };
@@ -91,6 +91,25 @@ pub fn from_file(file: &[u8]) -> Option<Cow<'_, [u8]>> {
         return Some(file.into());
     }
     Footage::read_cape(file).map(|cape| cape.to_png().into())
+}
+
+/// A file that can be added on the skins page.
+pub enum SkinOrCape {
+    Skin(UniqueBytes),
+    Cape(Vec<u8>),
+}
+
+impl SkinOrCape {
+    pub fn read(path: &Path) -> Option<Self> {
+        if fs::metadata(path).ok()?.len() > MAX_FILE_SIZE {
+            return None;
+        }
+        let file = fs::read(path).ok()?;
+        if cape::is_skin(&file) {
+            return Some(Self::Skin(UniqueBytes::new(&file)));
+        }
+        from_file(&file).map(|cape| Self::Cape(cape.into_owned()))
+    }
 }
 
 /// Writes a cape into the folder, and returns the name of its file.

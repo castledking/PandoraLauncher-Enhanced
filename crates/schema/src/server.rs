@@ -3,7 +3,56 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use ustr::Ustr;
 
-use crate::{loader::Loader, modrinth::ModrinthLoader};
+use crate::{loader::Loader, modrinth::ModrinthLoader, version_manifest::MinecraftVersionType};
+
+/// The one version Project Poseidon runs.
+pub const POSEIDON_VERSION: &str = "b1.7.3";
+
+/// A Minecraft version as numbers, to tell which came first: "1.7.10" is `(1, 7, 10)` and "26.4" is
+/// `(26, 4, 0)`. Betas and alphas come before 1.0, with "b1.7.3" as `(0, 7, 3)`, and a snapshot
+/// counts as newer than everything, since old ones aren't offered for servers.
+pub fn version_order(version: &str) -> (u32, u32, u32) {
+    if version.starts_with('a') {
+        return (0, 0, 0);
+    }
+    let beta = version.strip_prefix('b');
+    let mut parts = beta.unwrap_or(version).split(|c: char| !c.is_ascii_alphanumeric()).map(|part| {
+        // The last part can have a letter after it, as in "b1.3b"
+        part.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse::<u32>().ok()
+    });
+    let Some(major) = parts.next().flatten() else {
+        return (u32::MAX, 0, 0);
+    };
+    let mut next = || parts.next().flatten().unwrap_or(0);
+    let (minor, patch) = (next(), next());
+    (if beta.is_some() { 0 } else { major }, minor, patch)
+}
+
+/// The console command that makes it day in `version`. It came in Beta 1.3 and only took a number
+/// until 1.3.
+pub fn set_day_command(version: &str) -> Option<&'static str> {
+    match version_order(version) {
+        (0, 0..=2, _) => None,
+        order if order < (1, 3, 0) => Some("time set 1000"),
+        _ => Some("time set day"),
+    }
+}
+
+/// The console command that clears the weather in `version`, which came in 1.4.
+pub fn clear_weather_command(version: &str) -> Option<&'static str> {
+    (version_order(version) >= (1, 4, 0)).then_some("weather clear")
+}
+
+/// Whether worlds in `version` can have datapacks, which came in 1.13.
+pub fn has_datapacks(version: &str) -> bool {
+    version_order(version) >= (1, 13, 0)
+}
+
+/// Whether Minecraft itself can log in to a server that has `online-mode` on. Mojang moved the
+/// address it does that at in Beta 1.8, and the one before is gone.
+pub fn client_can_log_in(version: &str) -> bool {
+    version_order(version) >= (0, 8, 0)
+}
 
 /// What a server instance runs. Mirrors [`Loader`] for the modded platforms, and adds the
 /// server-only platforms that have no client-side equivalent.
@@ -20,6 +69,7 @@ pub enum ServerPlatform {
     Forge,
     #[serde(alias = "NeoForge")]
     NeoForge,
+    Poseidon,
     Pumpkin,
     #[default]
     #[serde(other, alias = "Vanilla")]
@@ -31,6 +81,7 @@ impl ServerPlatform {
         match self {
             ServerPlatform::Vanilla => "Vanilla",
             ServerPlatform::Pumpkin => "PumpkinMC",
+            ServerPlatform::Poseidon => "Poseidon",
             ServerPlatform::Paper => "Paper",
             ServerPlatform::Purpur => "Purpur",
             ServerPlatform::Fabric => "Fabric",
@@ -43,6 +94,7 @@ impl ServerPlatform {
         match name {
             "Vanilla" | "vanilla" => Some(Self::Vanilla),
             "PumpkinMC" | "Pumpkin" | "pumpkin" => Some(Self::Pumpkin),
+            "Poseidon" | "poseidon" => Some(Self::Poseidon),
             "Paper" | "paper" => Some(Self::Paper),
             "Purpur" | "purpur" => Some(Self::Purpur),
             "Fabric" | "fabric" => Some(Self::Fabric),
@@ -52,12 +104,13 @@ impl ServerPlatform {
         }
     }
 
-    /// The loader the instance's content should be resolved against. Paper and Purpur both report
-    /// [`Loader::Paper`], since Purpur runs Paper plugins.
+    /// The loader the instance's content should be resolved against. Every plugin server reports
+    /// [`Loader::Paper`]: Purpur runs Paper plugins, and which of them a Poseidon server can run
+    /// comes down to its Minecraft version.
     pub fn loader(self) -> Loader {
         match self {
             ServerPlatform::Vanilla | ServerPlatform::Pumpkin => Loader::Vanilla,
-            ServerPlatform::Paper | ServerPlatform::Purpur => Loader::Paper,
+            ServerPlatform::Paper | ServerPlatform::Purpur | ServerPlatform::Poseidon => Loader::Paper,
             ServerPlatform::Fabric => Loader::Fabric,
             ServerPlatform::Forge => Loader::Forge,
             ServerPlatform::NeoForge => Loader::NeoForge,
@@ -66,6 +119,16 @@ impl ServerPlatform {
 
     pub fn uses_java(self) -> bool {
         self != Self::Pumpkin
+    }
+
+    /// Whether a version from Mojang's manifest is one to offer for this platform, going by what
+    /// kind of version it is. The platforms that publish their own list narrow it down further.
+    pub fn offers_version(self, version: &str, kind: MinecraftVersionType) -> bool {
+        match self {
+            ServerPlatform::Poseidon => version == POSEIDON_VERSION,
+            ServerPlatform::Vanilla => matches!(kind, MinecraftVersionType::Release | MinecraftVersionType::OldBeta),
+            _ => matches!(kind, MinecraftVersionType::Release),
+        }
     }
 
     /// Keep worlds and configuration separate when switching between Pumpkin and Java servers.
@@ -78,7 +141,7 @@ impl ServerPlatform {
 
     /// Plugins go in `plugins/`, mods in `mods/`. Vanilla takes neither.
     pub fn uses_plugins(self) -> bool {
-        matches!(self, ServerPlatform::Paper | ServerPlatform::Purpur)
+        matches!(self, ServerPlatform::Paper | ServerPlatform::Purpur | ServerPlatform::Poseidon)
     }
 
     pub fn uses_mods(self) -> bool {
@@ -86,11 +149,12 @@ impl ServerPlatform {
     }
 
     /// The loader to search Modrinth with. Paper and Purpur both accept Paper plugins, and Purpur
-    /// is a Paper fork, so Purpur searches as Paper.
+    /// is a Paper fork, so Purpur searches as Paper. That search covers Bukkit plugins too, which is
+    /// what the ones for Poseidon are.
     pub fn modrinth_loader(self) -> ModrinthLoader {
         match self {
             ServerPlatform::Vanilla | ServerPlatform::Pumpkin => ModrinthLoader::Unknown,
-            ServerPlatform::Paper | ServerPlatform::Purpur => ModrinthLoader::Paper,
+            ServerPlatform::Paper | ServerPlatform::Purpur | ServerPlatform::Poseidon => ModrinthLoader::Paper,
             ServerPlatform::Fabric => ModrinthLoader::Fabric,
             ServerPlatform::Forge => ModrinthLoader::Forge,
             ServerPlatform::NeoForge => ModrinthLoader::NeoForge,
@@ -99,7 +163,7 @@ impl ServerPlatform {
 
     /// Whether the provider resolves a separate build identifier for the server download.
     pub fn needs_build(self) -> bool {
-        matches!(self, Self::Paper | Self::Purpur | Self::Pumpkin)
+        matches!(self, Self::Paper | Self::Purpur | Self::Poseidon | Self::Pumpkin)
     }
 
     /// Forge and NeoForge ship an installer that has to be run to produce the launchable server.
@@ -388,7 +452,8 @@ pub fn write_server_properties(original: &str, properties: &[ServerProperty]) ->
 }
 
 /// The `server.properties` the launcher ships with, used as the reference set of keys the
-/// supported Minecraft versions understand.
+/// supported Minecraft versions understand. Its `white-list` is off, as a file without one means off
+/// to every version before 26.x, and those have it written when the server is created.
 pub const DEFAULT_SERVER_PROPERTIES: &str = include_str!("../../../assets/server.properties");
 
 /// Merges a server's `server.properties` contents over the shipped defaults, so the editor
@@ -473,6 +538,24 @@ mod tests {
         assert!(ServerPlatform::NeoForge.uses_mods() && !ServerPlatform::NeoForge.uses_plugins());
         assert!(!ServerPlatform::Vanilla.uses_mods() && !ServerPlatform::Vanilla.uses_plugins());
         assert!(!Loader::Paper.is_client_loader());
+        assert_eq!(ServerPlatform::Poseidon.loader(), Loader::Paper);
+        assert!(ServerPlatform::Poseidon.uses_plugins());
+    }
+
+    #[test]
+    fn old_betas_are_offered_where_there_are_servers_for_them() {
+        use MinecraftVersionType::{OldAlpha, OldBeta, Release, Snapshot};
+
+        assert!(ServerPlatform::Vanilla.offers_version("b1.7.3", OldBeta));
+        assert!(ServerPlatform::Vanilla.offers_version("1.21.1", Release));
+        assert!(!ServerPlatform::Vanilla.offers_version("a1.2.6", OldAlpha));
+        assert!(!ServerPlatform::Vanilla.offers_version("25w41a", Snapshot));
+
+        assert!(ServerPlatform::Poseidon.offers_version("b1.7.3", OldBeta));
+        assert!(!ServerPlatform::Poseidon.offers_version("b1.8.1", OldBeta));
+        assert!(!ServerPlatform::Poseidon.offers_version("1.7.3", Release));
+
+        assert!(!ServerPlatform::Paper.offers_version("b1.7.3", OldBeta));
     }
 
     #[test]
@@ -540,6 +623,7 @@ mod tests {
         assert_eq!(get("unknown-key").as_deref(), Some("value"));
         // Defaults not present in the file are still there
         assert_eq!(get("motd").as_deref(), Some("A Minecraft Server"));
+        assert_eq!(get("white-list").as_deref(), Some("false"));
     }
 
     #[test]
@@ -548,6 +632,44 @@ mod tests {
         let file = "server-port=25565\nplugin-key=custom\n";
         let merged = merge_server_properties(file);
         assert!(merged.iter().any(|property| &*property.key == "plugin-key"));
+    }
+
+    #[test]
+    fn versions_are_in_the_order_they_came_out() {
+        let versions = [
+            "b1.0", "b1.0_01", "b1.0.2", "b1.3b", "b1.3_01", "b1.7.3", "b1.8", "1.0", "1.2.5",
+        ];
+        let later = ["1.3.1", "1.7.5", "1.7.10", "1.21.1", "26.3", "26.4.1", "25w41a"];
+        let orders: Vec<_> = versions.iter().chain(&later).map(|version| version_order(version)).collect();
+        assert!(orders.is_sorted_by(|a, b| a < b), "{orders:?}");
+        assert!(version_order("a1.2.6") <= version_order("b1.0"));
+        assert_eq!(version_order("1.21.1-rc1"), (1, 21, 1));
+    }
+
+    #[test]
+    fn quick_commands_go_by_the_version() {
+        assert_eq!(set_day_command("b1.2_02"), None);
+        assert_eq!(set_day_command("b1.7.3"), Some("time set 1000"));
+        assert_eq!(set_day_command("1.2.5"), Some("time set 1000"));
+        assert_eq!(set_day_command("1.3.1"), Some("time set day"));
+        assert_eq!(set_day_command("26.4"), Some("time set day"));
+
+        assert_eq!(clear_weather_command("b1.7.3"), None);
+        assert_eq!(clear_weather_command("1.3.2"), None);
+        assert_eq!(clear_weather_command("1.4.2"), Some("weather clear"));
+        assert_eq!(clear_weather_command("26.4"), Some("weather clear"));
+
+        assert!(!client_can_log_in("b1.7.3") && client_can_log_in("b1.8") && client_can_log_in("1.0"));
+    }
+
+    #[test]
+    fn datapacks_came_in_1_13() {
+        for version in ["b1.7.3", "1.5.2", "1.12.2"] {
+            assert!(!has_datapacks(version), "{version}");
+        }
+        for version in ["1.13", "1.21.1", "26.4.1"] {
+            assert!(has_datapacks(version), "{version}");
+        }
     }
 
     #[test]

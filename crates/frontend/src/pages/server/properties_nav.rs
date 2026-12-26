@@ -25,6 +25,16 @@ enum PropertiesTab {
     List(ServerListFile),
 }
 
+impl PropertiesTab {
+    /// Whether a server running Minecraft `version` has what is on this tab.
+    fn is_in(self, version: &str) -> bool {
+        match self {
+            PropertiesTab::Properties => true,
+            PropertiesTab::List(file) => file.for_version(version).is_some(),
+        }
+    }
+}
+
 /// Every tab in order, which is also the order they appear in.
 const TABS: [PropertiesTab; 6] = [
     PropertiesTab::Properties,
@@ -98,7 +108,9 @@ impl ServerPropertiesNav {
 
 impl Render for ServerPropertiesNav {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let labels = TABS.map(|tab| match tab {
+        let version = self.instance.read(cx).configuration.minecraft_version;
+        let tabs: Vec<PropertiesTab> = TABS.into_iter().filter(|tab| tab.is_in(&version)).collect();
+        let labels = tabs.iter().map(|tab| match tab {
             PropertiesTab::Properties => (t::server::tab::properties(), PandoraIcon::SlidersVertical),
             PropertiesTab::List(ServerListFile::BannedPlayers) => {
                 (t::server::lists::banned_players(), PandoraIcon::CircleX)
@@ -109,14 +121,14 @@ impl Render for ServerPropertiesNav {
             PropertiesTab::List(ServerListFile::UserCache) => (t::server::lists::user_cache(), PandoraIcon::Users),
         });
 
-        let selected_index = TABS.iter().position(|tab| *tab == self.current).unwrap_or(0);
+        let selected_index = tabs.iter().position(|tab| *tab == self.current).unwrap_or(0);
 
         let tab_bar = TabBar::new("properties-tabs")
             .underline()
             .selected_index(selected_index)
             .children(labels.map(|(label, icon)| Tab::new().label(label).prefix(Icon::new(icon).size_4().ml_2())))
-            .on_click(cx.listener(|this, index: &usize, window, cx| {
-                if let Some(tab) = TABS.get(*index).copied() {
+            .on_click(cx.listener(move |this, index: &usize, window, cx| {
+                if let Some(tab) = tabs.get(*index).copied() {
                     this.switch(tab, window, cx);
                 }
             }));

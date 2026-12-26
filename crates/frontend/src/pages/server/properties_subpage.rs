@@ -169,19 +169,22 @@ impl ServerPropertiesSubpage {
         self.rows.iter().filter(|row| Self::current_value(row, cx) != row.original).count()
     }
 
+    /// Saves what was changed here and nothing else. The page also shows settings the file doesn't
+    /// have, which aren't the launcher's to add, and the server may have changed others since they
+    /// were loaded, as `whitelist off` does.
     fn save(&mut self, cx: &mut Context<Self>) {
-        let properties: Arc<[ServerProperty]> = self
-            .rows
-            .iter()
-            .map(|row| ServerProperty {
-                key: row.key.clone(),
-                value: Self::current_value(row, cx),
-            })
-            .collect();
-
+        let mut changed = Vec::new();
         for row in &mut self.rows {
-            row.original = Self::current_value(row, cx);
+            let value = Self::current_value(row, cx);
+            if value != row.original {
+                row.original = value.clone();
+                changed.push(ServerProperty {
+                    key: row.key.clone(),
+                    value,
+                });
+            }
         }
+        let properties: Arc<[ServerProperty]> = changed.into();
 
         self.backend_handle.send(MessageToBackend::SetServerProperties {
             id: self.instance_id,

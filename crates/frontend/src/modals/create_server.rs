@@ -17,8 +17,8 @@ use gpui_component::{
 };
 use schema::{
     loader::Loader,
-    server::ServerPlatform,
-    version_manifest::{MinecraftVersionManifest, MinecraftVersionType},
+    server::{ServerPlatform, client_can_log_in},
+    version_manifest::MinecraftVersionManifest,
 };
 
 use crate::{
@@ -39,12 +39,17 @@ const JAVA_PLATFORM_ROWS: [[ServerPlatform; 3]; 2] = [
     [ServerPlatform::Fabric, ServerPlatform::Forge, ServerPlatform::NeoForge],
 ];
 
+/// The ones that go below the usual choices: a version of the game most people aren't after, and a
+/// server that isn't Minecraft's own underneath.
+const OTHER_PLATFORMS: [ServerPlatform; 2] = [ServerPlatform::Poseidon, ServerPlatform::Pumpkin];
+
 /// One line under the platform picker saying what the platform is for, so someone who has never
 /// run a server can still pick sensibly.
 fn platform_blurb(platform: ServerPlatform) -> &'static str {
     match platform {
         ServerPlatform::Vanilla => t::server::platform::vanilla_desc(),
         ServerPlatform::Pumpkin => t::server::platform::pumpkin_desc(),
+        ServerPlatform::Poseidon => t::server::platform::poseidon_desc(),
         ServerPlatform::Paper => t::server::platform::paper_desc(),
         ServerPlatform::Purpur => t::server::platform::purpur_desc(),
         ServerPlatform::Fabric => t::server::platform::fabric_desc(),
@@ -98,8 +103,14 @@ pub fn platform_picker(
     v_flex()
         .gap_1p5()
         .children(JAVA_PLATFORM_ROWS.map(|row| h_flex().gap_2().children(row.map(|platform| tile(platform).flex_1()))))
-        .child(tile(ServerPlatform::Pumpkin).w_full().py_3())
+        .child(h_flex().gap_2().children(OTHER_PLATFORMS.map(|platform| tile(platform).flex_1())))
         .child(div().text_xs().text_color(theme.muted_foreground).child(platform_blurb(selected)))
+}
+
+/// What to know about joining a server for `version`, if it is one of the oldest.
+pub fn login_note(platform: ServerPlatform, version: Option<&SharedString>) -> Option<SharedString> {
+    let version = version.filter(|version| platform.uses_java() && !client_can_log_in(version))?;
+    Some(t::server::platform::old_login_note(version).into())
 }
 
 #[derive(Clone, PartialEq)]
@@ -119,6 +130,8 @@ struct CreateServerModalState {
     group_input_state: Entity<InputState>,
     existing_groups: Vec<SharedString>,
     platform: ServerPlatform,
+    /// The version that was picked before Poseidon, which only has the one, to go back to.
+    version_before_poseidon: Option<SharedString>,
     custom_jar_enabled: bool,
     custom_jar: Option<Arc<Path>>,
     eula_accepted: bool,
@@ -259,6 +272,7 @@ impl CreateServerModalState {
             group_input_state,
             existing_groups,
             platform: ServerPlatform::Paper,
+            version_before_poseidon: None,
             custom_jar_enabled: false,
             custom_jar: None,
             eula_accepted: false,
@@ -323,10 +337,11 @@ impl CreateServerModalState {
                 self.loaded_versions = true;
                 self.error_loading_versions = None;
                 // Snapshots rarely have server builds outside vanilla, so they stay out of the list
+                let platform = self.platform;
                 let versions: Vec<SharedString> = manifest
                     .versions
                     .iter()
-                    .filter(|version| matches!(version.r#type, MinecraftVersionType::Release))
+                    .filter(|version| platform.offers_version(&version.id, version.r#type))
                     .map(|version| SharedString::from(version.id.as_str()))
                     .collect();
                 (versions, Some(SharedString::from(manifest.latest.release.as_str())))
@@ -336,9 +351,14 @@ impl CreateServerModalState {
         // A server generated from an instance has to match its version, which wins over whatever
         // was picked before, even if the source was chosen before this list finished loading
         let source_version = self.source_dropdown.read(cx).selected_value().and_then(|source| source.version.clone());
+        let version_before_poseidon = if self.platform == ServerPlatform::Poseidon || versions.is_empty() {
+            None
+        } else {
+            self.version_before_poseidon.take()
+        };
 
         self.version_dropdown.update(cx, |dropdown, cx| {
-            let previous = dropdown.selected_value().cloned();
+            let previous = version_before_poseidon.or(dropdown.selected_value().cloned());
             let to_select = source_version
                 .filter(|version| versions.contains(version))
                 .or(previous.filter(|previous| versions.contains(previous)))
@@ -361,11 +381,17 @@ impl CreateServerModalState {
     }
 
     fn select_platform(&mut self, platform: ServerPlatform, window: &mut Window, cx: &mut Context<Self>) {
-        let was_native = !self.platform.uses_java();
+        let changed = self.platform != platform;
+        if changed && platform == ServerPlatform::Poseidon {
+            self.version_before_poseidon = self.version_dropdown.read(cx).selected_value().cloned();
+        } else if changed && self.platform == ServerPlatform::Poseidon {
+            self.version_dropdown
+                .update(cx, |dropdown, cx| dropdown.set_selected_index(None, window, cx));
+        }
         self.platform = platform;
         if !platform.uses_java() {
             self.load_pumpkin_versions(window, cx);
-        } else if was_native {
+        } else if changed {
             self._native_versions_task = Task::ready(());
             self.reload_version_dropdown(window, cx);
         }
@@ -554,6 +580,7 @@ impl CreateServerModalState {
             Skeleton::new().w_full().min_h_8().max_h_8().rounded_md().into_any_element()
         };
 
+        let muted = theme.muted_foreground;
         let eula = h_flex()
             .gap_2()
             .p_3()
@@ -607,7 +634,13 @@ impl CreateServerModalState {
             .when(uses_java, |this| {
                 this.child(crate::labelled(t::server::jar::title(), self.render_custom_jar(cx)))
             })
-            .child(crate::labelled(t::instance::mc_version(), version_select))
+            .child(crate::labelled(
+                t::instance::mc_version(),
+                v_flex().gap_1().child(version_select).children(
+                    login_note(self.platform, self.version_dropdown.read(cx).selected_value())
+                        .map(|note| div().text_xs().text_color(muted).child(note)),
+                ),
+            ))
             .child(crate::labelled(
                 t::server::create::group(),
                 h_flex().gap_2().child(Input::new(&self.group_input_state).flex_1()).when(

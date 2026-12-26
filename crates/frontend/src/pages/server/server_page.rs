@@ -7,7 +7,7 @@ use gpui_component::{
     tab::{Tab, TabBar},
     v_flex,
 };
-use schema::server::ServerPlatform;
+use schema::server::{ServerPlatform, has_datapacks};
 
 use crate::{
     entity::{DataEntities, instance::InstanceEntry},
@@ -32,8 +32,9 @@ enum ServerTab {
 }
 
 /// A server's content tab: its plugins or mods, and the datapacks in its world, which it all
-/// loads the same way and so live under one tab.
+/// loads the same way and so live under one tab. Versions from before datapacks only have the first.
 struct ServerContent {
+    instance: Entity<InstanceEntry>,
     primary: Option<(ContentType, Entity<InstanceContentSubpage>)>,
     datapacks: Entity<InstanceContentSubpage>,
     showing_datapacks: bool,
@@ -44,6 +45,9 @@ impl Render for ServerContent {
         let Some((primary_type, primary)) = &self.primary else {
             return self.datapacks.clone().into_any_element();
         };
+        if !has_datapacks(&self.instance.read(cx).configuration.minecraft_version) {
+            return primary.clone().into_any_element();
+        }
         let primary_label = match primary_type {
             ContentType::Plugins => t::server::plugins(),
             _ => t::instance::content::mods(),
@@ -176,6 +180,7 @@ impl ServerPage {
                     InstanceContentSubpage::new(instance, ContentType::Datapacks, data, backend_handle, window, cx)
                 });
                 ServerSubpage::Content(cx.new(|_| ServerContent {
+                    instance: instance.clone(),
                     primary,
                     datapacks,
                     showing_datapacks: false,
@@ -322,7 +327,10 @@ impl Page for ServerPage {
 impl Render for ServerPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let platform = self.platform(cx);
-        if platform.uses_java()
+        let content_type = Self::content_type(platform);
+        let datapacks = has_datapacks(&self.instance.read(cx).configuration.minecraft_version);
+        let has_content = platform.uses_java() && (content_type.is_some() || datapacks);
+        if has_content
             && let Some(reveal) =
                 crate::component::file_drop::pending_reveal_for_instance(self.instance.read(cx).id, cx)
         {
@@ -340,18 +348,14 @@ impl Render for ServerPage {
             }
         }
 
-        let content_type = Self::content_type(platform);
-
-        let tabs = if platform.uses_java() {
-            vec![
-                ServerTab::Console,
-                ServerTab::Content,
-                ServerTab::Properties,
-                ServerTab::Settings,
-            ]
-        } else {
-            vec![ServerTab::Console, ServerTab::Settings]
-        };
+        let mut tabs = vec![ServerTab::Console];
+        if has_content {
+            tabs.push(ServerTab::Content);
+        }
+        if platform.uses_java() {
+            tabs.push(ServerTab::Properties);
+        }
+        tabs.push(ServerTab::Settings);
         if !tabs.contains(&self.subpage.tab()) {
             self.switch_tab(ServerTab::Console, window, cx);
         }
@@ -367,7 +371,9 @@ impl Render for ServerPage {
                 let (label, icon) = match tab {
                     ServerTab::Console => (t::server::tab::console(), PandoraIcon::SquareTerminal),
                     ServerTab::Content => match content_type {
+                        Some(ContentType::Plugins) if !datapacks => (t::server::plugins(), PandoraIcon::Puzzle),
                         Some(ContentType::Plugins) => (t::server::plugins_datapacks(), PandoraIcon::Puzzle),
+                        Some(_) if !datapacks => (t::instance::content::mods(), PandoraIcon::PackageOpen),
                         Some(_) => (t::server::mods_datapacks(), PandoraIcon::PackageOpen),
                         None => (t::instance::content::datapacks(), PandoraIcon::PackageOpen),
                     },

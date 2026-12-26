@@ -702,7 +702,9 @@ impl DropInstallDialog {
                 ));
             },
             Some(TargetChoice::NewServer) => {
-                let platforms: Vec<ServerPlatform> = ServerPlatform::iter().collect();
+                // Poseidon only runs Beta 1.7.3, and the versions to pick from here are releases
+                let platforms: Vec<ServerPlatform> =
+                    ServerPlatform::iter().filter(|platform| *platform != ServerPlatform::Poseidon).collect();
                 section = section
                     .child(platforms.iter().enumerate().fold(
                         ButtonGroup::new("drop-platform").outline().w_full().on_click(cx.listener({

@@ -1,4 +1,6 @@
+mod archive;
 mod list;
+mod poseidon;
 mod provision;
 mod pumpkin;
 mod startup_failure;
@@ -34,6 +36,11 @@ use crate::{BackendState, log_reader, metadata::items::MinecraftVersionManifestM
 /// How many console lines are kept per server so the console still has scrollback after the user
 /// navigates away from the page and back.
 const CONSOLE_HISTORY_LINES: usize = 2000;
+
+const PORT_TAKEN: &str = "FAILED TO BIND TO PORT";
+/// How long a server gets to exit after finding its port taken. Newer ones do so at once, while
+/// the ones up to 1.7.5 stay open doing nothing, not even listening for `stop`.
+const PORT_TAKEN_EXIT_TIME: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// A server the launcher has started, and the pipe needed to talk to it.
 pub struct RunningServer {
@@ -291,7 +298,19 @@ impl BackendState {
                 let mut reported_startup_error = false;
                 let mut startup_done = false;
                 let mut startup_failure = StartupFailureDetector::default();
-                while let Some(message) = output.recv().await {
+                let mut give_up_at = None;
+                loop {
+                    let message = tokio::select! {
+                        message = output.recv() => message,
+                        () = async { tokio::time::sleep_until(give_up_at.unwrap()).await }, if give_up_at.is_some() => {
+                            give_up_at = None;
+                            this.kill_unstarted_server(id);
+                            continue;
+                        },
+                    };
+                    let Some(message) = message else {
+                        break;
+                    };
                     let from_stderr = message.level == GameOutputLogLevel::Error;
                     let raw = message.text.clone();
                     let message = if uses_java {
@@ -322,8 +341,12 @@ impl BackendState {
                             {
                                 reported_startup_error = true;
                                 this.send.send_error(startup_error);
+                                if line.contains(PORT_TAKEN) {
+                                    give_up_at = Some(tokio::time::Instant::now() + PORT_TAKEN_EXIT_TIME);
+                                }
                             }
-                            if (uses_java && line.contains("Done (") && line.contains("For help, type"))
+                            // Beta 1.0 to 1.2 leave out how long it took: "Done! For help, type ..."
+                            if (uses_java && line.contains("Done") && line.contains("For help, type"))
                                 || (!uses_java && line.contains("Server is now running"))
                             {
                                 startup_done = true;
@@ -332,7 +355,7 @@ impl BackendState {
                         }
                     } else if uses_java
                         && !reported_startup_error
-                        && message.text.iter().any(|line| line.contains("FAILED TO BIND TO PORT"))
+                        && message.text.iter().any(|line| line.contains(PORT_TAKEN))
                     {
                         reported_startup_error = true;
                         let port = this.configured_server_port(id);
@@ -427,6 +450,17 @@ impl BackendState {
                 id,
                 modal_action: ModalAction::default(),
             });
+        }
+    }
+
+    /// Ends a server that gave up on starting without exiting. It got no further than its port, so
+    /// there is no world open to lose anything from.
+    fn kill_unstarted_server(&self, id: InstanceID) {
+        if let Some(instance) = self.instance_state.write().instances.get_mut(id)
+            && !instance.processes.is_empty()
+        {
+            log::info!("Ending server {id:?}, which couldn't use its port but didn't exit");
+            self.kill_instance(instance);
         }
     }
 
@@ -928,7 +962,7 @@ fn parse_server_startup_error(line: &str, configured_port: impl FnOnce() -> u16)
     let clean = strip_ansi_escapes(line);
     let line = clean.trim();
 
-    if line.contains("FAILED TO BIND TO PORT") {
+    if line.contains(PORT_TAKEN) {
         let port = configured_port();
         return Some(format!(
             "Port {port} is already in use, so the server can't start. Another server may be running; change \
@@ -1071,6 +1105,11 @@ fn is_valid_mc_version(ver: &str) -> bool {
 
 fn classify_plugin_software(raw: &str) -> Option<(String, DetectedSoftwareKind)> {
     let trimmed = raw.trim();
+    // "Project Poseidon Craftbukkit", and "Project Poseidon" from its second version
+    if trimmed.starts_with("Project Poseidon") {
+        let platform = ServerPlatform::Poseidon;
+        return Some((platform.pretty_name().to_string(), DetectedSoftwareKind::Known(platform)));
+    }
     if !is_valid_software_name(trimmed) {
         return None;
     }
@@ -1157,18 +1196,40 @@ fn parse_server_runtime_line(line: &str) -> Option<DetectedServerRuntime> {
     }
 
     // Universal Minecraft DedicatedServer version line (Vanilla and every modded/plugin server):
-    // "Starting minecraft server version 26.3"
+    // "Starting minecraft server version 26.3", or "... version Beta 1.7.3", which Mojang lists as b1.7.3
     if detected.version.is_none()
         && let Some((_, rest)) = line.split_once("Starting minecraft server version ")
-        && let Some(ver) = rest.split_whitespace().next()
     {
-        let ver = ver.trim_end_matches(|c: char| matches!(c, ',' | ';' | ')' | '.'));
-        if is_valid_mc_version(ver) {
-            detected.version = Some(ver.to_string());
+        let (prefix, rest) = match rest.strip_prefix("Beta ") {
+            Some(rest) => ("b", rest),
+            None => ("", rest),
+        };
+        if let Some(ver) = rest.split_whitespace().next() {
+            let ver = ver.trim_end_matches(|c: char| matches!(c, ',' | ';' | ')' | '.'));
+            if is_valid_mc_version(ver) {
+                detected.version = Some(format!("{prefix}{ver}"));
+            }
         }
     }
 
     (detected.software.is_some() || detected.version.is_some()).then_some(detected)
+}
+
+/// Whether a server saying it runs `reported` means it isn't running `configured` after all.
+///
+/// Old servers aren't exact about it. Bukkit leaves out that it's a Beta ("MC: 1.7.3" on Beta
+/// 1.7.3), and some versions share a server that names just one of them, or have one that was never
+/// given its own number. So for a jar that came from the archive, the version it was picked for
+/// stands.
+fn believes_reported_version(configured: &str, reported: &str, custom_jar: bool) -> bool {
+    if configured.strip_prefix('b') == Some(reported) {
+        return false;
+    }
+    if archive::archived_server(configured).is_some() && !custom_jar {
+        return false;
+    }
+    // One that Mojang has no client of would leave the server without a version it can be set to
+    !reported.starts_with('b') || archive::archived_server(reported).is_some()
 }
 
 fn apply_detected_runtime_to_config(cfg: &mut InstanceConfiguration, detected: &DetectedServerRuntime) -> (bool, bool) {
@@ -1180,6 +1241,7 @@ fn apply_detected_runtime_to_config(cfg: &mut InstanceConfiguration, detected: &
 
     if let Some(version) = &detected.version
         && cfg.minecraft_version.as_str() != version.as_str()
+        && believes_reported_version(&cfg.minecraft_version, version, server.active_custom_jar().is_some())
     {
         cfg.minecraft_version = ustr::Ustr::from(version);
         server.build = None;
@@ -1376,6 +1438,17 @@ fn is_log_clock(text: &str) -> bool {
 }
 
 fn split_server_log_prefix(line: &str) -> Option<(bridge::game_output::GameOutputLogLevel, &str)> {
+    // Up to 1.6: "2011-07-08 13:25:05 [INFO] message", which CraftBukkit prints without the date
+    if line.starts_with(|c: char| c.is_ascii_digit()) {
+        let (time, rest) = line.split_once(" [")?;
+        let clock = time.split_once(' ').map_or(time, |(_, clock)| clock);
+        let (level, rest) = rest.split_once(']')?;
+        return is_log_clock(clock)
+            .then(|| parse_log_level(level))
+            .flatten()
+            .map(|level| (level, rest.strip_prefix(' ').unwrap_or(rest)));
+    }
+
     let after_bracket = line.strip_prefix('[')?;
     let (head, rest) = after_bracket.split_once(']')?;
 
@@ -1513,7 +1586,7 @@ impl BackendState {
 
         // The players from Settings > Servers are opped and whitelisted before it first starts
         if platform.uses_java() {
-            self.apply_server_defaults(&instance_dir.join(".minecraft")).await;
+            self.apply_server_defaults(&instance_dir.join(".minecraft"), &version).await;
         } else {
             let folder = platform.working_directory(&instance_dir.join(".minecraft"));
             if let Err(err) = std::fs::create_dir_all(&folder)
@@ -1654,6 +1727,68 @@ mod tests {
     }
 
     #[test]
+    fn strips_the_prefix_old_versions_print() {
+        for line in [
+            "2011-07-08 13:25:05 [WARNING] Failed to load white-list",
+            "13:25:05 [WARNING] Failed to load white-list",
+        ] {
+            assert_eq!(
+                split_server_log_prefix(line),
+                Some((GameOutputLogLevel::Warn, "Failed to load white-list")),
+                "{line}"
+            );
+        }
+        assert_eq!(
+            split_server_log_prefix("13:25:05 [INFO] [Poseidon] Starting Watchdog"),
+            Some((GameOutputLogLevel::Info, "[Poseidon] Starting Watchdog"))
+        );
+        assert_eq!(split_server_log_prefix("151 recipes"), None);
+        assert_eq!(split_server_log_prefix("16 [INFO] achievements"), None);
+    }
+
+    #[test]
+    fn a_beta_server_keeps_its_version() {
+        use super::{DetectedSoftwareKind, apply_detected_runtime_to_config, parse_server_runtime_line};
+
+        let starting = parse_server_runtime_line("Starting minecraft server version Beta 1.7.3").unwrap();
+        assert_eq!(starting.version.as_deref(), Some("b1.7.3"));
+        let running = parse_server_runtime_line(
+            "This server is running Project Poseidon Craftbukkit version 1.1.10 (MC: 1.7.3) - A fork of CB1060-1092",
+        )
+        .unwrap();
+        let known = DetectedSoftwareKind::Known(ServerPlatform::Poseidon);
+        assert_eq!(running.software, Some(("Poseidon".to_string(), known)));
+        let second = parse_server_runtime_line("This server is running Project Poseidon version 2.0.0-rc-5").unwrap();
+        assert_eq!(second.software, Some(("Poseidon".to_string(), known)));
+
+        let mut cfg = InstanceConfiguration::new("b1.7.3".into(), Loader::Paper);
+        cfg.server = Some(ServerConfiguration::new(ServerPlatform::Poseidon));
+        for line in [&starting, &running, &second] {
+            assert_eq!(apply_detected_runtime_to_config(&mut cfg, line), (false, false));
+        }
+
+        // A CraftBukkit jar picked for some other version finds out what it is, and isn't taken for
+        // the 1.7.3 release after that
+        let mut cfg = paper_server();
+        let craftbukkit =
+            parse_server_runtime_line("This server is running Craftbukkit version git-Bukkit-b1092jnks (MC: 1.7.3)")
+                .unwrap();
+        apply_detected_runtime_to_config(&mut cfg, &starting);
+        apply_detected_runtime_to_config(&mut cfg, &craftbukkit);
+        assert_eq!(cfg.minecraft_version, "b1.7.3");
+        assert_eq!(cfg.server.as_ref().unwrap().display_platform(), "Craftbukkit");
+
+        // The server for b1.0_01 calls itself Beta 1.0, and the one for 1.0 calls itself 1.0.1
+        for (version, reported) in [("b1.0_01", "Beta 1.0"), ("b1.3b", "Beta 1.3"), ("1.0", "1.0.1")] {
+            let mut cfg = InstanceConfiguration::new(version.into(), Loader::Vanilla);
+            cfg.server = Some(ServerConfiguration::new(ServerPlatform::Vanilla));
+            let line = format!("Starting minecraft server version {reported}");
+            apply_detected_runtime_to_config(&mut cfg, &parse_server_runtime_line(&line).unwrap());
+            assert_eq!(cfg.minecraft_version, version);
+        }
+    }
+
+    #[test]
     fn leaves_other_lines_alone() {
         assert_eq!(split_server_log_prefix("> list"), None);
         assert_eq!(split_server_log_prefix("\tat java.base/java.lang.Thread.run(Thread.java:1583)"), None);
@@ -1756,6 +1891,7 @@ mod tests {
     fn maps_minecraft_versions_to_expected_java_versions() {
         use super::default_java_for_minecraft_version;
 
+        assert_eq!(default_java_for_minecraft_version("b1.7.3"), ("jre-legacy".into(), 8));
         assert_eq!(default_java_for_minecraft_version("1.12.2"), ("jre-legacy".into(), 8));
         assert_eq!(default_java_for_minecraft_version("1.16.5"), ("jre-legacy".into(), 8));
         assert_eq!(default_java_for_minecraft_version("1.17.1"), ("java-runtime-alpha".into(), 16));

@@ -290,6 +290,10 @@ impl ServerSettingsSubpage {
         if self.software_platform == platform {
             return;
         }
+        if self.software_platform == ServerPlatform::Poseidon {
+            // Its one version wasn't picked, so the next platform starts from the server's own again
+            self.software_version.update(cx, |select, cx| select.set_selected_index(None, window, cx));
+        }
         self.software_platform = platform;
         self.load_platform_versions(window, cx);
     }
@@ -526,6 +530,9 @@ impl ServerSettingsSubpage {
             if server.active_custom_jar().is_some() {
                 notes.push((false, t::server::software::custom_jar_off().into()));
             }
+        }
+        if let Some(note) = crate::modals::create_server::login_note(picked_platform, picked_version.as_ref()) {
+            notes.push((false, note));
         }
 
         let switch_label: SharedString = match (&picked_version, changed) {

@@ -2,7 +2,9 @@
 //! console, edit server.properties, then stop it. Downloads a real server jar and Java runtime, so
 //! it is an example rather than a test.
 //!
-//! cargo run -p backend --example server_smoke -- [paper|purpur|vanilla|fabric|pumpkin] [minecraft version]
+//! cargo run -p backend --example server_smoke -- [paper|purpur|vanilla|fabric|poseidon|pumpkin] [minecraft version] [whitelist]
+//!
+//! With `whitelist` at the end the server is created with its whitelist on, and off otherwise.
 //!
 //! `custom [minecraft version]` instead creates a Paper server that runs a jar the user supplied
 //! (the vanilla jar, fetched from Mojang), and checks that jar is what starts.
@@ -25,8 +27,8 @@ use bridge::{
 };
 use schema::{
     backend_config::{ServerDefaultPlayer, ServerDefaults},
-    server::{ServerPlatform, ServerProperty},
-    server_list::ServerListFile,
+    server::{ServerPlatform, ServerProperty, version_order},
+    server_list::{ServerListFile, ServerListFormat},
 };
 
 #[derive(Default)]
@@ -52,6 +54,10 @@ fn main() {
         first.and_then(|name| ServerPlatform::from_name(&name)).unwrap_or(ServerPlatform::Paper)
     };
     let version = args.next().unwrap_or_else(|| if platform.uses_java() { "1.21.1" } else { "26.4" }.into());
+    let enable_whitelist = args.next().as_deref() == Some("whitelist");
+    // What each version calls its lists, and whether it knows players by UUID yet
+    let list_name = |file: ServerListFile| file.for_version(&version).map(|(name, _)| name);
+    let has_uuids = ServerListFormat::of_version(&version) == ServerListFormat::Json;
 
     // Sync mode never starts a server, so it gets its own folder and can run alongside the others
     let launcher_dir = if !platform.uses_java() {
@@ -228,7 +234,7 @@ fn main() {
                     whitelisted: false,
                 },
             ],
-            enable_whitelist: false,
+            enable_whitelist,
         },
     });
 
@@ -262,16 +268,29 @@ fn main() {
     println!("  ok: eula.txt written");
 
     let read = |file: &str| std::fs::read_to_string(server_dir.join(file)).unwrap_or_default();
-    let ops = read("ops.json");
-    let whitelist = read("whitelist.json");
-    assert!(ops.contains(NOTCH_UUID) && ops.contains(&account_uuid.to_string()), "ops.json: {ops}");
-    assert!(whitelist.contains(NOTCH_UUID), "whitelist.json: {whitelist}");
-    assert!(!whitelist.contains("SmokeAccount"), "SmokeAccount isn't to be whitelisted: {whitelist}");
+    let ops_name = list_name(ServerListFile::Operators).unwrap();
+    let has_operators = |ops: &str| {
+        if has_uuids {
+            ops.contains(NOTCH_UUID) && ops.contains(&account_uuid.to_string())
+        } else {
+            let ops = ops.to_lowercase();
+            ops.lines().any(|line| line == "notch") && ops.lines().any(|line| line == "smokeaccount")
+        }
+    };
+    let ops = read(ops_name);
+    assert!(has_operators(&ops), "{ops_name}: {ops}");
+    if let Some(whitelist_name) = list_name(ServerListFile::Whitelist) {
+        let whitelist = read(whitelist_name);
+        let notch = if has_uuids { NOTCH_UUID } else { "Notch" };
+        assert!(whitelist.contains(notch), "{whitelist_name}: {whitelist}");
+        assert!(!whitelist.contains("SmokeAccount"), "SmokeAccount isn't to be whitelisted: {whitelist}");
+    }
+    let whitelist_property = format!("white-list={enable_whitelist}");
     assert!(
-        read("server.properties").contains("white-list=false"),
-        "the whitelist should be written as off"
+        read("server.properties").contains(&whitelist_property),
+        "server.properties should have {whitelist_property}"
     );
-    println!("  ok: default players opped and whitelisted, Notch looked up, whitelist written as off");
+    println!("  ok: default players opped and whitelisted, {whitelist_property}");
 
     if custom_mode {
         assert!(
@@ -359,13 +378,22 @@ fn main() {
         let lines = lines.clone();
         Box::new(move || lines.lock().unwrap().iter().any(|line| line.contains(needle))) as Box<dyn FnMut() -> bool>
     };
-    wait_for("'Done (' in console", Duration::from_secs(600), console_contains("Done ("));
+    wait_for("'Done' in console", Duration::from_secs(600), console_contains("For help, type"));
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .configuration
+            .as_ref()
+            .map(|configuration| configuration.minecraft_version.to_string()),
+        Some(version.clone()),
+        "the server should still be on the version it was created with"
+    );
 
     // The server rewrites server.properties as it starts, and newer versions default the
     // whitelist to on, so this shows the value written at creation is the one it kept
     let properties = std::fs::read_to_string(server_dir.join("server.properties")).unwrap();
-    assert!(properties.contains("white-list=false"), "the server turned the whitelist back on");
-    println!("  ok: whitelist still off once the server has started");
+    assert!(properties.contains(&whitelist_property), "the server changed whether the whitelist is on");
+    println!("  ok: still {whitelist_property} once the server has started");
 
     step("send a command");
     backend_handle.send(MessageToBackend::SendServerCommand {
@@ -373,7 +401,23 @@ fn main() {
         command: "list".into(),
     });
     wait_for("command echoed", Duration::from_secs(10), console_contains("> list"));
-    wait_for("server answered 'list'", Duration::from_secs(20), console_contains("players online"));
+    let list_answer = if version_order(&version) < (1, 3, 0) {
+        "Connected players"
+    } else {
+        "players online"
+    };
+    wait_for("server answered 'list'", Duration::from_secs(20), console_contains(list_answer));
+    for command in [
+        schema::server::set_day_command(&version),
+        schema::server::clear_weather_command(&version),
+    ] {
+        if let Some(command) = command {
+            backend_handle.send(MessageToBackend::SendServerCommand {
+                id,
+                command: command.into(),
+            });
+        }
+    }
 
     step("read and edit server.properties");
     let (send, recv) = tokio::sync::oneshot::channel();
@@ -412,7 +456,9 @@ fn main() {
         (ServerListFile::Whitelist, "jeb_"),
         (ServerListFile::BannedIps, "10.0.0.1"),
     ] {
-        let what = file.file_name();
+        let Some(what) = list_name(file) else {
+            continue;
+        };
         assert!(!listed(file, name), "{what} should start out without {name}");
 
         let start = Instant::now();
@@ -456,7 +502,12 @@ fn main() {
         );
     }
     assert!(
-        !lines.lock().unwrap().iter().any(|line| line.contains("Unknown or incomplete command")),
+        !lines.lock().unwrap().iter().any(|line| {
+            line.contains("Unknown or incomplete command")
+                || line.contains("nknown command")
+                || line.contains("Unknown console command")
+                || line.contains("Unable to convert time value")
+        }),
         "the server should have understood every command it was sent"
     );
 
@@ -496,9 +547,9 @@ fn main() {
     wait_for("old session stopping", Duration::from_secs(120), after_restart("Stopping"));
     wait_modal("restart", &modal, Duration::from_secs(300));
     wait_for(
-        "next session's 'Done (' on the same console",
+        "next session's 'Done' on the same console",
         Duration::from_secs(600),
-        after_restart("Done ("),
+        after_restart("For help, type"),
     );
     assert!(!*console_closed.lock().unwrap(), "the console should stay attached through a restart");
     wait_for("status Running after restart", Duration::from_secs(30), {
@@ -522,11 +573,8 @@ fn main() {
     println!("  ok: clean shutdown logged");
 
     // Saved by the server on the way out, which drops any entry it couldn't make sense of
-    let ops = std::fs::read_to_string(server_dir.join("ops.json")).unwrap();
-    assert!(
-        ops.contains(NOTCH_UUID) && ops.contains(&account_uuid.to_string()),
-        "ops.json after stop: {ops}"
-    );
+    let ops = std::fs::read_to_string(server_dir.join(ops_name)).unwrap();
+    assert!(has_operators(&ops), "{ops_name} after stop: {ops}");
     println!("  ok: the server kept the default operators");
 
     if custom_mode {
@@ -611,6 +659,7 @@ fn run_switch_scenario(
         ServerPlatform::Fabric,
         ServerPlatform::Forge,
         ServerPlatform::NeoForge,
+        ServerPlatform::Poseidon,
     ] {
         let (send, recv) = tokio::sync::oneshot::channel();
         backend_handle.send(MessageToBackend::GetServerPlatformVersions {
@@ -628,7 +677,10 @@ fn run_switch_scenario(
         );
         assert!(versions.iter().all(|version| !version.contains("pre") && !version.contains("rc")));
         match platform {
-            ServerPlatform::Vanilla => assert!(has("1.8.9") && has("1.21.1")),
+            ServerPlatform::Vanilla => {
+                assert!(has("1.8.9") && has("1.21.1") && has("b1.7.3") && has("b1.0") && !has("a1.2.6"));
+            },
+            ServerPlatform::Poseidon => assert!(versions.len() == 1 && has("b1.7.3")),
             ServerPlatform::Paper => assert!(has("1.20.1") && !has("1.21.2")),
             ServerPlatform::Purpur => assert!(has("1.21.1") && !has("1.12.2")),
             ServerPlatform::Fabric => assert!(has("1.21.1") && !has("1.12.2")),

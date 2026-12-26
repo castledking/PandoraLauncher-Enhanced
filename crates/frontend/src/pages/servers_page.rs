@@ -298,6 +298,7 @@ pub fn platform_icon(platform: ServerPlatform) -> PandoraIcon {
     match platform {
         ServerPlatform::Vanilla => PandoraIcon::Box,
         ServerPlatform::Pumpkin => PandoraIcon::SquareTerminal,
+        ServerPlatform::Poseidon => PandoraIcon::Waves,
         ServerPlatform::Paper => PandoraIcon::Feather,
         ServerPlatform::Purpur => PandoraIcon::Zap,
         ServerPlatform::Fabric => PandoraIcon::Layers,
@@ -306,7 +307,7 @@ pub fn platform_icon(platform: ServerPlatform) -> PandoraIcon {
     }
 }
 
-/// Paper and Purpur number their builds; for the modded platforms the resolved value is the
+/// The plugin servers name their builds; for the modded platforms the resolved value is the
 /// loader version, so it's labelled as such.
 pub fn build_label(platform: ServerPlatform) -> &'static str {
     if platform.needs_build() {

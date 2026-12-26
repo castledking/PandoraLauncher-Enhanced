@@ -6967,6 +6967,10 @@ en = "Runs NeoForge mods. Use this to host a NeoForge modpack."
 
 [server.platform.pumpkin_desc]
 en = "Native Rust server for Minecraft Java Edition. Uses its own worlds and configuration."
+[server.platform.poseidon_desc]
+en = "A maintained CraftBukkit for Minecraft Beta 1.7.3. Runs Bukkit plugins made for that version."
+[server.platform.old_login_note]
+en = "The ${version: &str} game can't log in to servers any more without a fix like the one BetaCraft adds. Turn online-mode off in Properties to let everyone join, but then anyone can use any name."
 [server.platform.pumpkin_versions_error]
 en = "Could not load PumpkinMC releases. Try again or choose another server software."
 [server.platform.pumpkin_unavailable]

@@ -3,6 +3,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::server::version_order;
+
 /// One of the files a Minecraft server keeps its lists in, each in the server's own
 /// directory. Which fields an entry carries depends on the file and on how new the
 /// server is, so everything here is read leniently and only the fields the launcher
@@ -32,6 +34,25 @@ impl ServerListFile {
         }
     }
 
+    /// What a server running Minecraft `version` calls this file and how it writes it, or `None`
+    /// if that version doesn't have it: the whitelist came in Beta 1.3, and the user cache with
+    /// the change to JSON.
+    pub fn for_version(self, version: &str) -> Option<(&'static str, ServerListFormat)> {
+        let format = ServerListFormat::of_version(version);
+        if format == ServerListFormat::Json {
+            return Some((self.file_name(), format));
+        }
+        let name = match self {
+            ServerListFile::BannedPlayers => "banned-players.txt",
+            ServerListFile::BannedIps => "banned-ips.txt",
+            ServerListFile::Whitelist if version_order(version) < (0, 3, 0) => return None,
+            ServerListFile::Whitelist => "white-list.txt",
+            ServerListFile::Operators => "ops.txt",
+            ServerListFile::UserCache => return None,
+        };
+        Some((name, format))
+    }
+
     /// Whether entries in this file name a player, and so can be shown with a skin.
     ///
     /// A banned address is just an address. The user cache is written by the server as it
@@ -49,6 +70,33 @@ impl ServerListFile {
     /// Whether the launcher will add entries to this file.
     pub fn is_editable(self) -> bool {
         !matches!(self, ServerListFile::UserCache)
+    }
+}
+
+/// How a server writes its lists, which has changed twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerListFormat {
+    /// Up to 1.2.5: a text file with a name on each line and nothing else
+    Names,
+    /// From 1.3 to 1.7.5: the same, except that a ban also has when, by whom, until when and why
+    Records,
+    /// Since 1.7.6
+    Json,
+}
+
+impl ServerListFormat {
+    pub fn of_version(version: &str) -> Self {
+        match version_order(version) {
+            order if order < (1, 3, 0) => Self::Names,
+            order if order < (1, 7, 6) => Self::Records,
+            _ => Self::Json,
+        }
+    }
+
+    /// Whether a ban can come with a reason. Before 1.3, `ban <name> <reason>` bans a player whose
+    /// name is all of that.
+    pub fn has_ban_reasons(self) -> bool {
+        self != Self::Names
     }
 }
 
@@ -321,6 +369,30 @@ mod tests {
         assert_eq!(&*entry.name(), "203.0.113.7");
         assert_eq!(entry.uuid(), None);
         assert_eq!(entry.file(), ServerListFile::BannedIps);
+    }
+
+    #[test]
+    fn old_versions_keep_their_lists_in_text_files() {
+        use ServerListFile::*;
+
+        assert_eq!(Operators.for_version("b1.7.3"), Some(("ops.txt", ServerListFormat::Names)));
+        assert_eq!(Whitelist.for_version("1.2.5"), Some(("white-list.txt", ServerListFormat::Names)));
+        assert_eq!(
+            BannedPlayers.for_version("1.3.1"),
+            Some(("banned-players.txt", ServerListFormat::Records))
+        );
+        assert_eq!(
+            BannedPlayers.for_version("1.7.5"),
+            Some(("banned-players.txt", ServerListFormat::Records))
+        );
+        for json in ["1.7.6", "1.7.10", "1.8", "1.21.1", "26.4", "25w41a"] {
+            assert_eq!(Whitelist.for_version(json), Some(("whitelist.json", ServerListFormat::Json)), "{json}");
+        }
+
+        assert_eq!(Whitelist.for_version("b1.2_02"), None);
+        assert!(Whitelist.for_version("b1.3_01").is_some());
+        assert_eq!(UserCache.for_version("1.7.5"), None);
+        assert!(UserCache.for_version("1.7.6").is_some());
     }
 
     #[test]

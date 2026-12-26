@@ -31,7 +31,7 @@ pub struct MinecraftVersionLink {
     pub compliance_level: u32,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum MinecraftVersionType {
     Release,

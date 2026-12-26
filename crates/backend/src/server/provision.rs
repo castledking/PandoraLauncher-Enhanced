@@ -7,8 +7,7 @@ use schema::{
     forge::{ForgeMavenManifest, NeoforgeMavenManifest},
     instance::InstanceConfiguration,
     loader::Loader,
-    server::ServerPlatform,
-    version_manifest::MinecraftVersionType,
+    server::{ServerPlatform, version_order},
 };
 use ustr::Ustr;
 
@@ -83,10 +82,16 @@ impl BackendState {
                 )
                 .into());
             }
+            // CraftBukkit and its forks for Beta, whichever platform they were picked on
+            let is_beta = version_order(&configuration.minecraft_version) < (1, 0, 0);
             return Ok(ProvisionedServer {
                 target: ServerLaunchTarget::Java {
                     jar: jar.into(),
-                    extra_args: Vec::new(),
+                    extra_args: if is_beta {
+                        super::poseidon::console_args()
+                    } else {
+                        Vec::new()
+                    },
                 },
                 build: server.build,
             });
@@ -101,6 +106,7 @@ impl BackendState {
             ServerPlatform::Vanilla => self.provision_vanilla(server_dir, version, &tracker).await,
             ServerPlatform::Paper => self.provision_papermc("paper", server_dir, version, &tracker).await,
             ServerPlatform::Purpur => self.provision_purpur(server_dir, version, &tracker).await,
+            ServerPlatform::Poseidon => self.provision_poseidon(server_dir, version, server.build, &tracker).await,
             ServerPlatform::Fabric => {
                 self.provision_fabric(server_dir, version, configuration.preferred_loader_version, &tracker).await
             },
@@ -115,10 +121,10 @@ impl BackendState {
         result
     }
 
-    /// The Minecraft releases `platform` publishes servers for, newest first, in the order of
+    /// The Minecraft versions `platform` publishes servers for, newest first, in the order of
     /// Mojang's own manifest. Each platform's list comes from the same API its jars are downloaded
     /// from, so what is offered here is what [`Self::provision_server`] can then fetch. When that
-    /// list can't be had every release is returned, and the download says whether it exists.
+    /// list can't be had every version is returned, and the download says whether it exists.
     pub(crate) async fn server_platform_versions(self: &Arc<Self>, platform: ServerPlatform) -> Option<Arc<[Ustr]>> {
         if platform == ServerPlatform::Pumpkin {
             return match self.pumpkin_releases().await {
@@ -138,10 +144,10 @@ impl BackendState {
             };
         }
         let manifest = self.meta.fetch(MinecraftVersionManifestMetadataItem).await.ok()?;
-        let releases: Vec<Ustr> = manifest
+        let versions: Vec<Ustr> = manifest
             .versions
             .iter()
-            .filter(|version| matches!(version.r#type, MinecraftVersionType::Release))
+            .filter(|version| platform.offers_version(&version.id, version.r#type))
             .map(|version| version.id)
             .collect();
 
@@ -149,18 +155,18 @@ impl BackendState {
             Ok(supported) => supported,
             Err(err) => {
                 log::warn!("Unable to list the versions {} supports: {err}", platform.pretty_name());
-                return Some(releases.into());
+                return Some(versions.into());
             },
         };
 
-        Some(releases.into_iter().filter(|version| supported.supports(version)).collect())
+        Some(versions.into_iter().filter(|version| supported.supports(version)).collect())
     }
 
     async fn platform_version_filter(self: &Arc<Self>, platform: ServerPlatform) -> Result<PlatformVersions, String> {
         let client = self.http_client_provider.client();
         match platform {
             ServerPlatform::Pumpkin => unreachable!("PumpkinMC uses its own release list"),
-            ServerPlatform::Vanilla => Ok(PlatformVersions::All),
+            ServerPlatform::Vanilla | ServerPlatform::Poseidon => Ok(PlatformVersions::All),
             ServerPlatform::Paper => {
                 #[derive(serde::Deserialize)]
                 struct Project {
@@ -231,6 +237,10 @@ impl BackendState {
         version: Ustr,
         tracker: &ProgressTracker,
     ) -> Result<ProvisionedServer, ProvisionError> {
+        if let Some(archived) = super::archive::archived_server(&version) {
+            return self.provision_archived(archived, server_dir, version, tracker).await;
+        }
+
         let manifest = self
             .meta
             .fetch(MinecraftVersionManifestMetadataItem)

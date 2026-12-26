@@ -25,7 +25,7 @@ use gpui_component::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use schema::{
     minecraft_profile::SkinVariant,
-    server_list::{ServerListEntry, ServerListFile},
+    server_list::{ServerListEntry, ServerListFile, ServerListFormat},
     unique_bytes::UniqueBytes,
 };
 use uuid::Uuid;
@@ -62,6 +62,7 @@ impl ServerListDisplay {
 }
 
 pub struct ServerListSubpage {
+    instance: Entity<InstanceEntry>,
     instance_id: InstanceID,
     backend_handle: BackendHandle,
     file: ServerListFile,
@@ -112,6 +113,7 @@ impl ServerListSubpage {
         ];
 
         let mut this = Self {
+            instance: instance.clone(),
             instance_id: instance.read(cx).id,
             backend_handle,
             file,
@@ -305,7 +307,12 @@ impl ServerListSubpage {
     /// Asks for the names to be added.
     fn open_add_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let file = self.file;
-        let body = cx.new(|cx| AddNamesDialog::new(file, window, cx));
+        let version = self.instance.read(cx).configuration.minecraft_version;
+        // Only a ban has anywhere to put a reason, and only since 1.3. Whitelist and operator
+        // entries have no such field, so the box was asking for something that got thrown away.
+        let takes_reason =
+            file == ServerListFile::BannedPlayers && ServerListFormat::of_version(&version).has_ban_reasons();
+        let body = cx.new(|cx| AddNamesDialog::new(file, takes_reason, window, cx));
 
         // The dialog sits in its own window on top of this page, so nothing here is told
         // when it closes. Without this the list kept showing what it was showing until
@@ -338,6 +345,7 @@ struct AddNamesDialogEvent {
 /// something else happened to redraw it.
 struct AddNamesDialog {
     file: ServerListFile,
+    takes_reason: bool,
     draft: Entity<NameDraft>,
     name_input: Entity<InputState>,
     reason_input: Entity<InputState>,
@@ -345,7 +353,7 @@ struct AddNamesDialog {
 }
 
 impl AddNamesDialog {
-    fn new(file: ServerListFile, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(file: ServerListFile, takes_reason: bool, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let draft = cx.new(|_| NameDraft::default());
         let name_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -364,6 +372,7 @@ impl AddNamesDialog {
 
         Self {
             file,
+            takes_reason,
             draft,
             name_input,
             reason_input,
@@ -439,9 +448,7 @@ impl Render for AddNamesDialog {
                         )
                 }),
             ))
-            // Only a ban has anywhere to put a reason. Whitelist and operator entries have
-            // no such field, so the box was asking for something that got thrown away.
-            .when(file == ServerListFile::BannedPlayers, |this| {
+            .when(self.takes_reason, |this| {
                 this.child(
                     h_flex()
                         .gap_2()

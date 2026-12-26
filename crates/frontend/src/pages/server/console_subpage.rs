@@ -11,6 +11,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     v_flex,
 };
+use schema::server::{clear_weather_command, set_day_command};
 
 use crate::{
     entity::instance::InstanceEntry,
@@ -20,12 +21,21 @@ use crate::{
 };
 
 /// Commands offered as one-click buttons, because they're the ones people reach for constantly.
-const QUICK_COMMANDS: &[(&str, fn() -> &'static str, PandoraIcon)] = &[
-    ("list", t::server::console::quick_players, PandoraIcon::Users),
-    ("save-all", t::server::console::quick_save, PandoraIcon::HardDrive),
-    ("time set day", t::server::console::quick_day, PandoraIcon::Sun),
-    ("weather clear", t::server::console::quick_weather, PandoraIcon::CloudSunRain),
-];
+/// Only the ones the server's Minecraft version has, in the form that version takes them.
+fn quick_commands(version: &str) -> impl Iterator<Item = (&'static str, &'static str, PandoraIcon)> {
+    [
+        (Some("list"), t::server::console::quick_players(), PandoraIcon::Users),
+        (Some("save-all"), t::server::console::quick_save(), PandoraIcon::HardDrive),
+        (set_day_command(version), t::server::console::quick_day(), PandoraIcon::Sun),
+        (
+            clear_weather_command(version),
+            t::server::console::quick_weather(),
+            PandoraIcon::CloudSunRain,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(command, label, icon)| Some((command?, label, icon)))
+}
 
 pub struct ServerConsoleSubpage {
     instance: Entity<InstanceEntry>,
@@ -234,14 +244,14 @@ impl Render for ServerConsoleSubpage {
             None => self.render_offline(cx).into_any_element(),
         };
 
-        let quick_commands = h_flex().gap_1p5().flex_wrap().children(QUICK_COMMANDS.iter().enumerate().map(
+        let version = self.instance.read(cx).configuration.minecraft_version;
+        let quick_commands = h_flex().gap_1p5().flex_wrap().children(quick_commands(&version).enumerate().map(
             |(index, (command, label, icon))| {
-                let command = *command;
                 Button::new(("quick-command", index))
                     .xsmall()
                     .outline()
-                    .icon(Icon::new(icon.clone()).size_3p5())
-                    .label(label())
+                    .icon(Icon::new(icon).size_3p5())
+                    .label(label)
                     .disabled(!running)
                     .on_click(cx.listener(move |this, _, _, _| this.send_command(command.into())))
             },

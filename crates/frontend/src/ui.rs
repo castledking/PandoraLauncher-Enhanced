@@ -13,7 +13,7 @@ use gpui_component::{
     v_flex,
 };
 use rustc_hash::FxHashMap;
-use schema::game::GameId;
+use schema::game::{GameId, InstanceKind};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -30,8 +30,7 @@ use crate::{
         DataEntities,
         account::{AccountExt, redact_username},
         instance::{
-            InstanceAddedEvent, InstanceEntries, InstanceEntry, InstanceModifiedEvent, InstanceMovedToTopEvent,
-            InstanceRemovedEvent,
+            InstanceAddedEvent, InstanceEntry, InstanceModifiedEvent, InstanceMovedToTopEvent, InstanceRemovedEvent,
         },
     },
     icon::PandoraIcon,
@@ -129,6 +128,26 @@ pub enum PageType {
 }
 
 impl PageType {
+    fn minecraft_target(&self) -> Option<(&SharedString, InstanceKind)> {
+        match self {
+            Self::InstancePage { name } => Some((name, InstanceKind::Client)),
+            Self::ServerPage { name } => Some((name, InstanceKind::DedicatedServer)),
+            _ => None,
+        }
+    }
+
+    // Search and project pages persist just the name. Their parent page identifies
+    // which directory it belongs to, even while restoring a page before both entries load.
+    fn install_kind(path: &[Self], name: &SharedString) -> Option<InstanceKind> {
+        let (parent, kind) = path.iter().rev().find_map(Self::minecraft_target)?;
+        (parent == name).then_some(kind)
+    }
+
+    fn minecraft_entry<'a>(&self, data: &DataEntities, cx: &'a App) -> Option<&'a InstanceEntry> {
+        let (name, kind) = self.minecraft_target()?;
+        data.instances.read(cx).find_minecraft(name, kind, cx)
+    }
+
     pub fn title(&self, data: &DataEntities, cx: &App) -> SharedString {
         match self {
             PageType::Quickplay => t::quickplay::title().into(),
@@ -155,14 +174,11 @@ impl PageType {
             PageType::Syncing => t::instance::sync::label().into(),
             PageType::ModrinthProject { project_title, .. } => project_title.clone(),
             PageType::CurseforgeProject { project_title, .. } => project_title.clone(),
-            PageType::InstancePage { name } => {
-                InstanceEntries::find_title_by_name(&data.instances, name, cx).unwrap_or_else(|| name.clone())
+            PageType::InstancePage { name } | PageType::ServerPage { name } => {
+                self.minecraft_entry(data, cx).map(InstanceEntry::title).unwrap_or_else(|| name.clone())
             },
             PageType::Servers => t::server::title().into(),
             PageType::Hytale { page } => format!("{} {}", GameId::Hytale.name(), page.title()).into(),
-            PageType::ServerPage { name } => {
-                InstanceEntries::find_title_by_name(&data.instances, name, cx).unwrap_or_else(|| name.clone())
-            },
             PageType::HytaleServerPage { name } => name.clone(),
             PageType::HytaleBrowse { source, .. } => {
                 crate::pages::hytale_server::browse_page::source_title(*source).into()
@@ -436,7 +452,7 @@ impl LauncherUI {
 
         let mut pending_page = None;
 
-        let page = match Self::create_page(&data, main_page.clone(), window, cx) {
+        let page = match Self::create_page(&data, main_page.clone(), &original_page_path, window, cx) {
             Ok(page) => page,
             Err(page_type) => {
                 pending_page = Some((main_page, original_page_path));
@@ -444,7 +460,7 @@ impl LauncherUI {
                 let config = InterfaceConfig::get_mut(cx);
                 config.main_page = page_type.clone();
                 config.page_path = [].into();
-                Self::create_page(&data, page_type, window, cx).unwrap()
+                Self::create_page(&data, page_type, &[], window, cx).unwrap()
             },
         };
 
@@ -475,9 +491,14 @@ impl LauncherUI {
     fn create_page(
         data: &DataEntities,
         page: PageType,
+        path: &[PageType],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<LauncherPage, PageType> {
+        let install_id = |name: &SharedString| {
+            let kind = PageType::install_kind(path, name)?;
+            Some(data.instances.read(cx).find_minecraft(name, kind, cx)?.id)
+        };
         match page {
             PageType::Quickplay => Ok(LauncherPage::Quickplay(
                 cx.new(|cx| QuickplayPage::new(GameId::Minecraft, data, window, cx)),
@@ -498,9 +519,7 @@ impl LauncherUI {
                 Ok(LauncherPage::SkinEditor(cx.new(|cx| SkinEditorPage::new(session, data, window, cx))))
             },
             PageType::Modrinth { installing_for } => {
-                let installing_for = installing_for
-                    .as_ref()
-                    .map(|name| InstanceEntries::find_id_by_name(&data.instances, name, cx));
+                let installing_for = installing_for.as_ref().map(install_id);
 
                 if let Some(None) = installing_for {
                     return Err(PageType::Modrinth { installing_for: None });
@@ -510,9 +529,7 @@ impl LauncherUI {
                 Ok(LauncherPage::Modrinth(page))
             },
             PageType::Curseforge { installing_for } => {
-                let installing_for = installing_for
-                    .as_ref()
-                    .map(|name| InstanceEntries::find_id_by_name(&data.instances, name, cx));
+                let installing_for = installing_for.as_ref().map(install_id);
 
                 if let Some(None) = installing_for {
                     return Err(PageType::Curseforge { installing_for: None });
@@ -528,9 +545,7 @@ impl LauncherUI {
                 install_for,
                 project_title,
             } => {
-                let install_for_id = install_for
-                    .as_ref()
-                    .map(|name| InstanceEntries::find_id_by_name(&data.instances, name, cx));
+                let install_for_id = install_for.as_ref().map(install_id);
 
                 if let Some(None) = install_for_id {
                     return Err(PageType::ModrinthProject {
@@ -550,9 +565,7 @@ impl LauncherUI {
                 install_for,
                 project_title,
             } => {
-                let install_for_id = install_for
-                    .as_ref()
-                    .map(|name| InstanceEntries::find_id_by_name(&data.instances, name, cx));
+                let install_for_id = install_for.as_ref().map(install_id);
 
                 if let Some(None) = install_for_id {
                     return Err(PageType::CurseforgeProject {
@@ -573,11 +586,12 @@ impl LauncherUI {
                 });
                 Ok(LauncherPage::CurseforgeProject(page))
             },
-            PageType::InstancePage { ref name } => {
-                let Some(id) = InstanceEntries::find_id_by_name(&data.instances, name, cx) else {
+            PageType::InstancePage { .. } => {
+                let Some(entry) = page.minecraft_entry(data, cx) else {
                     return Err(PageType::Instances);
                 };
 
+                let id = entry.id;
                 Ok(LauncherPage::InstancePage(cx.new(|cx| InstancePage::new(id, data, window, cx))))
             },
             PageType::Servers => Ok(LauncherPage::Servers(cx.new(|cx| ServersPage::new(data, window, cx)))),
@@ -614,11 +628,12 @@ impl LauncherUI {
                     crate::pages::hytale_server::browse_page::HytaleBrowsePage::new(id, source, data, window, cx)
                 })))
             },
-            PageType::ServerPage { ref name } => {
-                let Some(id) = InstanceEntries::find_id_by_name(&data.instances, name, cx) else {
+            PageType::ServerPage { .. } => {
+                let Some(entry) = page.minecraft_entry(data, cx) else {
                     return Err(PageType::Servers);
                 };
 
+                let id = entry.id;
                 Ok(LauncherPage::ServerPage(cx.new(|cx| ServerPage::new(id, data, window, cx))))
             },
             PageType::Changelog => Ok(LauncherPage::Changelog(cx.new(|cx| ChangelogPage::new(data, window, cx)))),
@@ -681,7 +696,7 @@ impl LauncherUI {
             return;
         }
 
-        match Self::create_page(&self.data, page, window, cx) {
+        match Self::create_page(&self.data, page, &page_path, window, cx) {
             Ok(page) => {
                 let previous_page = std::mem::replace(&mut self.page, page);
                 if page_path.contains(&previous_page_type) {
@@ -695,7 +710,7 @@ impl LauncherUI {
                 config.page_path = [].into();
                 config.workspace.record_route(&fallback);
                 self.previous_pages.clear();
-                self.page = Self::create_page(&self.data, fallback, window, cx).unwrap();
+                self.page = Self::create_page(&self.data, fallback, &[], window, cx).unwrap();
             },
         }
 
@@ -750,7 +765,7 @@ impl LauncherUI {
 impl Render for LauncherUI {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Some(pending_page) = self.pending_page.clone() {
-            if let Ok(page) = Self::create_page(&self.data, pending_page.0.clone(), window, cx) {
+            if let Ok(page) = Self::create_page(&self.data, pending_page.0.clone(), &pending_page.1, window, cx) {
                 self.pending_page = None;
                 self.previous_pages.clear();
                 self.page_history_forwards.clear();
@@ -1261,6 +1276,33 @@ fn open_bug_report_url(window: &mut Window, cx: &mut App) {
 #[cfg(test)]
 mod workspace_route_tests {
     use super::{InterfaceConfig, PageType, WorkspacePage, workspace_route};
+
+    #[test]
+    fn minecraft_routes_keep_same_named_clients_and_servers_separate() {
+        use schema::game::InstanceKind;
+
+        let name = gpui::SharedString::from("Forge 1.7.10");
+        for (page, kind) in [
+            (PageType::InstancePage { name: name.clone() }, InstanceKind::Client),
+            (PageType::ServerPage { name: name.clone() }, InstanceKind::DedicatedServer),
+        ] {
+            assert_eq!(page.minecraft_target(), Some((&name, kind)));
+            for provider in [
+                PageType::Modrinth {
+                    installing_for: Some(name.clone()),
+                },
+                PageType::Curseforge {
+                    installing_for: Some(name.clone()),
+                },
+            ] {
+                let path = [page.clone(), provider];
+                assert_eq!(PageType::install_kind(&path[..1], &name), Some(kind));
+                assert_eq!(PageType::install_kind(&path, &name), Some(kind));
+                assert_eq!(PageType::install_kind(&path, &"Other".into()), None);
+            }
+        }
+        assert_eq!(PageType::install_kind(&[], &name), None);
+    }
 
     #[test]
     fn validates_restored_hytale_routes_at_the_launcher_entry_point() {

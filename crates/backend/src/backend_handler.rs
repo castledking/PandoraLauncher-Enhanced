@@ -30,6 +30,7 @@ use schema::{
     curseforge::{
         CachedCurseforgeFileInfo, CurseforgeFingerprintRequest, CurseforgeGetModFilesRequest, CurseforgeHashAlgo,
     },
+    game::{GameId, InstanceKind},
     loader::Loader,
     minecraft_profile::{MinecraftProfileResponse, SkinVariant},
     modrinth::{ModrinthLoader, ModrinthVersionsFromHashesRequest},
@@ -507,6 +508,9 @@ impl BackendState {
                 let mut id = None;
 
                 for instance in self.instance_state.read().instances.iter() {
+                    if !instance.configuration.get_ref().is_for(GameId::Minecraft, InstanceKind::Client) {
+                        continue;
+                    }
                     if instance.name == &name {
                         id = Some(instance.id);
                         break;

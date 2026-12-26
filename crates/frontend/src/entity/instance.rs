@@ -89,23 +89,17 @@ impl InstanceEntries {
         });
     }
 
-    pub fn find_title_by_name(entity: &Entity<Self>, name: &SharedString, cx: &App) -> Option<SharedString> {
-        for (_, entry) in &entity.read(cx).entries {
-            let entry = entry.read(cx);
-            if &entry.name == name {
-                return Some(entry.title());
-            }
-        }
-        None
-    }
-
-    pub fn find_id_by_name(entity: &Entity<Self>, name: &SharedString, cx: &App) -> Option<InstanceID> {
-        for (id, entry) in &entity.read(cx).entries {
-            if &entry.read(cx).name == name {
-                return Some(*id);
-            }
-        }
-        None
+    /// Clients and servers live in separate directories and may share a name.
+    pub fn find_minecraft<'a>(
+        &self,
+        name: &SharedString,
+        kind: InstanceKind,
+        cx: &'a App,
+    ) -> Option<&'a InstanceEntry> {
+        self.entries
+            .values()
+            .map(|entry| entry.read(cx))
+            .find(|entry| &entry.name == name && entry.configuration.is_for(GameId::Minecraft, kind))
     }
 
     pub fn find_name_by_id(entity: &Entity<Self>, id: InstanceID, cx: &App) -> Option<SharedString> {

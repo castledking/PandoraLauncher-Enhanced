@@ -2779,9 +2779,14 @@ impl Window {
 
     #[inline]
     fn snapped_content_mask(&self) -> ContentMask<ScaledPixels> {
-        ContentMask {
-            bounds: self.cover_bounds(self.content_mask().bounds),
+        let mask = self.content_mask().bounds;
+        let mut bounds = self.cover_bounds(mask);
+        // An element that clips to itself and is scrolled out of view has nothing left to show.
+        // Between two device pixels, covering that nothing would still show a line of it.
+        if mask.is_empty() {
+            bounds.size = Default::default();
         }
+        ContentMask { bounds }
     }
 
     /// Call to prevent the default action of an event. Currently only used to prevent

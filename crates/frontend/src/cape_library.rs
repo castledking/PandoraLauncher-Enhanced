@@ -2,11 +2,11 @@
 
 use std::{
     borrow::Cow,
-    fs,
+    fs::{self, File},
     io::{self, Cursor},
     path::{Path, PathBuf},
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
 
 use bridge::message::SkinDestination;
@@ -17,12 +17,23 @@ use schema::unique_bytes::UniqueBytes;
 use crate::{
     FrontendDirectories,
     cape::{self, Cape, CapePreview},
+    interface_config::InterfaceConfig,
     minecraft_capes::MOD_NAME,
     skin_editor::footage::Footage,
 };
 
 /// Larger files can't be capes, and aren't worth reading to find out.
 const MAX_FILE_SIZE: u64 = 32 << 20;
+
+/// What the folder starts out with, and the names to give them there.
+const DEFAULTS: &[(&str, &[u8])] = &[
+    ("Ember Keep.png", include_bytes!("../../../assets/capes/ember-keep.png")),
+    ("Mosslight.png", include_bytes!("../../../assets/capes/mosslight.png")),
+    ("Tideline Signal.png", include_bytes!("../../../assets/capes/tideline-signal.png")),
+];
+
+/// When the default capes say they were made: in 2000, so that all others come before them.
+const DEFAULTS_MODIFIED: Duration = Duration::from_secs(946_684_800);
 
 /// A cape in the folder.
 #[derive(Clone)]
@@ -48,6 +59,34 @@ impl Global for LastSaved {}
 
 pub fn folder(cx: &App) -> Arc<Path> {
     cx.global::<FrontendDirectories>().cape_folder.clone()
+}
+
+/// Puts the default capes in the folder. Each is only ever added once, so that deleting one gets rid
+/// of it.
+pub fn add_defaults(cx: &mut App) {
+    let folder = folder(cx);
+    for (file, png) in DEFAULTS {
+        if InterfaceConfig::get(cx).added_default_capes.iter().any(|added| added == file) {
+            continue;
+        }
+        match add_default(&folder, file, png) {
+            Ok(()) => InterfaceConfig::get_mut(cx).added_default_capes.push(file.to_string()),
+            Err(error) => log::warn!("Couldn't add {file} to the capes: {error}"),
+        }
+    }
+}
+
+fn add_default(folder: &Path, file: &str, png: &[u8]) -> io::Result<()> {
+    let path = folder.join(file);
+    if path.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(folder)?;
+    write(&path, png)?;
+    // It's no less of a cape without
+    let modified = SystemTime::UNIX_EPOCH + DEFAULTS_MODIFIED;
+    _ = File::options().write(true).open(&path).and_then(|file| file.set_modified(modified));
+    Ok(())
 }
 
 /// Every cape in the folder, the newest first. Those in `known` that haven't changed since aren't
@@ -196,7 +235,7 @@ mod tests {
 
     use bridge::message::SkinDestination;
 
-    use super::{delete, file_name, read, rename, save};
+    use super::{DEFAULTS, add_default, delete, file_name, read, rename, save};
     use crate::cape::tests::cape;
 
     struct TestFolder(PathBuf);
@@ -236,6 +275,27 @@ mod tests {
         delete(&folder, "Banner.png").unwrap();
         let names: Vec<_> = read(&folder, &capes).iter().map(|cape| cape.name().to_owned()).collect();
         assert_eq!(names, ["Flag"]);
+    }
+
+    #[test]
+    fn default_capes_come_after_others() {
+        let test = TestFolder(std::env::temp_dir().join(format!("pandora-default-capes-{}", std::process::id())));
+        let folder = test.0.join("capes");
+        let red = cape(Some(r#"{"version":1,"frames":1}"#), 64, &[[255, 0, 0, 255]]);
+        for name in ["Red", "Mosslight"] {
+            save(&folder, &red, &SkinDestination::New { name: name.into() }).unwrap();
+        }
+        for (file, png) in DEFAULTS {
+            assert_eq!(file_name(file), *file);
+            add_default(&folder, file, png).unwrap();
+        }
+
+        let capes = read(&folder, &[]);
+        assert!(capes.iter().all(|cape| cape.preview.from_pandora));
+        let (own, defaults) = capes.split_at(2);
+        assert!(own.iter().all(|cape| *cape.png == *red), "one with the same name was replaced");
+        let names: Vec<_> = defaults.iter().map(|cape| cape.name()).collect();
+        assert_eq!(names, ["Ember Keep", "Tideline Signal"]);
     }
 
     #[test]

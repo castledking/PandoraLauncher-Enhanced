@@ -296,6 +296,12 @@ pub struct InterfaceConfig {
         deserialize_with = "schema::try_deserialize"
     )]
     pub added_default_backgrounds: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub added_default_capes: Vec<String>,
     /// Whether the quickplay page shows `background_image` in place of `custom_background`, when there is one.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub quickplay_matches_launcher: bool,
@@ -846,6 +852,7 @@ impl Default for InterfaceConfig {
             background_theme: None,
             random_background: false,
             added_default_backgrounds: Vec::new(),
+            added_default_capes: Vec::new(),
             quickplay_matches_launcher: false,
             show_quickplay_skin: true,
             skin_animation: true,

@@ -95,6 +95,7 @@ pub struct CapesPage {
 
 impl CapesPage {
     pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cape_library::add_defaults(cx);
         let (skin, variant) = skin_editor::wearer(cx);
         let model = PlayerModelState::new(cx, skin, variant);
         model.update(cx, |model, _| model.yaw = BACK_YAW);

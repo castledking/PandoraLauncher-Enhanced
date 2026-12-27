@@ -4,6 +4,7 @@ pub mod content_label;
 pub mod dropped;
 pub mod game_output;
 pub mod handle;
+pub mod horizon;
 pub mod hytale;
 pub mod hytale_character;
 pub mod import;

@@ -33,8 +33,8 @@ use std::{
 use bridge::{
     game_output::GameOutputLogLevel,
     hytale::{
-        HytaleConfigRevision, HytalePropertiesPatch, HytaleServerId, HytaleServerPropertiesFile, HytaleServerSettings,
-        HytaleServerSummary,
+        HytaleConfigRevision, HytaleInstall, HytalePropertiesPatch, HytaleServerId, HytaleServerPropertiesFile,
+        HytaleServerSettings, HytaleServerSummary, Patchline,
     },
     instance::InstanceStatus,
     message::{EmbeddedOrRaw, GameOutputMsg, MessageToBackend, MessageToFrontend},
@@ -335,6 +335,19 @@ impl BackendState {
         };
         let roots = hytale::official_data_roots(base.home_dir(), Some(base.data_dir()));
         hytale::official_install_candidates(&roots)
+    }
+
+    pub(crate) fn hytale_installs(&self) -> Vec<HytaleInstall> {
+        let describe = |folder: PathBuf| HytaleInstall {
+            channel: if folder.components().any(|part| part.as_os_str() == Patchline::PreRelease.name()) {
+                Patchline::PreRelease
+            } else {
+                Patchline::Release
+            },
+            version: mods::installed_version(&folder.join(hytale::SERVER_DIR)),
+            folder,
+        };
+        self.find_hytale_installs().into_iter().map(describe).collect()
     }
 
     pub(crate) async fn import_hytale_server(

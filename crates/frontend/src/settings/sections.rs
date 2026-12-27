@@ -10,8 +10,8 @@ use crate::{
     icon::PandoraIcon,
     interface_config::LiveGameOutputDisplay,
     settings::{
-        SettingGroup, SettingItem, SettingItemWidget, SettingPage, SettingsRoot, appearance, content_labels, general,
-        hooks, java, network, previews, resources, servers, troubleshooting,
+        SettingGroup, SettingItem, SettingItemWidget, SettingPage, SettingsRoot, appearance, content_labels, games,
+        general, hooks, java, network, resources, servers, troubleshooting,
     },
     ui::PageType,
 };
@@ -33,6 +33,7 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
         descriptions,
         separate_window,
         os_titlebar,
+        classic_look,
         hide_main_window,
         quit_with_main_window,
         game_output,
@@ -50,7 +51,7 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
         quickplay_image,
         match_launcher,
     ] = appearance::background_items(cx);
-    let [recent_instances, sidebar_icons] = appearance::sidebar_items();
+    let [recent_instances, sidebar_icons, settings_sidebar_icons] = appearance::sidebar_items();
     let [
         language,
         delete_mods,
@@ -74,6 +75,11 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
             ],
         )
         .look(sections::display, PandoraIcon::Palette, pages::appearance_desc),
+        SettingPage::new(t::settings::games, vec![SettingGroup::new(None, games::items())]).look(
+            sections::display,
+            PandoraIcon::Gamepad2,
+            pages::games_desc,
+        ),
         SettingPage::new(
             t::quickplay::title,
             vec![
@@ -103,10 +109,19 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
         SettingPage::new(
             pages::layout,
             vec![
-                SettingGroup::new(Some(t::settings::appearance::sidebar), [sidebar_icons, recent_instances]),
+                SettingGroup::new(
+                    Some(t::settings::appearance::sidebar),
+                    [sidebar_icons, settings_sidebar_icons, recent_instances],
+                ),
                 SettingGroup::new(
                     Some(t::settings::appearance::window),
-                    [os_titlebar, quit_with_main_window, separate_window, descriptions],
+                    [
+                        classic_look,
+                        os_titlebar,
+                        quit_with_main_window,
+                        separate_window,
+                        descriptions,
+                    ],
                 ),
             ],
         )
@@ -169,11 +184,6 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
             sections::system,
             PandoraIcon::Bug,
             pages::troubleshooting_desc,
-        ),
-        SettingPage::new(t::settings::previews, vec![SettingGroup::new(None, previews::items())]).look(
-            sections::system,
-            PandoraIcon::WandSparkles,
-            pages::previews_desc,
         ),
     ]
 }

@@ -192,10 +192,12 @@ pub fn start(
         let accounts = cx.new(|_| AccountEntries::default());
         let hytale_servers = cx.new(|_| entity::hytale::HytaleServerEntries::default());
         let hytale_account = cx.new(|_| entity::hytale::HytaleAccountEntry::default());
+        let horizon = cx.new(|_| entity::horizon::HorizonState::new(backend_handle.clone()));
         let data = DataEntities {
             instances,
             hytale_servers,
             hytale_account,
+            horizon,
             metadata,
             backend_handle,
             accounts,
@@ -205,7 +207,7 @@ pub fn start(
             }),
         };
 
-        if InterfaceConfig::get(cx).new_settings {
+        if !InterfaceConfig::get(cx).workspace.classic_look {
             // The backend skips it if there's one from today already, or nothing changed since
             data.backend_handle.send(MessageToBackend::BackUpAppData { channel: None });
         }

@@ -86,9 +86,6 @@ pub struct InterfaceConfig {
     pub main_window_bounds: WindowBounds,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub settings_separate_window: bool,
-    /// Whether the settings show in their new layout, which has pages the old one lacks.
-    #[serde(default, deserialize_with = "schema::try_deserialize")]
-    pub new_settings: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub game_output_window_bounds: WindowBounds,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -103,6 +100,9 @@ pub struct InterfaceConfig {
     pub sidebar_width: f32,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub show_sidebar_icons: bool,
+    /// Whether the pages in the settings' own sidebar have icons.
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub show_settings_sidebar_icons: bool,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub show_recent_instances: bool,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
@@ -168,6 +168,10 @@ pub struct InterfaceConfig {
     pub servers_view_mode: ViewMode,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub hytale_servers_view_mode: ViewMode,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub horizon_instances_view_mode: ViewMode,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub horizon_servers_view_mode: ViewMode,
     /// What a Hytale server's Add button adds from: whichever was used last.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub hytale_add_source: HytaleAddSource,
@@ -787,13 +791,13 @@ impl Default for InterfaceConfig {
             background_opacity: default_background_opacity(),
             main_window_bounds: Default::default(),
             settings_separate_window: true,
-            new_settings: false,
             game_output_window_bounds: Default::default(),
             main_page: Default::default(),
             page_path: Default::default(),
             sidebar_width: Default::default(),
             workspace: Default::default(),
             show_sidebar_icons: true,
+            show_settings_sidebar_icons: true,
             show_recent_instances: true,
             show_quickplay_page: true,
             quick_delete_mods: Default::default(),
@@ -835,6 +839,8 @@ impl Default for InterfaceConfig {
             instances_view_mode: Default::default(),
             servers_view_mode: Default::default(),
             hytale_servers_view_mode: Default::default(),
+            horizon_instances_view_mode: Default::default(),
+            horizon_servers_view_mode: Default::default(),
             hytale_add_source: Default::default(),
             instance_group_order: Vec::new(),
             saved_instance_groups: Vec::new(),

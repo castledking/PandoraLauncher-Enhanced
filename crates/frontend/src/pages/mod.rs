@@ -2,6 +2,8 @@ pub mod capes_page;
 pub mod changelog_page;
 pub mod curseforge_page;
 pub mod curseforge_project_page;
+pub mod horizon;
+pub mod hytale_instances_page;
 pub mod hytale_server;
 pub mod hytale_servers_page;
 pub mod import;

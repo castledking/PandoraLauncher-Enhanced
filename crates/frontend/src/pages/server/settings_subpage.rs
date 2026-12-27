@@ -33,6 +33,7 @@ use crate::{
     },
     entity::{DataEntities, instance::InstanceEntry},
     icon::PandoraIcon,
+    modals::create_server::{VersionsState, edition_picker, login_note, platform_picker},
     pages::{instances_page::VersionList, servers_page::server_details},
 };
 
@@ -40,13 +41,6 @@ use crate::{
 /// at the client defaults.
 const DEFAULT_MIN_MEMORY: u32 = 1024;
 const DEFAULT_MAX_MEMORY: u32 = 4096;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum VersionsState {
-    Loading,
-    Loaded,
-    Failed,
-}
 
 pub struct ServerSettingsSubpage {
     instance: Entity<InstanceEntry>,
@@ -466,10 +460,11 @@ impl ServerSettingsSubpage {
             .is_some_and(|version| picked_platform != current_platform || version.as_str() != current_version.as_str());
 
         let entity = cx.entity().downgrade();
-        let tiles =
-            crate::modals::create_server::platform_picker(picked_platform, false, cx, move |platform, window, cx| {
-                _ = entity.update(cx, |this, cx| this.pick_platform(platform, window, cx));
-            });
+        let pick = move |platform, window: &mut Window, cx: &mut App| {
+            _ = entity.update(cx, |this, cx| this.pick_platform(platform, window, cx));
+        };
+        let tiles = platform_picker(picked_platform, false, cx, pick.clone());
+        let editions = edition_picker(picked_platform, false, cx, pick);
 
         let version_picker = match self.versions_state {
             VersionsState::Loading => Skeleton::new().w_full().min_h_8().max_h_8().rounded_md().into_any_element(),
@@ -531,7 +526,7 @@ impl ServerSettingsSubpage {
                 notes.push((false, t::server::software::custom_jar_off().into()));
             }
         }
-        if let Some(note) = crate::modals::create_server::login_note(picked_platform, picked_version.as_ref()) {
+        if let Some(note) = login_note(picked_platform, picked_version.as_ref()) {
             notes.push((false, note));
         }
 
@@ -545,6 +540,7 @@ impl ServerSettingsSubpage {
         Some(
             card(PandoraIcon::Server, t::server::software::title(), t::server::software::desc(), cx)
                 .child(tiles)
+                .children(editions)
                 .child(crate::labelled(t::server::software::version(), version_picker))
                 .children(notes.into_iter().map(|(warning, note)| {
                     h_flex()

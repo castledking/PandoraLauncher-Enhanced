@@ -1,0 +1,940 @@
+//! Horizon's instances and its servers, as cards or a list the way Minecraft's are.
+use std::{path::Path, time::Duration};
+
+use bridge::{
+    horizon::{Instance, Request, Response, Server, ServerAction},
+    instance::InstanceStatus,
+};
+use gpui::{prelude::*, *};
+use gpui_component::{
+    ActiveTheme, Disableable, Icon, IndexPath, Sizable, StyledExt, WindowExt,
+    button::{Button, ButtonVariants},
+    checkbox::Checkbox,
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
+    select::{Select, SelectEvent, SelectState},
+    table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
+    v_flex,
+};
+use schema::game::GameId;
+use strum::IntoEnumIterator;
+
+use crate::{
+    component::{
+        error_alert::ErrorAlert,
+        instance_identity::{card_size, icon_size, name_button},
+        instance_list::delete_menu_item,
+        list_order::{self, ListOrder},
+        named_dropdown::{NamedDropdown, NamedDropdownItem},
+        responsive_grid::ResponsiveGrid,
+        welcome::Welcome,
+    },
+    entity::{DataEntities, horizon},
+    icon::PandoraIcon,
+    interface_config::{InterfaceConfig, ViewMode},
+    modals::create_server::EULA_URL,
+    pages::{page::Page, servers_page::status_pill},
+    root,
+    ui::PageType,
+    workspace::WorkspacePage,
+};
+
+/// How often the servers are looked at while their page is open.
+const SERVER_POLL: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ListKind {
+    Instances,
+    Servers,
+}
+
+impl ListKind {
+    fn view(self, cx: &App) -> ViewMode {
+        let config = InterfaceConfig::get(cx);
+        match self {
+            Self::Instances => config.horizon_instances_view_mode,
+            Self::Servers => config.horizon_servers_view_mode,
+        }
+    }
+
+    fn set_view(self, view: ViewMode, cx: &mut App) {
+        let config = InterfaceConfig::get_mut(cx);
+        match self {
+            Self::Instances => config.horizon_instances_view_mode = view,
+            Self::Servers => config.horizon_servers_view_mode = view,
+        }
+    }
+}
+
+pub struct HorizonListPage {
+    kind: ListKind,
+    data: DataEntities,
+    table: Entity<TableState<HorizonList>>,
+    view_dropdown: Entity<SelectState<NamedDropdown<ViewMode>>>,
+    _poll: Option<Task<()>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl HorizonListPage {
+    pub fn new(kind: ListKind, data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let view_dropdown = cx.new(|cx| {
+            let items: Vec<_> = ViewMode::iter()
+                .map(|view| NamedDropdownItem {
+                    name: view.name(),
+                    item: view,
+                })
+                .collect();
+            let row = items.iter().position(|item| item.item == kind.view(cx)).unwrap_or(0);
+            SelectState::new(NamedDropdown::new(items), Some(IndexPath::new(row)), window, cx)
+        });
+        let mut subscriptions = super::keep_fresh(data, window, cx);
+        subscriptions.push(cx.subscribe(
+            &view_dropdown,
+            move |_, _, event: &SelectEvent<NamedDropdown<ViewMode>>, cx| {
+                if let SelectEvent::Confirm(Some(view)) = event {
+                    kind.set_view(*view, cx);
+                    cx.notify();
+                }
+            },
+        ));
+        // A server can be started, stopped or crash without Pandora having a hand in it
+        let poll = (kind == ListKind::Servers).then(|| {
+            let state = data.horizon.downgrade();
+            cx.spawn(async move |_, cx| {
+                loop {
+                    cx.background_executor().timer(SERVER_POLL).await;
+                    if state.update(cx, |state, cx| state.refresh_servers(cx)).is_err() {
+                        break;
+                    }
+                }
+            })
+        });
+        Self {
+            kind,
+            data: data.clone(),
+            table: HorizonList::create_table(kind, data, window, cx),
+            view_dropdown,
+            _poll: poll,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    fn create_button(&self) -> Button {
+        let data = self.data.clone();
+        match self.kind {
+            ListKind::Instances => Button::new("horizon-create")
+                .label(t::instance::create())
+                .on_click(move |_, window, cx| open_create_instance(&data, window, cx)),
+            ListKind::Servers => Button::new("horizon-create")
+                .label(t::server::create::title())
+                .on_click(move |_, window, cx| open_create_server(&data, window, cx)),
+        }
+        .success()
+        .icon(PandoraIcon::Plus)
+    }
+
+    fn render_empty_state(&self) -> impl IntoElement {
+        let icon = |icon: PandoraIcon| Icon::new(icon).size_8();
+        let create = self.create_button().large();
+        match self.kind {
+            ListKind::Instances => Welcome::new(
+                icon(PandoraIcon::Box),
+                t::horizon::instances::empty_title(),
+                t::horizon::instances::empty_body(),
+            )
+            .feature(PandoraIcon::Rocket, t::horizon::welcome::play(), t::horizon::welcome::play_desc())
+            .feature(PandoraIcon::Puzzle, t::horizon::welcome::mods(), t::horizon::welcome::mods_desc())
+            .feature(
+                PandoraIcon::Layers,
+                t::horizon::instances::separate(),
+                t::horizon::instances::separate_desc(),
+            )
+            .action(create.label(t::horizon::instances::create_first())),
+            ListKind::Servers => Welcome::new(
+                icon(PandoraIcon::Server),
+                t::server::list::empty_title(),
+                t::horizon::servers::empty_body(),
+            )
+            .feature(
+                PandoraIcon::ChartNoAxesCombined,
+                t::horizon::servers::panel(),
+                t::horizon::servers::panel_desc(),
+            )
+            .feature(PandoraIcon::Users, t::horizon::servers::friends(), t::horizon::servers::friends_desc())
+            .feature(PandoraIcon::Archive, t::horizon::servers::backups(), t::horizon::servers::backups_desc())
+            .action(create.label(t::server::list::create_first())),
+        }
+    }
+}
+
+impl Page for HorizonListPage {
+    fn controls(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if super::not_connected(&self.data, cx).is_some() {
+            return h_flex();
+        }
+        let data = self.data.clone();
+        let open = Button::new("horizon-open")
+            .icon(PandoraIcon::ExternalLink)
+            .label(t::horizon::open())
+            .on_click(move |_, window, cx| horizon::open_launcher(&data, window, cx));
+        // Wrapped in a div so it doesn't take up the rest of the title bar
+        let select_view =
+            div().child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
+        h_flex().gap_3().child(self.create_button()).child(open).child(select_view)
+    }
+
+    fn scrollable(&self, cx: &App) -> bool {
+        self.kind.view(cx) == ViewMode::Cards || self.table.read(cx).delegate().items.is_empty()
+    }
+}
+
+impl Render for HorizonListPage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(welcome) = super::not_connected(&self.data, cx) {
+            let problem = super::connection_problem(&self.data, cx);
+            return v_flex()
+                .size_full()
+                .when_some(problem, |page, problem| {
+                    page.child(div().p_4().child(ErrorAlert::new(t::horizon::open_error().into(), problem)))
+                })
+                .child(welcome)
+                .into_any_element();
+        }
+        if self.table.read(cx).delegate().items.is_empty() {
+            return self.render_empty_state().into_any_element();
+        }
+        match self.kind.view(cx) {
+            ViewMode::Cards => {
+                let items = self.table.read(cx).delegate().items.clone();
+                let header = (self.kind == ListKind::Servers).then(|| {
+                    let running = items.iter().filter(|item| item.status(&self.data, cx) == InstanceStatus::Running);
+                    let summary = t::server::list::summary(items.len(), running.count());
+                    div().text_sm().text_color(cx.theme().muted_foreground).child(summary)
+                });
+                let cards: Vec<_> = items
+                    .iter()
+                    .enumerate()
+                    .map(|(index, item)| render_card(index, item, &self.data, cx).into_any_element())
+                    .collect();
+                v_flex()
+                    .size_full()
+                    .p_4()
+                    .gap_3()
+                    .children(header)
+                    .child(ResponsiveGrid::new(card_size(cx)).size_full().gap_4().children(cards))
+                    .into_any_element()
+            },
+            // The table brings its own scrolling and header
+            view => DataTable::new(&self.table)
+                .with_size(view.row_height(cx))
+                .bordered(false)
+                .scrollbar_visible(true, true)
+                .into_any_element(),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Item {
+    Instance(Instance),
+    Server(Server),
+}
+
+impl Item {
+    fn name(&self) -> &str {
+        match self {
+            Self::Instance(instance) => &instance.name,
+            Self::Server(server) => &server.name,
+        }
+    }
+
+    fn folder(&self) -> &Path {
+        match self {
+            Self::Instance(instance) => &instance.home,
+            Self::Server(server) => &server.dir,
+        }
+    }
+
+    fn status(&self, data: &DataEntities, cx: &App) -> InstanceStatus {
+        let state = data.horizon.read(cx);
+        match self {
+            Self::Instance(instance) => state.status(&instance.id),
+            Self::Server(server) => state.server_status(server),
+        }
+    }
+}
+
+fn version_label(instance: &Instance) -> SharedString {
+    match &instance.version_label {
+        Some(version) => version.clone().into(),
+        None => t::horizon::instances::newest_version().into(),
+    }
+}
+
+fn playtime_label(instance: &Instance) -> SharedString {
+    if instance.played_secs == 0 {
+        t::horizon::instances::not_played().into()
+    } else {
+        t::horizon::instances::played(&crate::pages::instance::quickplay_subpage::format_playtime(instance.played_secs))
+            .into()
+    }
+}
+
+/// Horizon's mark on a tinted square, or a server's.
+fn item_icon(item: &Item, view: ViewMode, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let size = icon_size(view, cx);
+    let picture = match item {
+        Item::Instance(_) if view == ViewMode::Cards => crate::ui::game_icon_at(GameId::Horizon, size * 0.6),
+        Item::Instance(_) => return crate::ui::game_icon_at(GameId::Horizon, size),
+        Item::Server(_) if view == ViewMode::Cards => Icon::new(PandoraIcon::Server).size_6().into_any_element(),
+        Item::Server(_) => return Icon::new(PandoraIcon::Server).size(size).into_any_element(),
+    };
+    div()
+        .size(size)
+        .flex_shrink_0()
+        .rounded(theme.radius)
+        .bg(theme.primary.opacity(0.12))
+        .text_color(theme.primary)
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(picture)
+        .into_any_element()
+}
+
+/// The name, which renames an instance when it's clicked. Horizon has no way to rename a server.
+fn item_name(index: usize, item: &Item, data: &DataEntities) -> AnyElement {
+    match item {
+        Item::Instance(instance) => {
+            let instance = instance.clone();
+            let data = data.clone();
+            name_button(index, instance.name.clone().into(), move |window, cx| {
+                rename(&instance, &data, window, cx)
+            })
+        },
+        Item::Server(server) => div()
+            .min_w_0()
+            .truncate()
+            .child(SharedString::from(server.name.clone()))
+            .into_any_element(),
+    }
+}
+
+fn rename(instance: &Instance, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    let id = instance.id.clone();
+    let data = data.clone();
+    let current = SharedString::from(instance.name.clone());
+    crate::modals::rename_instance::open_rename_dialog(current, window, cx, move |name, window, cx| {
+        if name.is_empty() {
+            return Err(t::horizon::instances::name_empty());
+        }
+        let request = Request::RenameInstance {
+            id: id.clone(),
+            name: name.to_owned(),
+        };
+        horizon::change(&data, request, t::horizon::change_error(), false, window, cx, |_, _, _| {});
+        Ok(())
+    });
+}
+
+fn manage(server: &Server, action: ServerAction, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    let request = Request::Manage {
+        dir: server.dir.clone(),
+        action,
+    };
+    let error = match action {
+        ServerAction::Start => t::server::action::start_error(),
+        _ => t::horizon::change_error(),
+    };
+    horizon::change(data, request, error, true, window, cx, move |_, window, cx| {
+        if action == ServerAction::Backup {
+            let message = SharedString::from(t::horizon::servers::backed_up());
+            window.push_notification((gpui_component::notification::NotificationType::Success, message), cx);
+        }
+    });
+}
+
+/// Start, or stop when it's running.
+fn power_button(index: usize, item: &Item, data: &DataEntities, cx: &App) -> Button {
+    let status = item.status(data, cx);
+    let button = Button::new(("horizon-power", index));
+    let data = data.clone();
+    let item = item.clone();
+    match (status, &item) {
+        (InstanceStatus::NotRunning, _) => button
+            .success()
+            .icon(PandoraIcon::Play)
+            .label(t::server::action::start())
+            .on_click(move |_, window, cx| match &item {
+                Item::Instance(instance) => horizon::play(&data, instance, window, cx),
+                Item::Server(server) => manage(server, ServerAction::Start, &data, window, cx),
+            }),
+        (InstanceStatus::Running, Item::Instance(_)) => button
+            .danger()
+            .icon(PandoraIcon::Close)
+            .label(t::instance::kill())
+            .on_click(move |_, _, cx| {
+                if let Item::Instance(instance) = &item {
+                    data.horizon.update(cx, |state, cx| state.stop_game(&instance.id, cx));
+                }
+            }),
+        (InstanceStatus::Running, Item::Server(_)) => button
+            .danger()
+            .icon(PandoraIcon::Close)
+            .label(t::server::action::stop())
+            .on_click(move |_, window, cx| {
+                if let Item::Server(server) = &item {
+                    manage(server, ServerAction::Stop, &data, window, cx);
+                }
+            }),
+        (InstanceStatus::Launching, _) => button
+            .warning()
+            .icon(PandoraIcon::Loader)
+            .label(t::server::status::starting())
+            .disabled(true),
+        (InstanceStatus::Stopping, _) => button
+            .danger()
+            .icon(PandoraIcon::Loader)
+            .label(t::server::status::stopping())
+            .disabled(true),
+    }
+}
+
+/// What there is to do with it besides starting it: finding mods for an instance, and for a
+/// server its panel, which only answers while the server runs. The icon comes separately, as the list
+/// has no room for it.
+fn second_button(index: usize, item: &Item, data: &DataEntities, cx: &App) -> (PandoraIcon, Button) {
+    let running = item.status(data, cx) == InstanceStatus::Running;
+    let button = Button::new(("horizon-second", index)).info();
+    let data = data.clone();
+    match item {
+        Item::Instance(instance) if !instance.takes_content() => {
+            let folder = instance.home.clone();
+            let button = button
+                .label(t::horizon::folder())
+                .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx));
+            (PandoraIcon::FolderOpen, button)
+        },
+        Item::Instance(instance) => {
+            let id = instance.id.clone();
+            let button = button.label(t::horizon::instances::add_mods()).on_click(move |_, window, cx| {
+                InterfaceConfig::get_mut(cx).workspace.horizon_target = Some(id.clone());
+                let discover = PageType::Horizon {
+                    page: WorkspacePage::Discover,
+                };
+                root::switch_page(discover, &[], window, cx);
+            });
+            (PandoraIcon::Puzzle, button)
+        },
+        Item::Server(server) => {
+            let dir = server.dir.clone();
+            let button = button
+                .label(t::horizon::servers::manage())
+                .disabled(!running)
+                .when(!running, |button| button.tooltip(t::horizon::servers::manage_stopped()))
+                .on_click(move |_, window, cx| {
+                    let request = Request::Panel(dir.clone());
+                    horizon::change(&data, request, t::horizon::change_error(), false, window, cx, |answer, _, cx| {
+                        if let Response::Link(link) = answer {
+                            cx.open_url(&link);
+                        }
+                    });
+                });
+            (PandoraIcon::Settings2, button)
+        },
+    }
+}
+
+fn menu_items(menu: PopupMenu, item: &Item, data: &DataEntities, cx: &App) -> PopupMenu {
+    let status = item.status(data, cx);
+    let folder = item.folder().to_path_buf();
+    let open_folder = PopupMenuItem::new(match item {
+        Item::Instance(_) => t::horizon::open_folder(),
+        Item::Server(_) => t::server::action::open_folder(),
+    })
+    .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx));
+    let menu = menu.item(open_folder);
+    match item {
+        Item::Instance(instance) => menu
+            .item(PopupMenuItem::new(t::common::rename()).on_click({
+                let instance = instance.clone();
+                let data = data.clone();
+                move |_, window, cx| rename(&instance, &data, window, cx)
+            }))
+            .when(can_remove(item), |menu| {
+                let label = t::instance::delete();
+                menu.separator()
+                    .item(remove_item(label, status == InstanceStatus::NotRunning, item, data))
+            }),
+        Item::Server(server) => {
+            let action = |label: &'static str, action: ServerAction| {
+                let server = server.clone();
+                let data = data.clone();
+                PopupMenuItem::new(label).on_click(move |_, window, cx| manage(&server, action, &data, window, cx))
+            };
+            let working = data.horizon.read(cx).working_on(server);
+            menu.item(action(t::horizon::servers::back_up(), ServerAction::Backup).disabled(working))
+                .item(
+                    action(t::server::action::restart(), ServerAction::Restart)
+                        .disabled(status != InstanceStatus::Running),
+                )
+                .separator()
+                .item(remove_item(
+                    t::horizon::servers::forget(),
+                    status == InstanceStatus::NotRunning && !working,
+                    item,
+                    data,
+                ))
+        },
+    }
+}
+
+/// In red like other games' delete, or greyed out while it can't be done.
+fn remove_item(label: &'static str, possible: bool, item: &Item, data: &DataEntities) -> PopupMenuItem {
+    if !possible {
+        return PopupMenuItem::new(label).icon(PandoraIcon::Trash2).disabled(true);
+    }
+    let item = item.clone();
+    let data = data.clone();
+    delete_menu_item(label).on_click(move |_, window, cx| open_remove_dialog(&item, &data, window, cx))
+}
+
+/// Horizon keeps the instance it came with.
+fn can_remove(item: &Item) -> bool {
+    !matches!(item, Item::Instance(instance) if instance.kind == "default")
+}
+
+fn open_remove_dialog(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    let (title, description, label, request) = match item {
+        Item::Instance(instance) => (
+            t::instance::delete_dialog::title(&instance.name),
+            t::horizon::instances::delete_desc(),
+            t::instance::delete(),
+            Request::DeleteInstance(instance.id.clone()),
+        ),
+        Item::Server(server) => (
+            t::horizon::servers::forget_title(&server.name),
+            t::horizon::servers::forget_desc(),
+            t::horizon::servers::forget(),
+            Request::ForgetServer(server.dir.clone()),
+        ),
+    };
+    let data = data.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let data = data.clone();
+        let request = request.clone();
+        dialog
+            .title(SharedString::from(title.clone()))
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(description))
+            .footer(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel")
+                            .flex_1()
+                            .label(t::common::cancel())
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    )
+                    .child(Button::new("remove").flex_1().danger().icon(PandoraIcon::Trash2).label(label).on_click(
+                        move |_, window, cx| {
+                            window.close_dialog(cx);
+                            let error = t::horizon::change_error();
+                            horizon::change(&data, request.clone(), error, false, window, cx, |_, _, _| {});
+                        },
+                    )),
+            )
+    });
+}
+
+fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> Stateful<Div> {
+    let status = item.status(data, cx);
+    let theme = cx.theme();
+    let line = |text: SharedString| div().truncate().text_xs().text_color(theme.muted_foreground).child(text);
+    let menu = {
+        let item = item.clone();
+        let data = data.clone();
+        Button::new(("horizon-menu", index))
+            .ghost()
+            .small()
+            .icon(PandoraIcon::Menu)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| menu_items(menu, &item, &data, cx))
+    };
+    let (second_icon, second) = second_button(index, item, data, cx);
+    let details = match item {
+        Item::Instance(instance) => vec![line(version_label(instance)), line(playtime_label(instance))],
+        Item::Server(server) => vec![line(server.dir.to_string_lossy().into_owned().into())],
+    };
+    let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
+
+    v_flex()
+        .id(("horizon-card", index))
+        .relative()
+        .flex_1()
+        .p_2()
+        .gap_2()
+        .w_full()
+        .min_w_0()
+        .border_1()
+        .border_color(if status == InstanceStatus::Running {
+            theme.success.opacity(0.5)
+        } else {
+            theme.border
+        })
+        .bg(theme.group_box.opacity(bg_opacity * 0.4))
+        .rounded(theme.radius_lg)
+        .child(div().absolute().right_2().top_2().child(menu))
+        .child(
+            h_flex().w_full().gap_2().child(item_icon(item, ViewMode::Cards, cx)).child(
+                v_flex()
+                    .truncate()
+                    .w_full()
+                    .gap_0p5()
+                    .pr_6()
+                    .child(div().min_w_0().font_semibold().child(item_name(index, item, data)))
+                    .children(details),
+            ),
+        )
+        .when(matches!(item, Item::Server(_)), |card| {
+            card.child(h_flex().child(status_pill(status, cx)))
+        })
+        .child(
+            h_flex()
+                .gap_2()
+                .child(power_button(index, item, data, cx).flex_1().small())
+                .child(second.icon(second_icon).flex_1().small()),
+        )
+}
+
+/// The rows of the list view, and the items of the cards.
+struct HorizonList {
+    kind: ListKind,
+    columns: Vec<Column>,
+    items: Vec<Item>,
+    data: DataEntities,
+    order: ListOrder,
+    _observe: Subscription,
+}
+
+impl HorizonList {
+    fn create_table(
+        kind: ListKind,
+        data: &DataEntities,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<TableState<Self>> {
+        let widths_key = match kind {
+            ListKind::Instances => "horizon_instances",
+            ListKind::Servers => "horizon_servers",
+        };
+        cx.new(|cx| {
+            list_order::remember_widths(cx, widths_key, |list: &mut Self| &mut list.columns);
+            let _observe = cx.observe(&data.horizon, |table: &mut TableState<Self>, _, cx| {
+                table.delegate_mut().update(cx);
+                cx.notify();
+            });
+            let column = |key: &'static str, title: &'static str, width: f32| {
+                Column::new(key, title).width(width).movable(false).paddings(Edges {
+                    top: px(1.),
+                    bottom: px(1.),
+                    left: px(8.),
+                    right: px(8.),
+                })
+            };
+            let mut columns = vec![
+                list_order::controls_column(cx),
+                column("name", t::instance::name(), 220.).sortable(),
+            ];
+            columns.extend(match kind {
+                ListKind::Instances => vec![
+                    column("version", t::instance::version(), 220.).sortable(),
+                    column("playtime", t::horizon::instances::playtime(), 170.),
+                ],
+                ListKind::Servers => vec![
+                    column("status", t::server::column::status(), 130.),
+                    column("folder", t::horizon::folder(), 320.).sortable(),
+                ],
+            });
+            columns.push(column("remove", "", 44.).resizable(false));
+            list_order::apply_widths(&mut columns, InterfaceConfig::get(cx).column_widths.get(widths_key));
+            let mut list = Self {
+                kind,
+                columns,
+                items: Vec::new(),
+                data: data.clone(),
+                order: Default::default(),
+                _observe,
+            };
+            list.update(cx);
+            TableState::new(list, window, cx)
+        })
+    }
+
+    fn update(&mut self, cx: &App) {
+        let state = self.data.horizon.read(cx);
+        self.items = match self.kind {
+            ListKind::Instances => state.instances.iter().cloned().map(Item::Instance).collect(),
+            ListKind::Servers => state.servers.iter().cloned().map(Item::Server).collect(),
+        };
+        self.apply_sort();
+    }
+
+    fn apply_sort(&mut self) {
+        self.order.refresh(&self.items, |item, key| match (key, item) {
+            ("version", Item::Instance(instance)) => version_label(instance),
+            ("folder", _) => item.folder().to_string_lossy().into_owned().into(),
+            _ => item.name().to_owned().into(),
+        });
+    }
+}
+
+impl TableDelegate for HorizonList {
+    fn columns_count(&self, _: &App) -> usize {
+        self.columns.len()
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.items.len()
+    }
+
+    fn column(&self, index: usize, _: &App) -> Column {
+        self.columns[index].clone()
+    }
+
+    fn render_th(&mut self, index: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
+        h_flex()
+            .size_full()
+            .text_color(cx.theme().muted_foreground)
+            .child(div().truncate().child(self.columns[index].name.clone()))
+    }
+
+    fn perform_sort(&mut self, index: usize, sort: ColumnSort, _: &mut Window, _: &mut Context<TableState<Self>>) {
+        self.order.sort_by(&self.columns[index], sort);
+        self.apply_sort();
+    }
+
+    fn render_td(
+        &mut self,
+        row: usize,
+        column: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let row = self.order.index(row);
+        let (Some(item), Some(column)) = (self.items.get(row), self.columns.get(column)) else {
+            return div().into_any_element();
+        };
+        let view = self.kind.view(cx);
+        let size = if view == ViewMode::Compact {
+            gpui_component::Size::XSmall
+        } else {
+            gpui_component::Size::Small
+        };
+        let cell = || h_flex().size_full().min_w_0();
+        let text = |text: SharedString| {
+            let text = div().truncate().text_sm().text_color(cx.theme().muted_foreground).child(text);
+            cell().child(text).into_any_element()
+        };
+        match (column.key.as_ref(), item) {
+            ("controls", _) => {
+                let folder = item.folder().to_path_buf();
+                cell()
+                    .gap_1p5()
+                    .child(power_button(row, item, &self.data, cx).flex_1().with_size(size))
+                    .child(second_button(row, item, &self.data, cx).1.flex_1().with_size(size))
+                    .child(
+                        Button::new(("horizon-folder", row))
+                            .compact()
+                            .with_size(size)
+                            .icon(PandoraIcon::FolderOpen)
+                            .tooltip(t::horizon::open_folder())
+                            .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx)),
+                    )
+                    .into_any_element()
+            },
+            ("name", _) => cell()
+                .gap_2()
+                .child(item_icon(item, view, cx))
+                .child(item_name(row, item, &self.data))
+                .into_any_element(),
+            ("version", Item::Instance(instance)) => text(version_label(instance)),
+            ("playtime", Item::Instance(instance)) => text(playtime_label(instance)),
+            ("status", _) => cell().child(status_pill(item.status(&self.data, cx), cx)).into_any_element(),
+            ("folder", _) => text(item.folder().to_string_lossy().into_owned().into()),
+            ("remove", _) if can_remove(item) => {
+                let busy = item.status(&self.data, cx) != InstanceStatus::NotRunning;
+                let item = item.clone();
+                let data = self.data.clone();
+                cell()
+                    .child(
+                        Button::new(("horizon-remove", row))
+                            .danger()
+                            .compact()
+                            .with_size(size)
+                            .icon(PandoraIcon::Trash2)
+                            .tooltip(match self.kind {
+                                ListKind::Instances => t::instance::delete(),
+                                ListKind::Servers => t::horizon::servers::forget(),
+                            })
+                            .disabled(busy)
+                            .on_click(move |_, window, cx| open_remove_dialog(&item, &data, window, cx)),
+                    )
+                    .into_any_element()
+            },
+            _ => div().into_any_element(),
+        }
+    }
+}
+
+struct CreateState {
+    data: DataEntities,
+    kind: ListKind,
+    name: Entity<InputState>,
+    operator: Entity<InputState>,
+    accept_eula: bool,
+    _subscriptions: Vec<Subscription>,
+}
+
+fn open_create_instance(data: &DataEntities, window: &mut Window, cx: &mut App) {
+    open_create(ListKind::Instances, data, window, cx);
+}
+
+fn open_create_server(data: &DataEntities, window: &mut Window, cx: &mut App) {
+    open_create(ListKind::Servers, data, window, cx);
+}
+
+fn open_create(kind: ListKind, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    // Whoever is signed in is most likely who'll run it
+    let account = data.accounts.read(cx).selected_account.clone();
+    let hide_names = InterfaceConfig::get(cx).hide_usernames;
+    let player = account
+        .filter(|account| !account.offline && !hide_names)
+        .map(|account| account.username.to_string());
+    let state = cx.new(|cx| {
+        let name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(match kind {
+                ListKind::Instances => t::horizon::instances::name_example(),
+                ListKind::Servers => t::horizon::servers::name_example(),
+            })
+        });
+        let operator = cx.new(|cx| InputState::new(window, cx).default_value(player.unwrap_or_default()));
+        let repaint = |_: &mut CreateState, _: Entity<InputState>, _: &InputEvent, cx: &mut Context<CreateState>| {
+            cx.notify();
+        };
+        CreateState {
+            data: data.clone(),
+            kind,
+            _subscriptions: vec![cx.subscribe(&name, repaint), cx.subscribe(&operator, repaint)],
+            name,
+            operator,
+            accept_eula: false,
+        }
+    });
+    let focus = state.read(cx).name.clone();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let page = state.clone();
+        let (title, label, ready, body) = state.update(cx, |state, cx| state.render_form(cx));
+        dialog.title(title).child(body).footer(
+            h_flex()
+                .w_full()
+                .gap_2()
+                .child(
+                    Button::new("cancel")
+                        .flex_1()
+                        .label(t::common::cancel())
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("create")
+                        .flex_1()
+                        .success()
+                        .icon(PandoraIcon::Plus)
+                        .label(label)
+                        .disabled(!ready)
+                        .on_click(move |_, window, cx| {
+                            let (data, request) = page.read(cx).request(cx);
+                            window.close_dialog(cx);
+                            // A first server has the game to install and prepare
+                            let server = matches!(request, Request::CreateServer { .. });
+                            let error = match server {
+                                true => t::server::create::error(),
+                                false => t::horizon::instances::create_error(),
+                            };
+                            horizon::change(&data, request, error, server, window, cx, |_, _, _| {});
+                        }),
+                ),
+        )
+    });
+    focus.update(cx, |state, cx| state.focus(window, cx));
+}
+
+impl CreateState {
+    fn request(&self, cx: &App) -> (DataEntities, Request) {
+        let name = self.name.read(cx).value().trim().to_owned();
+        let request = match self.kind {
+            ListKind::Instances => Request::CreateInstance(name),
+            ListKind::Servers => Request::CreateServer {
+                name,
+                operator: self.operator.read(cx).value().trim().to_owned(),
+                accept_eula: self.accept_eula,
+            },
+        };
+        (self.data.clone(), request)
+    }
+
+    fn render_form(&self, cx: &mut Context<Self>) -> (&'static str, &'static str, bool, AnyElement) {
+        let theme = cx.theme();
+        let field = |label: &'static str, input: &Entity<InputState>, hint: Option<&'static str>| {
+            v_flex()
+                .gap_1()
+                .child(div().text_sm().font_medium().child(label))
+                .child(Input::new(input))
+                .children(hint.map(|hint| div().text_xs().text_color(theme.muted_foreground).child(hint)))
+        };
+        let named = !self.name.read(cx).value().trim().is_empty();
+        let name = field(t::instance::name(), &self.name, None);
+        if self.kind == ListKind::Instances {
+            return (t::instance::create(), t::instance::create(), named, name.into_any_element());
+        }
+
+        let eula = h_flex()
+            .gap_3()
+            .items_start()
+            .p_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if self.accept_eula { theme.success } else { theme.border })
+            .child(Checkbox::new("horizon-eula").checked(self.accept_eula).on_click(cx.listener(
+                |state, value, _, cx| {
+                    state.accept_eula = *value;
+                    cx.notify();
+                },
+            )))
+            .child(
+                v_flex().text_sm().child(t::server::eula::agree()).child(
+                    div()
+                        .id("horizon-eula-link")
+                        .text_color(theme.link)
+                        .cursor_pointer()
+                        .hover(|style| style.underline())
+                        .child(t::server::eula::read())
+                        .on_click(|_, _, cx| cx.open_url(EULA_URL)),
+                ),
+            );
+        let operator_named = !self.operator.read(cx).value().trim().is_empty();
+        let body = v_flex()
+            .gap_4()
+            .child(name)
+            .child(field(
+                t::horizon::servers::operator(),
+                &self.operator,
+                Some(t::horizon::servers::operator_desc()),
+            ))
+            .child(eula)
+            .into_any_element();
+        let ready = named && operator_named && self.accept_eula;
+        (t::server::create::title(), t::server::create::action(), ready, body)
+    }
+}

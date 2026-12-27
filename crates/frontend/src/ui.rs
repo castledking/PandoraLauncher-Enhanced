@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, sync::Arc};
 
-use bridge::message::MessageToBackend;
+use bridge::{hytale::HytaleContentSource, message::MessageToBackend};
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme as _, Icon, InteractiveElementExt, Sizable, WindowExt,
@@ -107,6 +107,9 @@ pub enum PageType {
         name: SharedString,
     },
     Servers,
+    Horizon {
+        page: WorkspacePage,
+    },
     Hytale {
         page: WorkspacePage,
     },
@@ -120,7 +123,7 @@ pub enum PageType {
     /// Finding mods on CurseForge or Modtale for a Hytale server, by the server's name.
     HytaleBrowse {
         server: SharedString,
-        source: bridge::hytale::HytaleContentSource,
+        source: HytaleContentSource,
     },
     /// The notes of every release.
     Changelog,
@@ -178,6 +181,7 @@ impl PageType {
                 self.minecraft_entry(data, cx).map(InstanceEntry::title).unwrap_or_else(|| name.clone())
             },
             PageType::Servers => t::server::title().into(),
+            PageType::Horizon { page } => format!("Horizon {}", page.title()).into(),
             PageType::Hytale { page } => format!("{} {}", GameId::Hytale.name(), page.title()).into(),
             PageType::HytaleServerPage { name } => name.clone(),
             PageType::HytaleBrowse { source, .. } => {
@@ -205,7 +209,9 @@ pub enum LauncherPage {
     CurseforgeProject(Entity<crate::pages::curseforge_project_page::CurseforgeProjectPage>),
     InstancePage(Entity<InstancePage>),
     Servers(Entity<ServersPage>),
-    Hytale(WorkspacePage),
+    Horizon(Entity<crate::pages::horizon::list::HorizonListPage>),
+    HorizonDiscover(Entity<crate::pages::horizon::discover::HorizonDiscoverPage>),
+    HytaleInstances(Entity<crate::pages::hytale_instances_page::HytaleInstancesPage>),
     HytaleServers(Entity<crate::pages::hytale_servers_page::HytaleServersPage>),
     HytaleServerPage(Entity<crate::pages::hytale_server::server_page::HytaleServerPage>),
     HytaleBrowse(Entity<crate::pages::hytale_server::browse_page::HytaleBrowsePage>),
@@ -243,7 +249,9 @@ impl LauncherPage {
             LauncherPage::CurseforgeProject(entity) => process(entity, window, cx),
             LauncherPage::InstancePage(entity) => process(entity, window, cx),
             LauncherPage::Servers(entity) => process(entity, window, cx),
-            LauncherPage::Hytale(page) => (true, div().into_any_element(), hytale_preview(page, cx).into_any_element()),
+            LauncherPage::Horizon(entity) => process(entity, window, cx),
+            LauncherPage::HorizonDiscover(entity) => process(entity, window, cx),
+            LauncherPage::HytaleInstances(entity) => process(entity, window, cx),
             LauncherPage::HytaleServers(entity) => process(entity, window, cx),
             LauncherPage::HytaleServerPage(entity) => process(entity, window, cx),
             LauncherPage::HytaleBrowse(entity) => process(entity, window, cx),
@@ -261,12 +269,12 @@ impl LauncherPage {
             data: ui.data.clone(),
         };
 
-        // Tabs over a game's pages and the choice of site to discover from are the multi-game
-        // layout's; without it, the sidebar has the pages and the sites
+        // Tabs over a game's pages and the choice of site to discover from are the new look's; in the
+        // classic one, the sidebar has the pages and the sites
         let route = &config.main_page;
-        let multi_game = config.workspace.multi_game;
-        let tabs = multi_game.then(|| sidebar::workspace_tabs(route, cx)).flatten();
-        let providers = multi_game.then(|| discover_selector(route, cx)).flatten();
+        let classic_look = config.workspace.classic_look;
+        let tabs = (!classic_look).then(|| sidebar::workspace_tabs(route, cx)).flatten();
+        let providers = (!classic_look).then(|| discover_selector(route, cx)).flatten();
 
         v_flex()
             .size_full()
@@ -595,6 +603,24 @@ impl LauncherUI {
                 Ok(LauncherPage::InstancePage(cx.new(|cx| InstancePage::new(id, data, window, cx))))
             },
             PageType::Servers => Ok(LauncherPage::Servers(cx.new(|cx| ServersPage::new(data, window, cx)))),
+            PageType::Horizon {
+                page: WorkspacePage::Quickplay,
+            } => Ok(LauncherPage::Quickplay(
+                cx.new(|cx| QuickplayPage::new(GameId::Horizon, data, window, cx)),
+            )),
+            PageType::Horizon {
+                page: WorkspacePage::Discover,
+            } => Ok(LauncherPage::HorizonDiscover(
+                cx.new(|cx| crate::pages::horizon::discover::HorizonDiscoverPage::new(data, window, cx)),
+            )),
+            PageType::Horizon { page } => {
+                use crate::pages::horizon::list::{HorizonListPage, ListKind};
+                let kind = match page {
+                    WorkspacePage::Servers => ListKind::Servers,
+                    _ => ListKind::Instances,
+                };
+                Ok(LauncherPage::Horizon(cx.new(|cx| HorizonListPage::new(kind, data, window, cx))))
+            },
             PageType::Hytale {
                 page: WorkspacePage::Servers,
             } => Ok(LauncherPage::HytaleServers(
@@ -603,7 +629,22 @@ impl LauncherUI {
             PageType::Hytale {
                 page: WorkspacePage::Quickplay,
             } => Ok(LauncherPage::Quickplay(cx.new(|cx| QuickplayPage::new(GameId::Hytale, data, window, cx)))),
-            PageType::Hytale { page } => Ok(LauncherPage::Hytale(page)),
+            PageType::Hytale {
+                page: WorkspacePage::Discover,
+            } => {
+                let source = match InterfaceConfig::get(cx).workspace.provider(GameId::Hytale) {
+                    DiscoverProvider::Modtale => HytaleContentSource::Modtale,
+                    _ => HytaleContentSource::Curseforge,
+                };
+                Ok(LauncherPage::HytaleBrowse(cx.new(|cx| {
+                    crate::pages::hytale_server::browse_page::HytaleBrowsePage::new(None, source, data, window, cx)
+                })))
+            },
+            PageType::Hytale { .. } => {
+                Ok(LauncherPage::HytaleInstances(cx.new(|cx| {
+                    crate::pages::hytale_instances_page::HytaleInstancesPage::new(data, window, cx)
+                })))
+            },
             PageType::HytaleServerPage { ref name } => {
                 let servers = data.hytale_servers.read(cx);
                 let Some(id) = servers.servers.iter().find(|server| *server.name == **name).map(|server| server.id)
@@ -625,7 +666,7 @@ impl LauncherUI {
                     });
                 };
                 Ok(LauncherPage::HytaleBrowse(cx.new(|cx| {
-                    crate::pages::hytale_server::browse_page::HytaleBrowsePage::new(id, source, data, window, cx)
+                    crate::pages::hytale_server::browse_page::HytaleBrowsePage::new(Some(id), source, data, window, cx)
                 })))
             },
             PageType::ServerPage { .. } => {
@@ -787,13 +828,13 @@ impl Render for LauncherUI {
         }
         let config = InterfaceConfig::get(cx);
         let game = config.workspace.active_game(&config.main_page);
-        let multi_game = config.workspace.multi_game;
+        let classic_look = config.workspace.classic_look;
         let layout = SidebarLayout::from_width(self.sidebar_state.width().as_f32());
         let iconized_sidebar = layout != SidebarLayout::Expanded;
-        let sidebar_pages = if multi_game {
-            self.sidebar_navigation(layout, window, cx)
-        } else {
+        let sidebar_pages = if classic_look {
             self.classic_sidebar_navigation(iconized_sidebar, window, cx)
+        } else {
+            self.sidebar_navigation(layout, window, cx)
         };
 
         let account_button = match account_provider(game) {
@@ -978,7 +1019,7 @@ impl Render for LauncherUI {
             .min_w_full()
             .max_w_full()
             .w_full()
-            .when(multi_game, |this| this.pt_1().border_t_1().border_color(cx.theme().border))
+            .when(!classic_look, |this| this.pt_1().border_t_1().border_color(cx.theme().border))
             .child(footer_buttons)
             .child(account_button);
         let sidebar = v_flex()
@@ -1050,32 +1091,23 @@ impl Render for LauncherUI {
 
 /// Validates stored routes and routes requested after changing the sidebar settings.
 fn workspace_route(route: &PageType, config: &InterfaceConfig) -> PageType {
-    match route {
-        PageType::Quickplay if !config.show_quickplay_page => PageType::Instances,
-        PageType::Hytale {
-            page: WorkspacePage::Quickplay,
-        } if config.workspace.visible(GameId::Hytale) && !config.show_quickplay_page => PageType::Hytale {
-            page: WorkspacePage::Instances,
-        },
-        PageType::Hytale { page } if !config.workspace.visible(GameId::Hytale) => {
-            config
-                .workspace
-                .target(GameId::Minecraft, Some(*page), config.show_quickplay_page, !config.hide_skins)
-        },
-        PageType::Hytale { page } if !page.supported(GameId::Hytale) => PageType::Hytale {
-            page: WorkspacePage::Instances,
-        },
-        PageType::HytaleServerPage { .. } | PageType::HytaleBrowse { .. }
-            if !config.workspace.visible(GameId::Hytale) =>
-        {
-            config.workspace.target(
-                GameId::Minecraft,
-                Some(WorkspacePage::Servers),
-                config.show_quickplay_page,
-                !config.hide_skins,
-            )
-        },
-        _ => route.clone(),
+    if *route == PageType::Quickplay && !config.show_quickplay_page {
+        return PageType::Instances;
+    }
+    let Some((game, page)) = route.workspace().filter(|(game, _)| *game != GameId::Minecraft) else {
+        return route.clone();
+    };
+    let target = |game, page| {
+        let navigation = &config.workspace;
+        navigation.target(game, Some(page), config.show_quickplay_page, !config.hide_skins)
+    };
+    if !config.workspace.visible(game) {
+        // The same page for the game that's always there
+        target(GameId::Minecraft, page)
+    } else if !page.supported(game) || (page == WorkspacePage::Quickplay && !config.show_quickplay_page) {
+        target(game, WorkspacePage::Instances)
+    } else {
+        route.clone()
     }
 }
 
@@ -1086,59 +1118,34 @@ fn quickplay_game(route: &PageType) -> Option<GameId> {
         PageType::Hytale {
             page: WorkspacePage::Quickplay,
         } => Some(GameId::Hytale),
+        PageType::Horizon {
+            page: WorkspacePage::Quickplay,
+        } => Some(GameId::Horizon),
         _ => None,
     }
 }
 
-fn hytale_preview(page: WorkspacePage, cx: &App) -> impl IntoElement {
-    let message = match page {
-        WorkspacePage::Servers => t::workspace::hytale_servers(),
-        WorkspacePage::Discover => t::workspace::hytale_discover(),
-        _ => t::workspace::hytale_instances(),
-    };
-    v_flex()
-        .w_full()
-        .p_6()
-        .gap_3()
-        .items_start()
-        .child(
-            h_flex()
-                .gap_2()
-                .child(sidebar::game_icon(GameId::Hytale))
-                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(t::workspace::hytale_preview())),
-        )
-        .child(div().text_color(cx.theme().muted_foreground).child(message))
-}
-
+/// Which site Minecraft's Discover looks on. Other games' pages have their own choice of site.
 fn discover_selector(route: &PageType, cx: &App) -> Option<AnyElement> {
-    let (game, provider) = match route {
-        PageType::Modrinth { installing_for: None } => (GameId::Minecraft, DiscoverProvider::Modrinth),
-        PageType::Curseforge { installing_for: None } => (GameId::Minecraft, DiscoverProvider::CurseForge),
-        PageType::Hytale {
-            page: WorkspacePage::Discover,
-        } => (GameId::Hytale, InterfaceConfig::get(cx).workspace.provider(GameId::Hytale)),
+    let provider = match route {
+        PageType::Modrinth { installing_for: None } => DiscoverProvider::Modrinth,
+        PageType::Curseforge { installing_for: None } => DiscoverProvider::CurseForge,
         _ => return None,
     };
-    let button = Button::new("discover-provider")
-        .outline()
-        .small()
-        .label(provider.name())
-        .tooltip(t::workspace::provider())
-        .dropdown_caret(true)
-        .dropdown_menu(move |menu, _, _| {
-            DiscoverProvider::for_game(game).iter().copied().fold(menu, |menu, choice| {
-                menu.item(PopupMenuItem::new(choice.name()).checked(choice == provider).on_click(
-                    move |_, window, cx| {
-                        if game == GameId::Minecraft {
-                            crate::root::switch_page(choice.minecraft_route(), &[], window, cx);
-                        } else {
-                            InterfaceConfig::get_mut(cx).workspace.set_provider(game, choice);
-                            window.refresh();
-                        }
-                    },
-                ))
-            })
-        });
+    let button =
+        Button::new("discover-provider")
+            .outline()
+            .small()
+            .label(provider.name())
+            .tooltip(t::workspace::provider())
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                DiscoverProvider::for_game(GameId::Minecraft).iter().copied().fold(menu, |menu, choice| {
+                    menu.item(PopupMenuItem::new(choice.name()).checked(choice == provider).on_click(
+                        move |_, window, cx| crate::root::switch_page(choice.minecraft_route(), &[], window, cx),
+                    ))
+                })
+            });
     Some(
         h_flex()
             .px_3()
@@ -1308,7 +1315,8 @@ mod workspace_route_tests {
     fn validates_restored_hytale_routes_at_the_launcher_entry_point() {
         let mut config = InterfaceConfig::default();
         let server_page = PageType::HytaleServerPage { name: "Lobby".into() };
-        // Without the multi-game layout, Hytale's pages are Minecraft's
+        config.workspace.classic_look = true;
+        // In the classic look, Hytale's pages are Minecraft's
         assert_eq!(workspace_route(&server_page, &config), PageType::Servers);
         assert_eq!(
             workspace_route(
@@ -1320,7 +1328,7 @@ mod workspace_route_tests {
             PageType::Quickplay,
         );
 
-        config.workspace.multi_game = true;
+        config.workspace.classic_look = false;
         assert_eq!(workspace_route(&server_page, &config), server_page);
         assert_eq!(
             workspace_route(
@@ -1343,5 +1351,28 @@ mod workspace_route_tests {
             ),
             PageType::Servers,
         );
+    }
+
+    #[test]
+    fn hidden_horizon_pages_go_to_the_page_that_stands_in_for_them() {
+        let horizon = |page| PageType::Horizon { page };
+        let mut config = InterfaceConfig::default();
+        config.workspace.show_horizon = false;
+        assert_eq!(workspace_route(&horizon(WorkspacePage::Quickplay), &config), PageType::Quickplay);
+        assert_eq!(workspace_route(&horizon(WorkspacePage::Servers), &config), PageType::Servers);
+
+        config.workspace.show_horizon = true;
+        for page in [
+            WorkspacePage::Quickplay,
+            WorkspacePage::Servers,
+            WorkspacePage::Discover,
+        ] {
+            assert_eq!(workspace_route(&horizon(page), &config), horizon(page));
+        }
+        let instances = horizon(WorkspacePage::Instances);
+        assert_eq!(workspace_route(&horizon(WorkspacePage::Capes), &config), instances);
+        config.show_quickplay_page = false;
+        assert_eq!(workspace_route(&horizon(WorkspacePage::Quickplay), &config), instances);
+        assert_eq!(workspace_route(&PageType::Quickplay, &config), PageType::Instances);
     }
 }

@@ -7,18 +7,20 @@ pub enum GameId {
     #[default]
     Minecraft,
     Hytale,
+    Horizon,
     /// Old launchers can recognize that a record belongs to another game and leave it on disk.
     #[serde(other)]
     Unsupported,
 }
 
 impl GameId {
-    pub const WORKSPACES: [Self; 2] = [Self::Minecraft, Self::Hytale];
+    pub const WORKSPACES: [Self; 3] = [Self::Minecraft, Self::Hytale, Self::Horizon];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Minecraft => "Minecraft",
             Self::Hytale => "Hytale",
+            Self::Horizon => "Horizon",
             Self::Unsupported => "Unsupported game",
         }
     }

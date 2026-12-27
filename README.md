@@ -12,6 +12,7 @@ Pandora Launcher is a native Minecraft launcher focused on performance, a clean 
 - Secure account credential management using platform keyrings
 - Uncapped live game log output
 - Modrinth and CurseForge content browsing
+- [Horizon support](docs/horizon/README.md): play it, run its servers and browse its mods
 - Modpack management designed around fast, flexible workflows
 - Automatic redaction of sensitive information, including access tokens, in logs
 - Native application with no Electron or Tauri runtime

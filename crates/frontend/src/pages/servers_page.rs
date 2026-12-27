@@ -23,6 +23,7 @@ use crate::{
         instance_identity::{editable_icon, editable_name, select_icon},
         instance_list::InstanceList,
         named_dropdown::{NamedDropdown, NamedDropdownItem},
+        welcome::Welcome,
     },
     entity::{DataEntities, instance::InstanceEntry},
     icon::PandoraIcon,
@@ -215,91 +216,34 @@ fn server_menu(server: &InstanceEntry, data: &DataEntities, index: usize) -> imp
 }
 
 fn render_empty_state(cx: &mut Context<ServersPage>) -> impl IntoElement {
-    let theme = cx.theme();
-
-    let feature = |icon: PandoraIcon, title: &'static str, description: &'static str| {
-        h_flex()
-            .gap_3()
-            .items_start()
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size_8()
-                    .rounded(theme.radius)
-                    .bg(theme.primary.opacity(0.12))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(icon).size_4().text_color(theme.primary)),
-            )
-            .child(
-                v_flex()
-                    .child(div().text_sm().font_medium().child(title))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(description)),
-            )
-    };
-
-    div().size_full().flex().items_center().justify_center().p_8().child(
-        v_flex()
-            .max_w(px(460.0))
-            .gap_6()
-            .items_center()
-            .child(
-                div()
-                    .size_16()
-                    .rounded_xl()
-                    .bg(theme.primary.opacity(0.12))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(PandoraIcon::Server).size_8().text_color(theme.primary)),
-            )
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().text_xl().font_semibold().child(t::server::list::empty_title()))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_center()
-                            .text_color(theme.muted_foreground)
-                            .child(t::server::list::empty_body()),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap_3()
-                    .p_4()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(feature(
-                        PandoraIcon::SquareTerminal,
-                        t::server::list::feature_console(),
-                        t::server::list::feature_console_desc(),
-                    ))
-                    .child(feature(
-                        PandoraIcon::Puzzle,
-                        t::server::list::feature_content(),
-                        t::server::list::feature_content_desc(),
-                    ))
-                    .child(feature(
-                        PandoraIcon::RefreshCcw,
-                        t::server::list::feature_sync(),
-                        t::server::list::feature_sync_desc(),
-                    )),
-            )
-            .child(
-                Button::new("create_first_server")
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .success()
-                    .large()
-                    .icon(PandoraIcon::Plus)
-                    .label(t::server::list::create_first())
-                    .on_click(cx.listener(|this, _, window, cx| this.open_create(window, cx))),
-            ),
+    Welcome::new(
+        Icon::new(PandoraIcon::Server).size_8(),
+        t::server::list::empty_title(),
+        t::server::list::empty_body(),
+    )
+    .feature(
+        PandoraIcon::SquareTerminal,
+        t::server::list::feature_console(),
+        t::server::list::feature_console_desc(),
+    )
+    .feature(
+        PandoraIcon::Puzzle,
+        t::server::list::feature_content(),
+        t::server::list::feature_content_desc(),
+    )
+    .feature(
+        PandoraIcon::RefreshCcw,
+        t::server::list::feature_sync(),
+        t::server::list::feature_sync_desc(),
+    )
+    .action(
+        Button::new("create_first_server")
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .success()
+            .large()
+            .icon(PandoraIcon::Plus)
+            .label(t::server::list::create_first())
+            .on_click(cx.listener(|this, _, window, cx| this.open_create(window, cx))),
     )
 }
 
@@ -310,6 +254,7 @@ pub fn platform_icon(platform: ServerPlatform) -> PandoraIcon {
         ServerPlatform::Poseidon | ServerPlatform::PoseidonV2 | ServerPlatform::UberBukkit => PandoraIcon::Waves,
         ServerPlatform::Paper => PandoraIcon::Feather,
         ServerPlatform::Purpur => PandoraIcon::Zap,
+        ServerPlatform::Sugarcane | ServerPlatform::SugarcaneCanvas => PandoraIcon::Sugarcane,
         ServerPlatform::Babric | ServerPlatform::Fabric => PandoraIcon::Layers,
         ServerPlatform::Forge => PandoraIcon::Anvil,
         ServerPlatform::NeoForge => PandoraIcon::Swords,

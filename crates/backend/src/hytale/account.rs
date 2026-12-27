@@ -190,17 +190,14 @@ impl BackendState {
         self.send.send(MessageToFrontend::HytaleAccountUpdated { state: inner.state() });
     }
 
-    pub(crate) fn start_hytale_sign_in(self: &Arc<Self>, public_client_id: Option<Arc<str>>) {
+    pub(crate) fn start_hytale_sign_in(self: &Arc<Self>) {
         let mut inner = self.hytale_account().inner.lock();
         inner.cancel_sign_in();
-        let client_id = public_client_id
-            .map(|id| id.to_string())
-            .or_else(|| std::env::var("PANDORA_HYTALE_CLIENT_ID").ok())
+        let client_id = std::env::var("PANDORA_HYTALE_CLIENT_ID")
+            .ok()
             .or_else(|| option_env!("PANDORA_HYTALE_CLIENT_ID").map(str::to_owned));
         let Some(id) = client_id.filter(|id| valid_public_id(id)) else {
-            inner.sign_in = Some(HytaleSignIn::Setup {
-                redirect: auth::hytale::REDIRECT,
-            });
+            inner.sign_in = Some(HytaleSignIn::Unavailable);
             self.publish_hytale_account(&inner);
             return;
         };

@@ -5218,6 +5218,10 @@ sv = "Använd operativsystemets titlebar"
 ru = "Использовать системный заголовок окна"
 fr = "Utiliser la barre de titre du système d'exploitation"
 it = "Usa la barra del titolo del sistema operativo"
+[settings.appearance.window.classic_look]
+en = "Classic look"
+[settings.appearance.window.classic_look_desc]
+en = "The sidebar and settings as they were before 5.0, with only Minecraft. You can switch back at any time."
 [settings.appearance.window.settings_separate_window]
 en = "Open settings in a separate window"
 [settings.appearance.window.settings_separate_window_desc]
@@ -5269,6 +5273,10 @@ en = "Sidebar"
 en = "Show sidebar icons"
 [settings.appearance.sidebar.show_sidebar_icons_desc]
 en = "Show icons on the sidebar next to the text"
+[settings.appearance.sidebar.show_settings_sidebar_icons]
+en = "Show settings sidebar icons"
+[settings.appearance.sidebar.show_settings_sidebar_icons_desc]
+en = "Show icons next to the names of the settings pages"
 [settings.appearance.sidebar.show_recent_instances]
 en = "Show Recent Instances"
 [settings.appearance.sidebar.show_recent_instances_desc]
@@ -5607,15 +5615,21 @@ en = "Connect to the internet through a proxy."
 en = "Troubleshooting"
 [settings.pages.troubleshooting_desc]
 en = "Things to try when something is wrong."
-[settings.pages.previews_desc]
-en = "Try what's still being worked on. You can turn any of it back off."
+[settings.pages.games_desc]
+en = "The games you want in the sidebar, next to Minecraft. Turning one off only hides it: its instances and servers stay."
 
-[settings.previews]
-en = "Previews"
-[settings.previews.new_settings]
-en = "New settings"
-[settings.previews.new_settings_desc]
-en = "The settings in their new layout, with new pages for launch hooks, resources and troubleshooting. What you set there stays in effect if you switch back."
+[settings.games]
+en = "Games"
+[settings.games.hytale_desc]
+en = "Its instances, servers, mods and Quickplay, through the official Hytale Launcher."
+[settings.games.horizon_desc]
+en = "Its instances, servers, mods and Quickplay, through the official Horizon Launcher."
+[settings.games.classic]
+en = "The classic look only has Minecraft"
+[settings.games.classic_desc]
+en = "Go back to the new look to see Hytale and Horizon too."
+[settings.games.use_new_look]
+en = "Use the new look"
 
 [settings.hooks.pre_launch]
 en = "Pre-launch command"
@@ -6978,12 +6992,21 @@ en = "The official server from Mojang. No plugins or mods."
 en = "A fast, widely used server that runs Bukkit, Spigot and Paper plugins. The usual choice for a plugin server."
 [server.platform.purpur_desc]
 en = "A Paper fork with extra configuration options. Runs Paper plugins."
+[server.platform.sugarcane_desc]
+en = "A Paper fork that brings back the vanilla mechanics technical players build with. Runs Paper plugins."
 [server.platform.fabric_desc]
 en = "Runs Fabric mods. Use this to host a Fabric modpack."
 [server.platform.forge_desc]
 en = "Runs Forge mods. Use this to host a Forge modpack."
 [server.platform.neoforge_desc]
 en = "Runs NeoForge mods. Use this to host a NeoForge modpack."
+
+[server.edition.title]
+en = "Edition"
+[server.edition.sugarcane_paper_desc]
+en = "Built on Paper. The one to use for your world."
+[server.edition.sugarcane_canvas_desc]
+en = "Built on Canvas. Runs places far apart at the same time, each on its own CPU core. A test version: use a copy of your world."
 
 [server.platform.pumpkin_desc]
 en = "Native Rust server for Minecraft Java Edition. Uses its own worlds and configuration."
@@ -7059,6 +7082,8 @@ en = "Loading versions…"
 en = "Unable to load the Minecraft versions."
 [server.software.retry]
 en = "Retry"
+[server.software.not_for]
+en = "${platform: &str} doesn't have a server for Minecraft ${version: &str}."
 [server.software.none]
 en = "${platform: &str} doesn't have a server for any Minecraft release."
 [server.software.stop_first]
@@ -7246,30 +7271,139 @@ en = "Apply sync"
 en = "Discover"
 [workspace.provider]
 en = "Content provider"
-[workspace.hytale_preview]
-en = "Hytale preview"
-[workspace.hytale_quickplay]
-en = "Play using the official Hytale Launcher."
-[workspace.hytale_instances]
-en = "Client instance management is in development."
-[workspace.hytale_servers]
-en = "Dedicated server installation and management are in development."
-[workspace.hytale_discover]
-en = "Browsing and installing Hytale content is in development."
 [workspace.hytale_account]
 en = "Hytale account"
-[workspace.hytale_official_website]
-en = "Official launcher"
 [workspace.no_recent]
 en = "No recent instances"
-[settings.appearance.sidebar.multi_game]
-en = "Multi-game layout (preview)"
-[settings.appearance.sidebar.multi_game_desc]
-en = "Group the sidebar by game, with tabs for each game's pages, and add Hytale servers, mods and Quickplay. Off keeps the Minecraft layout."
-[settings.appearance.sidebar.show_hytale]
-en = "Show Hytale preview"
-[settings.appearance.sidebar.show_hytale_desc]
-en = "Show the Hytale workspace in the multi-game layout's sidebar and game selector."
+[horizon.open]
+en = "Open Horizon Launcher"
+[horizon.checking]
+en = "Looking for Horizon…"
+[horizon.set_up]
+en = "Set up Horizon"
+[horizon.interrupted]
+en = "Horizon stopped before it answered. Try again."
+[horizon.needs_microsoft]
+en = "Horizon needs a Microsoft account that owns Minecraft. Offline accounts can’t play it."
+[horizon.open_error]
+en = "Horizon couldn’t be opened"
+[horizon.change_error]
+en = "Horizon couldn’t do that"
+[horizon.folder]
+en = "Folder"
+[horizon.open_folder]
+en = "Open folder"
+
+[horizon.welcome.title]
+en = "Play Horizon from Pandora"
+[horizon.welcome.body]
+en = "Horizon is a new client for Minecraft: Java Edition. Get its launcher and Pandora finds it by itself."
+[horizon.welcome.play]
+en = "Ready to play"
+[horizon.welcome.play_desc]
+en = "Pandora installs and prepares the game the first time you press Start."
+[horizon.welcome.mods]
+en = "Its own mods"
+[horizon.welcome.mods_desc]
+en = "Find mods, resource packs, shaders and modpacks made for Horizon in Discover."
+[horizon.welcome.servers]
+en = "Servers too"
+[horizon.welcome.servers_desc]
+en = "Create a server for you and your friends and run it from here."
+[horizon.welcome.download]
+en = "Get Horizon"
+[horizon.welcome.choose]
+en = "Choose the launcher"
+
+[horizon.instances.empty_title]
+en = "No Horizon instances yet"
+[horizon.instances.empty_body]
+en = "Create one to start playing Horizon."
+[horizon.instances.separate]
+en = "Kept apart"
+[horizon.instances.separate_desc]
+en = "Every instance has its own worlds, mods and settings."
+[horizon.instances.create_first]
+en = "Create your first instance"
+[horizon.instances.create_error]
+en = "The instance couldn’t be created"
+[horizon.instances.newest_version]
+en = "Newest version"
+[horizon.instances.not_played]
+en = "Not played yet"
+[horizon.instances.played]
+en = "${time: &str} played"
+[horizon.instances.playtime]
+en = "Playtime"
+[horizon.instances.add_mods]
+en = "Add mods"
+[horizon.instances.name_empty]
+en = "Give it a name"
+[horizon.instances.name_example]
+en = "My Horizon world"
+[horizon.instances.delete_desc]
+en = "Its worlds, mods and settings go to the trash with it."
+
+[horizon.servers.empty_body]
+en = "Create a Horizon server for you and your friends."
+[horizon.servers.panel]
+en = "Web panel"
+[horizon.servers.panel_desc]
+en = "See the console, players and settings of a running server in your browser."
+[horizon.servers.friends]
+en = "Play together"
+[horizon.servers.friends_desc]
+en = "You’re its operator from the start, and pick who else is."
+[horizon.servers.backups]
+en = "Backups"
+[horizon.servers.backups_desc]
+en = "Back up the world at any time from the server’s menu."
+[horizon.servers.back_up]
+en = "Back up now"
+[horizon.servers.backed_up]
+en = "The server is backed up"
+[horizon.servers.manage]
+en = "Manage"
+[horizon.servers.manage_stopped]
+en = "Start the server to open its panel"
+[horizon.servers.forget]
+en = "Remove from the list"
+[horizon.servers.forget_title]
+en = "Remove ${name: &str} from the list?"
+[horizon.servers.forget_desc]
+en = "Its folder and world stay where they are. Only the entry in Horizon’s list goes."
+[horizon.servers.name_example]
+en = "My Horizon server"
+[horizon.servers.operator]
+en = "Operator"
+[horizon.servers.operator_desc]
+en = "The Minecraft name of whoever runs the server."
+
+[horizon.discover.connect_first]
+en = "Set up Horizon to install what you find here."
+[horizon.discover.set_up]
+en = "Set up Horizon"
+[horizon.discover.loading_instances]
+en = "Looking for your instances…"
+[horizon.discover.close_first]
+en = "Close ${name: &str} before adding to it."
+[horizon.discover.install_title]
+en = "Install ${name: &str}"
+[horizon.discover.into]
+en = "It goes into ${name: &str}."
+[horizon.discover.pack_desc]
+en = "A modpack becomes an instance of its own."
+[horizon.discover.checking]
+en = "Checking it against your version…"
+[horizon.discover.native_desc]
+en = "This mod is compiled into the game and runs with full access to your computer, files included. Only install it if you trust its author."
+[horizon.discover.install_native]
+en = "Trust and install"
+[horizon.discover.native_off]
+en = "${name: &str} is installed, but its native mods stay off until you allow them in the Horizon Launcher."
+[horizon.discover.installed]
+en = "${name: &str} is installed"
+
 [workspace.expand_section]
 en = "Expand game section"
 [workspace.collapse_section]
@@ -7283,18 +7417,10 @@ en = "Signed in as ${name: &str}"
 en = "Sign out"
 [hytale.account.starting]
 en = "Preparing sign-in…"
-[hytale.account.setup]
-en = "Set up Hytale Connect"
-[hytale.account.registration]
-en = "This build has no Hytale app ID. Register a public app with openid and hytale:profile, then use the callback below. Enter only its public client ID. Never enter a password or client secret."
-[hytale.account.client_id]
-en = "Public client ID"
-[hytale.account.invalid_id]
-en = "Use the public client ID of a registered Hytale Connect app."
-[hytale.account.developer_apps]
-en = "Developer apps"
-[hytale.account.continue_setup]
-en = "Continue"
+[hytale.account.unavailable]
+en = "Not available yet"
+[hytale.account.unavailable_desc]
+en = "Hytale accounts can’t be linked to Pandora yet. The official launcher signs you in when you play, and everything else here works without an account."
 [hytale.account.browser]
 en = "Continue with Hytale"
 [hytale.account.waiting]
@@ -7307,6 +7433,35 @@ en = "Sign-in didn’t finish"
 en = "Try again"
 [hytale.account.privacy]
 en = "Pandora saves your player name, ID and cached appearance on this device. Quickplay sends the player ID to PlayerDB for your skin unless skins are hidden. Sign-in tokens are discarded."
+
+[hytale.client.empty_title]
+en = "Hytale isn’t installed yet"
+[hytale.client.empty_desc]
+en = "Install the game with the official launcher and it shows up here."
+[hytale.client.play]
+en = "Play"
+[hytale.client.play_desc]
+en = "Start the game from here or from Quickplay, through the official launcher."
+[hytale.client.servers]
+en = "Run a server"
+[hytale.client.servers_desc]
+en = "Set up, back up and update your own Hytale servers. No game install needed."
+[hytale.client.mods]
+en = "Add mods"
+[hytale.client.mods_desc]
+en = "Find server mods on CurseForge and Modtale in Discover."
+[hytale.client.open_launcher]
+en = "Open Hytale Launcher"
+[hytale.client.get_launcher]
+en = "Get the Hytale Launcher"
+[hytale.client.set_up_server]
+en = "Set up a server"
+[hytale.client.installed_by]
+en = "Installed by the official launcher"
+[hytale.client.play_button]
+en = "Play"
+[hytale.client.folder]
+en = "Folder"
 
 [hytale.server.add]
 en = "Add Server"
@@ -7586,6 +7741,8 @@ en = "None of these mods were found on CurseForge or Modtale, so there's nothing
 
 [hytale.browse.adding_to]
 en = "Adding to ${server: &str}"
+[hytale.browse.needs_server]
+en = "Mods go on a server. Add one to install what you find here."
 [hytale.browse.picked_for]
 en = "Installs the newest file made for Hytale ${version: &str}, or a mod's newest file when it has none for that version."
 [hytale.browse.site]

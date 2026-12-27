@@ -564,10 +564,16 @@ pub enum MessageToBackend {
         version: Ustr,
         modal_action: ModalAction,
     },
-    /// The game folders of official Hytale installs on this computer that hold server files,
-    /// to offer as a source when adding a Hytale server.
+    Horizon {
+        launcher: Option<PathBuf>,
+        request: crate::horizon::Request,
+        modal_action: ModalAction,
+        channel: tokio::sync::oneshot::Sender<Result<crate::horizon::Response, String>>,
+    },
+    /// The official Hytale installs on this computer. They hold server files too, so they're also
+    /// offered as a source when adding a Hytale server.
     FindHytaleInstalls {
-        channel: tokio::sync::oneshot::Sender<Vec<PathBuf>>,
+        channel: tokio::sync::oneshot::Sender<Vec<crate::hytale::HytaleInstall>>,
     },
     /// Copies the official Hytale server files at `source` into a new server called `name`.
     /// `source` is a folder holding `Server/HytaleServer.jar` and `Assets.zip`, or the `Server`
@@ -669,9 +675,7 @@ pub enum MessageToBackend {
     },
     /// Starts signing in to Hytale, cancelling a sign-in already under way. How it goes arrives
     /// as [`MessageToFrontend::HytaleAccountUpdated`].
-    StartHytaleSignIn {
-        public_client_id: Option<Arc<str>>,
-    },
+    StartHytaleSignIn,
     /// Stops waiting for a sign-in, leaving whoever was signed in before.
     CancelHytaleSignIn,
     SignOutHytale,

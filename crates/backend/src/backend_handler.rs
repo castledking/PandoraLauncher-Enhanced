@@ -2109,8 +2109,24 @@ impl BackendState {
                 // Awaited here like StartServer: provisioning resolves Java, which isn't Send
                 self.set_server_software(id, platform, version, modal_action).await;
             },
+            MessageToBackend::Horizon {
+                launcher,
+                request,
+                modal_action,
+                channel,
+            } => {
+                let context = crate::horizon::Context {
+                    client: self.http_client_provider.redirecting(),
+                    temp_dir: self.directories.temp_dir.clone(),
+                    send: self.send.clone(),
+                };
+                tokio::spawn(async move {
+                    _ = channel.send(crate::horizon::run(launcher, request, context, modal_action).await);
+                });
+            },
             MessageToBackend::FindHytaleInstalls { channel } => {
-                _ = channel.send(self.find_hytale_installs());
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || channel.send(this.hytale_installs()));
             },
             MessageToBackend::ImportHytaleServer {
                 name,
@@ -2205,9 +2221,7 @@ impl BackendState {
             MessageToBackend::DeleteHytaleServer { id } => {
                 self.delete_hytale_server(id);
             },
-            MessageToBackend::StartHytaleSignIn { public_client_id } => {
-                self.start_hytale_sign_in(public_client_id);
-            },
+            MessageToBackend::StartHytaleSignIn => self.start_hytale_sign_in(),
             MessageToBackend::CancelHytaleSignIn => self.cancel_hytale_sign_in(),
             MessageToBackend::SignOutHytale => {
                 self.sign_out_hytale();

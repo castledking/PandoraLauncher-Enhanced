@@ -1,0 +1,346 @@
+//! Pass typed requests to Horizon. Never parse its account store, copy credentials or
+//! install registry files ourselves. In particular a native mod can run arbitrary code.
+mod cli;
+mod find;
+mod registry;
+
+use std::{path::Path, sync::Arc};
+
+use bridge::{
+    handle::FrontendHandle,
+    horizon::{Installed, Instance, Kind, Request, Response, Review, ServerAction},
+    modal_action::ModalAction,
+};
+use serde::Deserialize;
+
+use cli::{Horizon, parse};
+
+pub struct Context {
+    pub client: reqwest::Client,
+    pub temp_dir: Arc<Path>,
+    pub send: FrontendHandle,
+}
+
+fn kind_arg(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Mod => "mod",
+        Kind::Resource => "resource",
+        Kind::Shader => "shader",
+        Kind::Modpack => "modpack",
+    }
+}
+
+/// The command for a request that is a single one. Names, IDs and folders stay one argument each,
+/// and can't be read as options.
+fn args(request: &Request) -> Result<Vec<String>, String> {
+    let owned = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    Ok(match request {
+        Request::OpenLauncher => Vec::new(),
+        Request::Instances => owned(&["--json", "instance", "list"]),
+        Request::CreateInstance(name) => owned(&["instance", "create", "--", name]),
+        Request::RenameInstance { id, name } => owned(&["instance", "rename", "--", id, name]),
+        Request::DeleteInstance(id) => owned(&["instance", "delete", "--", id]),
+        Request::Play { instance, account } => {
+            let mut args = owned(&["play", &format!("--instance={instance}")]);
+            if let Some(account) = account {
+                args.push(format!("--account={account}"));
+            }
+            args
+        },
+        Request::Servers => owned(&["--json", "servers", "list"]),
+        Request::CreateServer {
+            name,
+            operator,
+            accept_eula,
+        } => {
+            if !accept_eula {
+                return Err("Review the Minecraft EULA before creating a server.".into());
+            }
+            let mut args = owned(&["servers", "create", &format!("--name={name}"), "--accept-eula"]);
+            if !operator.is_empty() {
+                args.push(format!("--player={operator}"));
+            }
+            args
+        },
+        Request::Manage { dir, action } => {
+            let action = match action {
+                ServerAction::Start => "start",
+                ServerAction::Stop => "stop",
+                ServerAction::Restart => "restart",
+                ServerAction::Backup => "backup",
+            };
+            owned(&["servers", "run", folder(dir)?, "--", action])
+        },
+        Request::ForgetServer(dir) => owned(&["servers", "forget", folder(dir)?]),
+        Request::Panel(dir) => owned(&["servers", "run", folder(dir)?, "--", "panel"]),
+        Request::Installed(instance) => owned(&["--json", "mods", "list", &format!("--instance={instance}")]),
+        Request::Review {
+            instance,
+            kind,
+            project,
+        } => owned(&[
+            "--json",
+            "mods",
+            "search",
+            "--source",
+            "horizon",
+            "--kind",
+            kind_arg(*kind),
+            &format!("--instance={instance}"),
+            "--",
+            project,
+        ]),
+        Request::Install { instance, project, .. } => owned(&[
+            "mods",
+            "install",
+            "--source",
+            "horizon",
+            &format!("--instance={instance}"),
+            "--",
+            project,
+        ]),
+        Request::Registry => Vec::new(),
+    })
+}
+
+fn folder(dir: &Path) -> Result<&str, String> {
+    dir.to_str()
+        .filter(|_| dir.is_absolute())
+        .ok_or_else(|| "Invalid Horizon server directory".into())
+}
+
+fn panel_link(said: &str) -> Option<Arc<str>> {
+    let link = said
+        .split_whitespace()
+        .find(|word| word.starts_with("http://") || word.starts_with("https://"))?;
+    url::Url::parse(link).ok().map(|url| url.as_str().into())
+}
+
+fn instances(output: &[u8]) -> Result<Vec<Instance>, String> {
+    let mut list: Vec<Instance> = parse(output)?;
+    list.retain(|i| i.java.is_none() && !i.id.is_empty());
+    Ok(list)
+}
+
+#[derive(Deserialize)]
+struct Versions {
+    installed: Vec<String>,
+}
+
+async fn has_version(horizon: &Horizon) -> Option<bool> {
+    let output = horizon.query(&["--json", "versions", "--installed"]).await.ok()?;
+    Some(!parse::<Versions>(&output).ok()?.installed.is_empty())
+}
+
+/// Runs one request. The modal action always ends up finished, with the error if there is one, so
+/// whatever shows its progress closes.
+pub async fn run(
+    chosen: Option<std::path::PathBuf>,
+    request: Request,
+    context: Context,
+    modal_action: ModalAction,
+) -> Result<Response, String> {
+    let result = respond(chosen, request, context, &modal_action).await;
+    match result {
+        Err(_) if modal_action.has_requested_cancel() => {
+            modal_action.set_finished();
+            Ok(Response::Done)
+        },
+        Err(error) => {
+            // One that comes after the game started has its own notification
+            if modal_action.get_finished_at().is_none() {
+                modal_action.set_finished_with_error(error.as_str().into());
+            }
+            Err(error)
+        },
+        Ok(response) => {
+            modal_action.set_finished();
+            Ok(response)
+        },
+    }
+}
+
+async fn respond(
+    chosen: Option<std::path::PathBuf>,
+    request: Request,
+    context: Context,
+    modal_action: &ModalAction,
+) -> Result<Response, String> {
+    // The public list can be read before the launcher is installed
+    if matches!(request, Request::Registry) {
+        return Ok(Response::Registry(registry::get(&context.client).await?));
+    }
+
+    let horizon = Horizon {
+        path: find::launcher(chosen)?,
+        action: modal_action.clone(),
+    };
+    let arguments = args(&request)?;
+    match &request {
+        Request::OpenLauncher => horizon.open()?,
+        Request::Play { account, .. } => horizon.play(&arguments, *account, &context).await?,
+        Request::Instances => {
+            return Ok(Response::Instances {
+                entries: instances(&horizon.query(&arguments).await?)?,
+                has_version: has_version(&horizon).await,
+            });
+        },
+        Request::Servers => return Ok(Response::Servers(parse(&horizon.query(&arguments).await?)?)),
+        Request::Installed(_) => {
+            let mut list: Vec<Installed> = parse(&horizon.query(&arguments).await?)?;
+            list.retain(|installed| installed.source == "horizon");
+            return Ok(Response::Installed(list));
+        },
+        Request::Review { project, .. } => {
+            let hits: Vec<Review> = parse(&horizon.query(&arguments).await?)?;
+            return hits
+                .into_iter()
+                .find(|hit| hit.id == *project)
+                .map(Response::Review)
+                .ok_or_else(|| "Horizon doesn’t offer this for the chosen instance.".into());
+        },
+        Request::Panel(_) => {
+            let said = horizon.query(&arguments).await?;
+            return panel_link(&String::from_utf8_lossy(&said))
+                .map(Response::Link)
+                .ok_or_else(|| "The server didn’t give a link to its panel. Try again once it’s running.".into());
+        },
+        Request::CreateServer { .. } => _ = horizon.with_setup("Creating the server", &arguments).await?,
+        Request::Manage { action, .. } => {
+            let title = match action {
+                ServerAction::Start => "Starting the server",
+                ServerAction::Stop => "Stopping the server",
+                ServerAction::Restart => "Restarting the server",
+                ServerAction::Backup => "Backing up the server",
+            };
+            horizon.with_setup(title, &arguments).await?;
+        },
+        Request::Install { instance, native, .. } => {
+            let said = horizon.with_setup("Downloading from the Horizon registry", &arguments).await?;
+            if said.contains("Native mods left off") {
+                return Ok(Response::NativeModsOff);
+            }
+            if *native {
+                let instance = format!("--instance={instance}");
+                let build = ["native-build", &instance, "--trust-native-code"];
+                horizon.with_setup("Building the mod into the game", &build).await?;
+            }
+        },
+        _ => _ = horizon.query(&arguments).await?,
+    }
+    Ok(Response::Done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn launcher_window_needs_no_cli_flags_or_profile() {
+        assert!(args(&Request::OpenLauncher).unwrap().is_empty());
+    }
+
+    #[test]
+    fn play_names_the_instance_and_the_account_pandora_shows() {
+        let play = |account| Request::Play {
+            instance: "my-world".into(),
+            account,
+        };
+        assert_eq!(args(&play(None)).unwrap(), ["play", "--instance=my-world"]);
+        assert_eq!(
+            args(&play(Some(uuid::Uuid::from_u128(1)))).unwrap(),
+            [
+                "play",
+                "--instance=my-world",
+                "--account=00000000-0000-0000-0000-000000000001"
+            ]
+        );
+    }
+
+    #[test]
+    fn only_native_instances_are_install_targets() {
+        let list = instances(
+            br#"[{"id":"horizon","name":"Default","home":"game","java":null,"played_secs":90,"last_played_ms":5},
+            {"id":"java","name":"Java","home":"other","java":{"minecraft":"26.3"}}]"#,
+        )
+        .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].id, "horizon");
+        assert_eq!((list[0].played_secs, list[0].last_played_ms), (90, Some(5)));
+        assert!(instances(b"{}").is_err());
+    }
+
+    #[test]
+    fn server_commands_target_the_directory_as_one_argument() {
+        let dir = std::env::temp_dir().join("Same name");
+        let backup = args(&Request::Manage {
+            dir: dir.clone(),
+            action: ServerAction::Backup,
+        });
+        assert_eq!(backup.unwrap(), ["servers", "run", dir.to_str().unwrap(), "--", "backup"]);
+        assert_eq!(
+            args(&Request::ForgetServer(dir.clone())).unwrap(),
+            ["servers", "forget", dir.to_str().unwrap()]
+        );
+        assert!(args(&Request::ForgetServer("--everything".into())).is_err());
+    }
+
+    #[test]
+    fn finds_the_panels_link_in_what_the_server_says() {
+        assert_eq!(
+            panel_link("Open this once:\n  http://127.0.0.1:8130/login?code=abc\nIt works for 5 minutes.").as_deref(),
+            Some("http://127.0.0.1:8130/login?code=abc")
+        );
+        assert_eq!(panel_link("The server isn't running"), None);
+    }
+
+    #[test]
+    fn requires_eula_and_keeps_online_whitelist_defaults() {
+        let create = |accept_eula| Request::CreateServer {
+            name: "--offline".into(),
+            operator: "Player".into(),
+            accept_eula,
+        };
+        assert!(args(&create(false)).is_err());
+        assert_eq!(
+            args(&create(true)).unwrap(),
+            [
+                "servers",
+                "create",
+                "--name=--offline",
+                "--accept-eula",
+                "--player=Player"
+            ]
+        );
+    }
+
+    #[test]
+    fn names_and_ids_stay_out_of_flags() {
+        assert_eq!(
+            args(&Request::RenameInstance {
+                id: "my-world".into(),
+                name: "--help".into()
+            })
+            .unwrap(),
+            ["instance", "rename", "--", "my-world", "--help"]
+        );
+        assert_eq!(
+            args(&Request::DeleteInstance("my-world".into())).unwrap(),
+            ["instance", "delete", "--", "my-world"]
+        );
+        let install = args(&Request::Install {
+            instance: "my-world".into(),
+            project: "--go-back".into(),
+            native: false,
+        })
+        .unwrap();
+        assert_eq!(install[install.len() - 3..], ["--instance=my-world", "--", "--go-back"]);
+        let review = args(&Request::Review {
+            instance: "my-world".into(),
+            kind: Kind::Shader,
+            project: "--everything".into(),
+        })
+        .unwrap();
+        assert_eq!(review[5..], ["--kind", "shader", "--instance=my-world", "--", "--everything"]);
+    }
+}

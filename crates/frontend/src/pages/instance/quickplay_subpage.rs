@@ -212,7 +212,7 @@ fn card(label: impl Into<SharedString>, value: SharedString, theme: &Theme, bg_o
         .child(div().text_lg().child(value))
 }
 
-fn format_playtime(total_secs: u64) -> SharedString {
+pub fn format_playtime(total_secs: u64) -> SharedString {
     let hours = total_secs / 3600;
     let minutes = (total_secs % 3600) / 60;
     let seconds = total_secs % 60;

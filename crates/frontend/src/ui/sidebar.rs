@@ -33,6 +33,10 @@ pub(crate) fn game_icon_at(game: GameId, size: Pixels) -> AnyElement {
             .size(size)
             .flex_shrink_0()
             .into_any_element(),
+        GameId::Horizon => png_render_cache::embedded_image("images/horizon-icon.png")
+            .size(size)
+            .flex_shrink_0()
+            .into_any_element(),
         GameId::Unsupported => Icon::new(PandoraIcon::Box).size(size).flex_shrink_0().into_any_element(),
     }
 }

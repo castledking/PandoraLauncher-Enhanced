@@ -4,48 +4,54 @@ use bridge::{handle::BackendHandle, instance::InstanceID, message::MessageToBack
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Sizable, StyledExt, WindowExt,
-    alert::Alert,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
     dialog::Dialog,
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu, PopupMenuItem},
-    select::{Select, SelectState},
+    select::{Select, SelectEvent, SelectState},
     skeleton::Skeleton,
     v_flex,
 };
+use rustc_hash::FxHashMap;
 use schema::{
     loader::Loader,
     server::{ServerPlatform, client_can_log_in},
-    version_manifest::MinecraftVersionManifest,
 };
+use ustr::Ustr;
 
 use crate::{
     component::named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem},
-    entity::{
-        instance::InstanceEntries,
-        metadata::{AsMetadataResult, FrontendMetadata, FrontendMetadataResult, FrontendMetadataState},
-    },
+    entity::instance::InstanceEntries,
     icon::PandoraIcon,
     pages::{instances_page::VersionList, servers_page::platform_icon},
 };
 
 pub const EULA_URL: &str = "https://aka.ms/MinecraftEULA";
 
-const JAVA_PLATFORM_ROWS: [[ServerPlatform; 3]; 2] = [
-    [ServerPlatform::Vanilla, ServerPlatform::Paper, ServerPlatform::Purpur],
-    [ServerPlatform::Fabric, ServerPlatform::Forge, ServerPlatform::NeoForge],
+/// Servers for plugins, then for mods, then a server that isn't Minecraft's own underneath and those
+/// for a version most people aren't after.
+const PLATFORM_ROWS: [[ServerPlatform; 4]; 3] = [
+    [
+        ServerPlatform::Vanilla,
+        ServerPlatform::Paper,
+        ServerPlatform::Purpur,
+        ServerPlatform::Sugarcane,
+    ],
+    [
+        ServerPlatform::Fabric,
+        ServerPlatform::Forge,
+        ServerPlatform::NeoForge,
+        ServerPlatform::Babric,
+    ],
+    [
+        ServerPlatform::Pumpkin,
+        ServerPlatform::Poseidon,
+        ServerPlatform::PoseidonV2,
+        ServerPlatform::UberBukkit,
+    ],
 ];
-
-/// The ones that go below the usual choices: a version of the game most people aren't after, and a
-/// server that isn't Minecraft's own underneath.
-const OTHER_PLATFORMS: [ServerPlatform; 3] = [
-    ServerPlatform::Poseidon,
-    ServerPlatform::Babric,
-    ServerPlatform::Pumpkin,
-];
-const BETA_BUKKIT: [ServerPlatform; 2] = [ServerPlatform::PoseidonV2, ServerPlatform::UberBukkit];
 
 /// One line under the platform picker saying what the platform is for, so someone who has never
 /// run a server can still pick sensibly.
@@ -59,6 +65,7 @@ fn platform_blurb(platform: ServerPlatform) -> &'static str {
         ServerPlatform::Babric => t::server::platform::babric_desc(),
         ServerPlatform::Paper => t::server::platform::paper_desc(),
         ServerPlatform::Purpur => t::server::platform::purpur_desc(),
+        ServerPlatform::Sugarcane | ServerPlatform::SugarcaneCanvas => t::server::platform::sugarcane_desc(),
         ServerPlatform::Fabric => t::server::platform::fabric_desc(),
         ServerPlatform::Forge => t::server::platform::forge_desc(),
         ServerPlatform::NeoForge => t::server::platform::neoforge_desc(),
@@ -77,7 +84,7 @@ pub fn platform_picker(
     let on_select = std::rc::Rc::new(on_select);
 
     let tile = |platform: ServerPlatform| {
-        let is_selected = platform == selected;
+        let is_selected = platform == selected || selected.editions().iter().any(|(edition, _)| *edition == platform);
         let icon_color = if is_selected {
             theme.primary
         } else {
@@ -98,6 +105,8 @@ pub fn platform_picker(
             .when(is_selected, |this| this.bg(theme.primary.opacity(0.12)))
             .when(!locked, |this| {
                 let on_select = on_select.clone();
+                // Clicking software again doesn't take the picked edition back
+                let platform = if is_selected { selected } else { platform };
                 this.cursor_pointer()
                     .hover(|this| this.bg(theme.secondary_hover))
                     .on_click(move |_, window, cx| on_select(platform, window, cx))
@@ -109,10 +118,56 @@ pub fn platform_picker(
 
     v_flex()
         .gap_1p5()
-        .children(JAVA_PLATFORM_ROWS.map(|row| h_flex().gap_2().children(row.map(|platform| tile(platform).flex_1()))))
-        .child(h_flex().gap_2().children(OTHER_PLATFORMS.map(|platform| tile(platform).flex_1())))
-        .child(h_flex().gap_2().children(BETA_BUKKIT.map(|platform| tile(platform).flex_1())))
+        .children(PLATFORM_ROWS.map(|row| h_flex().gap_2().children(row.map(|platform| tile(platform).flex_1()))))
         .child(div().text_xs().text_color(theme.muted_foreground).child(platform_blurb(selected)))
+}
+
+/// The editions of software that comes in more than one, to pick from before the version, as each has
+/// its own. Shared like [`platform_picker`].
+pub fn edition_picker(
+    selected: ServerPlatform,
+    locked: bool,
+    cx: &App,
+    on_select: impl Fn(ServerPlatform, &mut Window, &mut App) + 'static,
+) -> Option<impl IntoElement> {
+    let editions = selected.editions();
+    if editions.is_empty() {
+        return None;
+    }
+    let theme = cx.theme();
+    let on_select = std::rc::Rc::new(on_select);
+
+    let cards = editions.iter().map(|&(platform, name)| {
+        let is_selected = platform == selected;
+        let description = match platform {
+            ServerPlatform::SugarcaneCanvas => t::server::edition::sugarcane_canvas_desc(),
+            _ => t::server::edition::sugarcane_paper_desc(),
+        };
+        v_flex()
+            // Not just the platform's name, which the tile above it already goes by
+            .id(SharedString::from(format!("edition-{name}")))
+            .flex_1()
+            .min_w_0()
+            .p_3()
+            .gap_1()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if is_selected { theme.primary } else { theme.border })
+            .when(is_selected, |this| this.bg(theme.primary.opacity(0.12)))
+            .when(!locked, |this| {
+                let on_select = on_select.clone();
+                this.cursor_pointer()
+                    .hover(|this| this.bg(theme.secondary_hover))
+                    .on_click(move |_, window, cx| on_select(platform, window, cx))
+            })
+            .when(locked && !is_selected, |this| this.opacity(0.4))
+            .child(div().text_sm().font_medium().child(name))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(description))
+    });
+    Some(crate::labelled(
+        t::server::edition::title(),
+        h_flex().gap_2().items_stretch().children(cards),
+    ))
 }
 
 /// What to know about joining a server for `version`, if it is one of the oldest.
@@ -128,9 +183,14 @@ struct ClientSource {
     loader: Option<Loader>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum VersionsState {
+    Loading,
+    Loaded,
+    Failed,
+}
+
 struct CreateServerModalState {
-    metadata: Entity<FrontendMetadata>,
-    versions: Entity<FrontendMetadataState>,
     backend_handle: BackendHandle,
     version_dropdown: Entity<SelectState<VersionList>>,
     name_input_state: Entity<InputState>,
@@ -138,23 +198,23 @@ struct CreateServerModalState {
     group_input_state: Entity<InputState>,
     existing_groups: Vec<SharedString>,
     platform: ServerPlatform,
-    /// The version that was picked before a Beta-only platform, to go back to.
-    version_before_beta: Option<SharedString>,
+    /// The version last picked by hand, which other software keeps to if it has it too.
+    picked_version: Option<SharedString>,
+    /// Kept for as long as the dialog is open, so flicking between platforms doesn't refetch.
+    platform_versions: FxHashMap<ServerPlatform, Arc<[Ustr]>>,
     custom_jar_enabled: bool,
     custom_jar: Option<Arc<Path>>,
     eula_accepted: bool,
-    loaded_versions: bool,
-    error_loading_versions: Option<SharedString>,
+    versions_state: VersionsState,
     name_invalid: bool,
     instance_names: Arc<[SharedString]>,
     _pick_jar_task: Task<()>,
-    _native_versions_task: Task<()>,
+    _platform_versions_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
 impl CreateServerModalState {
     fn new(
-        metadata: Entity<FrontendMetadata>,
         instances: Entity<InstanceEntries>,
         backend_handle: BackendHandle,
         generate_from: Option<InstanceID>,
@@ -227,12 +287,11 @@ impl CreateServerModalState {
 
         let existing_groups = instances.read(cx).group_names(schema::game::InstanceKind::DedicatedServer, cx);
 
-        let versions =
-            FrontendMetadata::request(&metadata, bridge::meta::MetadataRequest::MinecraftVersionManifest, cx);
-
         let mut subscriptions = Vec::new();
-        subscriptions.push(cx.observe_in(&versions, window, |this, _, window, cx| {
-            this.reload_version_dropdown(window, cx);
+        subscriptions.push(cx.subscribe(&version_dropdown, |this, _, event: &SelectEvent<VersionList>, cx| {
+            let SelectEvent::Confirm(version) = event;
+            this.picked_version = version.clone();
+            cx.notify();
         }));
         {
             let instance_names = Arc::clone(&instance_names);
@@ -250,16 +309,14 @@ impl CreateServerModalState {
         subscriptions.push(cx.subscribe_in(
             &source_dropdown,
             window,
-            |this, _, event: &gpui_component::select::SelectEvent<NamedDropdown<ClientSource>>, window, cx| {
-                if let gpui_component::select::SelectEvent::Confirm(Some(source)) = event {
+            |this, _, event: &SelectEvent<NamedDropdown<ClientSource>>, window, cx| {
+                if let SelectEvent::Confirm(Some(source)) = event {
                     this.apply_source(source.clone(), window, cx);
                 }
             },
         ));
 
         let mut this = Self {
-            metadata,
-            versions,
             backend_handle,
             version_dropdown,
             name_input_state,
@@ -267,22 +324,22 @@ impl CreateServerModalState {
             group_input_state,
             existing_groups,
             platform: ServerPlatform::Paper,
-            version_before_beta: None,
+            picked_version: None,
+            platform_versions: FxHashMap::default(),
             custom_jar_enabled: false,
             custom_jar: None,
             eula_accepted: false,
-            loaded_versions: false,
-            error_loading_versions: None,
+            versions_state: VersionsState::Loading,
             name_invalid: false,
             instance_names,
             _pick_jar_task: Task::ready(()),
-            _native_versions_task: Task::ready(()),
+            _platform_versions_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
 
-        this.reload_version_dropdown(window, cx);
-        if let Some(source) = this.source_dropdown.read(cx).selected_value().cloned() {
-            this.apply_source(source, window, cx);
+        match this.source_dropdown.read(cx).selected_value().cloned() {
+            Some(source) if source.id.is_some() => this.apply_source(source, window, cx),
+            _ => this.load_versions(window, cx),
         }
         this
     }
@@ -301,68 +358,74 @@ impl CreateServerModalState {
                     ServerPlatform::Vanilla
                 },
             };
-            self.select_platform(platform, window, cx);
+            self.platform = platform;
         }
-        if let Some(version) = source.version {
-            self.version_dropdown.update(cx, |dropdown, cx| {
-                dropdown.set_selected_value(&version, window, cx);
-            });
-        }
-        cx.notify();
+        self.load_versions(window, cx);
     }
 
     fn generate_from(&self, cx: &App) -> Option<InstanceID> {
         self.source_dropdown.read(cx).selected_value().and_then(|source| source.id)
     }
 
-    fn reload_version_dropdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.platform.uses_java() {
+    fn select_platform(&mut self, platform: ServerPlatform, window: &mut Window, cx: &mut Context<Self>) {
+        if self.platform != platform {
+            self.platform = platform;
+            self.load_versions(window, cx);
+        }
+    }
+
+    /// Fills the version picker with what the picked platform has servers for, asking the backend
+    /// the first time each platform is picked.
+    fn load_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let platform = self.platform;
+        if self.platform_versions.contains_key(&platform) {
+            self.versions_state = VersionsState::Loaded;
+            self.fill_version_dropdown(window, cx);
             return;
         }
-        let result: FrontendMetadataResult<MinecraftVersionManifest> = self.versions.read(cx).result();
-        let (versions, latest) = match result {
-            FrontendMetadataResult::Loading => {
-                self.loaded_versions = false;
-                self.error_loading_versions = None;
-                (Vec::new(), None)
-            },
-            FrontendMetadataResult::Error(error, _) => {
-                self.loaded_versions = false;
-                self.error_loading_versions = Some(error);
-                (Vec::new(), None)
-            },
-            FrontendMetadataResult::Loaded(manifest) => {
-                self.loaded_versions = true;
-                self.error_loading_versions = None;
-                // Snapshots rarely have server builds outside vanilla, so they stay out of the list
-                let platform = self.platform;
-                let versions: Vec<SharedString> = manifest
-                    .versions
-                    .iter()
-                    .filter(|version| platform.offers_version(&version.id, version.r#type))
-                    .map(|version| SharedString::from(version.id.as_str()))
-                    .collect();
-                (versions, Some(SharedString::from(manifest.latest.release.as_str())))
-            },
-        };
 
-        // A server generated from an instance has to match its version, which wins over whatever
-        // was picked before, even if the source was chosen before this list finished loading
-        let source_version = self.source_dropdown.read(cx).selected_value().and_then(|source| source.version.clone());
-        let version_before_beta = if self.platform.beta_only() || versions.is_empty() {
-            None
-        } else {
-            self.version_before_beta.take()
+        self.versions_state = VersionsState::Loading;
+        let (send, recv) = tokio::sync::oneshot::channel();
+        self.backend_handle.send(MessageToBackend::GetServerPlatformVersions {
+            platform,
+            channel: send,
+        });
+        // Replacing the task drops the answer for a platform that has since been picked away from
+        self._platform_versions_task = cx.spawn_in(window, async move |this, cx| {
+            let versions = recv.await.ok().flatten();
+            _ = this.update_in(cx, |this, window, cx| match versions {
+                Some(versions) => {
+                    this.platform_versions.insert(platform, versions);
+                    this.versions_state = VersionsState::Loaded;
+                    this.fill_version_dropdown(window, cx);
+                },
+                None => {
+                    this.versions_state = VersionsState::Failed;
+                    cx.notify();
+                },
+            });
+        });
+        cx.notify();
+    }
+
+    fn fill_version_dropdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let versions: Vec<SharedString> = self
+            .platform_versions
+            .get(&self.platform)
+            .map(|versions| versions.iter().map(|version| SharedString::from(version.as_str())).collect())
+            .unwrap_or_default();
+
+        // A server generated from an instance has to match its version, or it can't be made
+        let to_select = match self.source_version(cx) {
+            Some(version) => Some(version).filter(|version| versions.contains(version)),
+            None => self
+                .picked_version
+                .clone()
+                .filter(|version| versions.contains(version))
+                .or_else(|| versions.first().cloned()),
         };
 
         self.version_dropdown.update(cx, |dropdown, cx| {
-            let previous = version_before_beta.or(dropdown.selected_value().cloned());
-            let to_select = source_version
-                .filter(|version| versions.contains(version))
-                .or(previous.filter(|previous| versions.contains(previous)))
-                .or_else(|| latest.filter(|latest| versions.contains(latest)))
-                .or_else(|| versions.first().cloned());
-
             dropdown.set_items(
                 VersionList {
                     versions: versions.clone(),
@@ -371,75 +434,29 @@ impl CreateServerModalState {
                 window,
                 cx,
             );
-            if let Some(to_select) = to_select {
-                dropdown.set_selected_value(&to_select, window, cx);
+            match to_select {
+                Some(version) => dropdown.set_selected_value(&version, window, cx),
+                None => dropdown.set_selected_index(None, window, cx),
             }
         });
         cx.notify();
     }
 
-    fn select_platform(&mut self, platform: ServerPlatform, window: &mut Window, cx: &mut Context<Self>) {
-        let changed = self.platform != platform;
-        if changed && platform.beta_only() && !self.platform.beta_only() {
-            self.version_before_beta = self.version_dropdown.read(cx).selected_value().cloned();
-        } else if changed && self.platform.beta_only() {
-            self.version_dropdown
-                .update(cx, |dropdown, cx| dropdown.set_selected_index(None, window, cx));
-        }
-        self.platform = platform;
-        if !platform.uses_java() {
-            self.load_pumpkin_versions(window, cx);
-        } else if changed {
-            self._native_versions_task = Task::ready(());
-            self.reload_version_dropdown(window, cx);
-        }
-        cx.notify();
-    }
-
-    fn load_pumpkin_versions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.loaded_versions = false;
-        self.error_loading_versions = None;
-        let (send, recv) = tokio::sync::oneshot::channel();
-        self.backend_handle.send(MessageToBackend::GetServerPlatformVersions {
-            platform: ServerPlatform::Pumpkin,
-            channel: send,
-        });
-        self._native_versions_task = cx.spawn_in(window, async move |this, cx| {
-            let versions = recv.await.ok().flatten();
-            _ = this.update_in(cx, |this, window, cx| {
-                if this.platform != ServerPlatform::Pumpkin {
-                    return;
-                }
-                if let Some(versions) = versions {
-                    let versions: Vec<SharedString> = versions.iter().map(|version| version.as_str().into()).collect();
-                    let first = versions.first().cloned();
-                    this.version_dropdown.update(cx, |select, cx| {
-                        select.set_items(
-                            VersionList {
-                                versions: versions.clone(),
-                                matched_versions: versions,
-                            },
-                            window,
-                            cx,
-                        );
-                        if let Some(first) = first {
-                            select.set_selected_value(&first, window, cx);
-                        } else {
-                            select.set_selected_index(None, window, cx);
-                        }
-                    });
-                    this.loaded_versions = true;
-                } else {
-                    this.error_loading_versions = Some(t::server::platform::pumpkin_versions_error().into());
-                }
-                cx.notify();
-            });
-        });
+    /// The version of the instance the server is generated from.
+    fn source_version(&self, cx: &App) -> Option<SharedString> {
+        self.source_dropdown.read(cx).selected_value().and_then(|source| source.version.clone())
     }
 
     fn render_platform_picker(&self, locked: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let entity = cx.entity().downgrade();
         platform_picker(self.platform, locked, cx, move |platform, window, cx| {
+            _ = entity.update(cx, |this, cx| this.select_platform(platform, window, cx));
+        })
+    }
+
+    fn render_edition_picker(&self, locked: bool, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let entity = cx.entity().downgrade();
+        edition_picker(self.platform, locked, cx, move |platform, window, cx| {
             _ = entity.update(cx, |this, cx| this.select_platform(platform, window, cx));
         })
     }
@@ -523,59 +540,40 @@ impl CreateServerModalState {
 
     fn render(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) -> Dialog {
         let uses_java = self.platform.uses_java();
-        if uses_java && let Some(error) = self.error_loading_versions.clone() {
-            let metadata = self.metadata.clone();
-            return dialog
-                .title(t::server::create::title())
-                .child(
-                    v_flex()
-                        .gap_3()
-                        .child(
-                            Alert::new("error", error)
-                                .icon(PandoraIcon::CircleX)
-                                .title(t::instance::versions_loading::error()),
-                        )
-                        .child(
-                            Button::new("reload-versions")
-                                .primary()
-                                .label(t::instance::versions_loading::reload())
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.error_loading_versions = None;
-                                    FrontendMetadata::force_reload(
-                                        &metadata,
-                                        bridge::meta::MetadataRequest::MinecraftVersionManifest,
-                                        cx,
-                                    );
-                                })),
-                        ),
-                )
-                .footer(Button::new("ok").label(t::common::ok()).on_click(|_, window, cx| window.close_dialog(cx)));
-        }
-
         let generating = self.generate_from(cx).is_some();
         let theme = cx.theme();
 
-        let version_select = if !uses_java && let Some(error) = self.error_loading_versions.clone() {
-            h_flex()
+        let version_select = match self.versions_state {
+            VersionsState::Loading => Skeleton::new().w_full().min_h_8().max_h_8().rounded_md().into_any_element(),
+            VersionsState::Failed => h_flex()
                 .gap_2()
-                .child(div().flex_1().text_xs().child(error))
+                .child(div().flex_1().text_xs().text_color(theme.danger).child(if uses_java {
+                    t::server::software::load_error()
+                } else {
+                    t::server::platform::pumpkin_versions_error()
+                }))
                 .child(
-                    Button::new("retry-pumpkin-versions")
+                    Button::new("retry-versions")
                         .small()
-                        .label(t::instance::versions_loading::reload())
-                        .on_click(cx.listener(|this, _, window, cx| this.load_pumpkin_versions(window, cx))),
+                        .outline()
+                        .label(t::server::software::retry())
+                        .on_click(cx.listener(|this, _, window, cx| this.load_versions(window, cx))),
                 )
-                .into_any_element()
-        } else if !uses_java && self.loaded_versions && self.version_dropdown.read(cx).selected_value().is_none() {
-            div().text_xs().child(t::server::platform::pumpkin_unavailable()).into_any_element()
-        } else if self.loaded_versions {
-            Select::new(&self.version_dropdown)
+                .into_any_element(),
+            VersionsState::Loaded if self.version_dropdown.read(cx).selected_value().is_none() => {
+                let platform = self.platform.pretty_name();
+                let none: SharedString = match self.source_version(cx) {
+                    Some(version) => t::server::software::not_for(platform, &version).into(),
+                    None if !uses_java => t::server::platform::pumpkin_unavailable().into(),
+                    None => t::server::software::none(platform).into(),
+                };
+                div().text_xs().text_color(theme.muted_foreground).child(none).into_any_element()
+            },
+            VersionsState::Loaded => Select::new(&self.version_dropdown)
                 .w_full()
                 .search_placeholder(t::common::search())
                 .disabled(generating)
-                .into_any_element()
-        } else {
-            Skeleton::new().w_full().min_h_8().max_h_8().rounded_md().into_any_element()
+                .into_any_element(),
         };
 
         let muted = theme.muted_foreground;
@@ -629,9 +627,7 @@ impl CreateServerModalState {
                 ),
             ))
             .child(crate::labelled(t::server::platform::title(), self.render_platform_picker(generating, cx)))
-            .when(uses_java, |this| {
-                this.child(crate::labelled(t::server::jar::title(), self.render_custom_jar(cx)))
-            })
+            .children(self.render_edition_picker(generating, cx))
             .child(crate::labelled(
                 t::instance::mc_version(),
                 v_flex().gap_1().child(version_select).children(
@@ -639,6 +635,9 @@ impl CreateServerModalState {
                         .map(|note| div().text_xs().text_color(muted).child(note)),
                 ),
             ))
+            .when(uses_java, |this| {
+                this.child(crate::labelled(t::server::jar::title(), self.render_custom_jar(cx)))
+            })
             .child(crate::labelled(
                 t::server::create::group(),
                 h_flex().gap_2().child(Input::new(&self.group_input_state).flex_1()).when(
@@ -669,7 +668,7 @@ impl CreateServerModalState {
 
         let can_create = (!uses_java || self.eula_accepted)
             && !self.name_invalid
-            && self.loaded_versions
+            && self.versions_state == VersionsState::Loaded
             && self.version_dropdown.read(cx).selected_value().is_some()
             && (!uses_java || !self.custom_jar_enabled || self.custom_jar.is_some());
 
@@ -707,7 +706,7 @@ impl CreateServerModalState {
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let uses_java = self.platform.uses_java();
-        if (uses_java && !self.eula_accepted) || self.name_invalid || !self.loaded_versions {
+        if (uses_java && !self.eula_accepted) || self.name_invalid || self.versions_state != VersionsState::Loaded {
             return;
         }
         let custom_jar = if uses_java && self.custom_jar_enabled {
@@ -771,15 +770,13 @@ fn unique_name(base: &str, existing: &[SharedString]) -> String {
 }
 
 pub fn open_create_server(
-    metadata: Entity<FrontendMetadata>,
     instances: Entity<InstanceEntries>,
     backend_handle: BackendHandle,
     generate_from: Option<InstanceID>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let state =
-        cx.new(|cx| CreateServerModalState::new(metadata, instances, backend_handle, generate_from, window, cx));
+    let state = cx.new(|cx| CreateServerModalState::new(instances, backend_handle, generate_from, window, cx));
 
     window.open_dialog(cx, move |dialog, window, cx| {
         cx.update_entity(&state, |state, cx| state.render(dialog, window, cx))

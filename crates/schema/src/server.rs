@@ -86,6 +86,8 @@ pub enum ServerPlatform {
     Paper,
     #[serde(alias = "Purpur")]
     Purpur,
+    Sugarcane,
+    SugarcaneCanvas,
     #[serde(alias = "Fabric")]
     Fabric,
     #[serde(alias = "Forge")]
@@ -112,6 +114,8 @@ impl ServerPlatform {
             ServerPlatform::UberBukkit => "UberBukkit",
             ServerPlatform::Paper => "Paper",
             ServerPlatform::Purpur => "Purpur",
+            ServerPlatform::Sugarcane => "Sugarcane",
+            ServerPlatform::SugarcaneCanvas => "Sugarcane Canvas",
             ServerPlatform::Fabric => "Fabric",
             ServerPlatform::Babric => "Babric",
             ServerPlatform::Forge => "Forge",
@@ -128,6 +132,8 @@ impl ServerPlatform {
             "UberBukkit" | "uberbukkit" => Some(Self::UberBukkit),
             "Paper" | "paper" => Some(Self::Paper),
             "Purpur" | "purpur" => Some(Self::Purpur),
+            "Sugarcane" | "sugarcane" => Some(Self::Sugarcane),
+            "Sugarcane Canvas" | "sugarcanecanvas" => Some(Self::SugarcaneCanvas),
             "Fabric" | "fabric" => Some(Self::Fabric),
             "Babric" | "babric" => Some(Self::Babric),
             "Forge" | "forge" => Some(Self::Forge),
@@ -144,6 +150,8 @@ impl ServerPlatform {
             ServerPlatform::Vanilla | ServerPlatform::Pumpkin => Loader::Vanilla,
             ServerPlatform::Paper
             | ServerPlatform::Purpur
+            | ServerPlatform::Sugarcane
+            | ServerPlatform::SugarcaneCanvas
             | ServerPlatform::Poseidon
             | ServerPlatform::PoseidonV2
             | ServerPlatform::UberBukkit => Loader::Paper,
@@ -151,6 +159,15 @@ impl ServerPlatform {
             ServerPlatform::Babric => Loader::Babric,
             ServerPlatform::Forge => Loader::Forge,
             ServerPlatform::NeoForge => Loader::NeoForge,
+        }
+    }
+
+    /// The platforms that are the same software in another edition, this one included, with what the
+    /// edition is called. Empty for software that only comes in one.
+    pub fn editions(self) -> &'static [(ServerPlatform, &'static str)] {
+        match self {
+            Self::Sugarcane | Self::SugarcaneCanvas => &[(Self::Sugarcane, "Paper"), (Self::SugarcaneCanvas, "Canvas")],
+            _ => &[],
         }
     }
 
@@ -162,6 +179,21 @@ impl ServerPlatform {
         self != Self::Pumpkin
     }
 
+    /// The first release a platform that came later than Minecraft has a server for. Forge has older
+    /// ones, but without an installer, or that download what is long gone when they start. Sugarcane's
+    /// list is what says for it.
+    fn first_version(self) -> (u32, u32, u32) {
+        match self {
+            Self::Paper => (1, 7, 10),
+            Self::Purpur => (1, 14, 1),
+            Self::Fabric => (1, 14, 0),
+            Self::Forge => (1, 6, 1),
+            Self::NeoForge => (1, 20, 2),
+            Self::Pumpkin => (26, 0, 0),
+            _ => (0, 0, 0),
+        }
+    }
+
     /// Whether a version from Mojang's manifest is one to offer for this platform, going by what
     /// kind of version it is. The platforms that publish their own list narrow it down further.
     pub fn offers_version(self, version: &str, kind: MinecraftVersionType) -> bool {
@@ -171,7 +203,10 @@ impl ServerPlatform {
             },
             ServerPlatform::Babric => version == crate::fabric_meta::BABRIC_VERSION,
             ServerPlatform::Vanilla => matches!(kind, MinecraftVersionType::Release | MinecraftVersionType::OldBeta),
-            _ => matches!(kind, MinecraftVersionType::Release),
+            // The first looks for another version of a library than its installer gets, and the second
+            // only runs on Java 7
+            ServerPlatform::Forge if matches!(version, "1.6.3" | "1.7.2") => false,
+            _ => matches!(kind, MinecraftVersionType::Release) && version_order(version) >= self.first_version(),
         }
     }
 
@@ -189,6 +224,8 @@ impl ServerPlatform {
             self,
             ServerPlatform::Paper
                 | ServerPlatform::Purpur
+                | ServerPlatform::Sugarcane
+                | ServerPlatform::SugarcaneCanvas
                 | ServerPlatform::Poseidon
                 | ServerPlatform::PoseidonV2
                 | ServerPlatform::UberBukkit
@@ -210,6 +247,8 @@ impl ServerPlatform {
             ServerPlatform::Vanilla | ServerPlatform::Pumpkin => ModrinthLoader::Unknown,
             ServerPlatform::Paper
             | ServerPlatform::Purpur
+            | ServerPlatform::Sugarcane
+            | ServerPlatform::SugarcaneCanvas
             | ServerPlatform::Poseidon
             | ServerPlatform::PoseidonV2
             | ServerPlatform::UberBukkit => ModrinthLoader::Paper,
@@ -224,7 +263,14 @@ impl ServerPlatform {
     pub fn needs_build(self) -> bool {
         matches!(
             self,
-            Self::Paper | Self::Purpur | Self::Poseidon | Self::PoseidonV2 | Self::UberBukkit | Self::Pumpkin
+            Self::Paper
+                | Self::Purpur
+                | Self::Sugarcane
+                | Self::SugarcaneCanvas
+                | Self::Poseidon
+                | Self::PoseidonV2
+                | Self::UberBukkit
+                | Self::Pumpkin
         )
     }
 
@@ -647,6 +693,26 @@ mod tests {
         assert!(!ServerPlatform::Poseidon.offers_version("1.7.3", Release));
 
         assert!(!ServerPlatform::Paper.offers_version("b1.7.3", OldBeta));
+
+        // Loaders and forks don't go back as far as the game does
+        for (platform, first, before) in [
+            (ServerPlatform::Paper, "1.7.10", "1.7.9"),
+            (ServerPlatform::Purpur, "1.14.1", "1.14"),
+            (ServerPlatform::Fabric, "1.14", "1.13.2"),
+            (ServerPlatform::Forge, "1.6.1", "1.5.2"),
+            (ServerPlatform::Forge, "1.7.10", "1.7.2"),
+            (ServerPlatform::NeoForge, "1.20.2", "1.20.1"),
+        ] {
+            assert!(platform.offers_version(first, Release), "{platform:?} {first}");
+            assert!(platform.offers_version("26.4.1", Release), "{platform:?} 26.4.1");
+            assert!(!platform.offers_version(before, Release), "{platform:?} {before}");
+            assert!(!platform.offers_version("1.0", Release), "{platform:?} 1.0");
+        }
+        for (platform, _) in ServerPlatform::Sugarcane.editions() {
+            assert!(platform.offers_version("26.4.1", Release), "left to its own list");
+            assert_eq!(platform.editions(), ServerPlatform::Sugarcane.editions());
+            assert_eq!(ServerPlatform::from_name(platform.pretty_name()), Some(*platform));
+        }
     }
 
     #[test]

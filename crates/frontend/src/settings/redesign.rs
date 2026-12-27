@@ -104,6 +104,7 @@ impl SettingsRoot {
             .clone()
             .unwrap_or_else(|| (0..self.settings.pages.len()).collect());
 
+        let show_icons = InterfaceConfig::get(cx).show_settings_sidebar_icons;
         let mut rows = Vec::with_capacity(pages.len() + 4);
         let mut section = None;
         for page_ix in pages {
@@ -144,7 +145,7 @@ impl SettingsRoot {
                             this.hover(|this| this.bg(background.opacity(0.8)).text_color(foreground))
                         }
                     })
-                    .child(Icon::new(page.look.icon.clone()).small().flex_shrink_0())
+                    .when(show_icons, |this| this.child(Icon::new(page.look.icon.clone()).small().flex_shrink_0()))
                     .child(div().flex_1().min_w_0().truncate().child((page.title)()))
                     .on_click(cx.listener(move |root, _, window, cx| root.open_settings_page(page_ix, window, cx)))
                     .into_any_element(),

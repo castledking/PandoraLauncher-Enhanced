@@ -145,7 +145,7 @@ pub struct HytaleAccountState {
     pub skin_revision: u64,
 }
 
-/// Only public desktop application IDs belong in the sign-in form.
+/// Whether `id` can be Pandora's own public application ID, rather than one of Hytale's tools'.
 pub fn valid_public_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 128
@@ -158,9 +158,8 @@ pub fn valid_public_id(id: &str) -> bool {
 
 #[derive(Clone, PartialEq)]
 pub enum HytaleSignIn {
-    Setup {
-        redirect: &'static str,
-    },
+    /// This build has no application ID to sign in to Hytale with.
+    Unavailable,
     Starting,
     Browser(Arc<str>),
     Failed(Arc<str>),
@@ -169,7 +168,7 @@ pub enum HytaleSignIn {
 impl std::fmt::Debug for HytaleSignIn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Setup { .. } => "Setup",
+            Self::Unavailable => "Unavailable",
             Self::Starting => "Starting",
             Self::Browser(_) => "Browser",
             Self::Failed(_) => "Failed",

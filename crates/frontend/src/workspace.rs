@@ -29,7 +29,7 @@ impl WorkspacePage {
     pub fn supported(self, game: GameId) -> bool {
         match game {
             GameId::Minecraft => true,
-            GameId::Hytale => !matches!(self, Self::Skins | Self::Capes),
+            GameId::Horizon | GameId::Hytale => !matches!(self, Self::Skins | Self::Capes),
             GameId::Unsupported => false,
         }
     }
@@ -64,6 +64,7 @@ pub enum DiscoverProvider {
     Modrinth,
     CurseForge,
     Modtale,
+    Horizon,
 }
 
 impl DiscoverProvider {
@@ -71,6 +72,7 @@ impl DiscoverProvider {
         match game {
             GameId::Minecraft => &[Self::Modrinth, Self::CurseForge],
             GameId::Hytale => &[Self::CurseForge, Self::Modtale],
+            GameId::Horizon => &[Self::Horizon],
             GameId::Unsupported => &[],
         }
     }
@@ -80,11 +82,12 @@ impl DiscoverProvider {
             Self::Modrinth => t::modrinth::name(),
             Self::CurseForge => t::curseforge::name(),
             Self::Modtale => "Modtale",
+            Self::Horizon => "Horizon",
         }
     }
 }
 
-/// The account UI can only dispatch Microsoft authentication from the Minecraft workspace.
+/// Whose account a game is played as. Horizon is a client for Minecraft, so it has the same one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AccountProvider {
     Microsoft,
@@ -93,7 +96,7 @@ pub enum AccountProvider {
 
 pub fn account_provider(game: GameId) -> Option<AccountProvider> {
     match game {
-        GameId::Minecraft => Some(AccountProvider::Microsoft),
+        GameId::Minecraft | GameId::Horizon => Some(AccountProvider::Microsoft),
         GameId::Hytale => Some(AccountProvider::HytaleConnect),
         GameId::Unsupported => None,
     }
@@ -156,22 +159,27 @@ impl Default for GameNavigation {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct WorkspaceNavigation {
-    /// Whether the launcher is laid out by game: the sidebar grouped under each game, tabs over a
-    /// game's pages, and Hytale. Without it, it's the Minecraft launcher it always was. Off until
-    /// it's turned on in settings.
-    pub multi_game: bool,
+    /// Whether the launcher looks like it did before 5.0: a sidebar with only Minecraft in it, and
+    /// the settings in their old layout. Otherwise the sidebar is grouped by game, with tabs over a
+    /// game's pages. The new look used to be two settings that were off by default, which are left
+    /// unread so that everyone gets it.
+    pub classic_look: bool,
     last_game: GameId,
     /// The game Quickplay was last showing. Quickplay has one sidebar button for every game.
     quickplay_game: GameId,
     minecraft: GameNavigation,
     hytale: GameNavigation,
     pub show_hytale: bool,
+    horizon: GameNavigation,
+    pub show_horizon: bool,
+    pub horizon_launcher: Option<std::path::PathBuf>,
+    pub horizon_target: Option<String>,
 }
 
 impl Default for WorkspaceNavigation {
     fn default() -> Self {
         Self {
-            multi_game: false,
+            classic_look: false,
             last_game: GameId::Minecraft,
             quickplay_game: GameId::Minecraft,
             minecraft: GameNavigation::default(),
@@ -181,6 +189,14 @@ impl Default for WorkspaceNavigation {
                 ..Default::default()
             },
             show_hytale: true,
+            horizon: GameNavigation {
+                expanded: false,
+                discover_provider: DiscoverProvider::Horizon,
+                ..Default::default()
+            },
+            show_horizon: true,
+            horizon_launcher: None,
+            horizon_target: None,
         }
     }
 }
@@ -190,9 +206,15 @@ impl WorkspaceNavigation {
         GameId::WORKSPACES.into_iter().filter(|&game| self.visible(game))
     }
 
-    /// Whether `game` is shown: Minecraft always is, and Hytale only in the multi-game layout.
+    /// Every game is shown until it's turned off in the settings, but the classic look only has
+    /// Minecraft.
     pub fn visible(&self, game: GameId) -> bool {
-        game == GameId::Minecraft || (game == GameId::Hytale && self.multi_game && self.show_hytale)
+        match game {
+            GameId::Minecraft => true,
+            GameId::Hytale => !self.classic_look && self.show_hytale,
+            GameId::Horizon => !self.classic_look && self.show_horizon,
+            GameId::Unsupported => false,
+        }
     }
 
     pub fn pages(&self, game: GameId, show_quickplay: bool, show_skins: bool) -> impl Iterator<Item = WorkspacePage> {
@@ -213,6 +235,7 @@ impl WorkspaceNavigation {
     fn game(&self, game: GameId) -> &GameNavigation {
         match game {
             GameId::Hytale => &self.hytale,
+            GameId::Horizon => &self.horizon,
             _ => &self.minecraft,
         }
     }
@@ -220,6 +243,7 @@ impl WorkspaceNavigation {
     fn game_mut(&mut self, game: GameId) -> &mut GameNavigation {
         match game {
             GameId::Hytale => &mut self.hytale,
+            GameId::Horizon => &mut self.horizon,
             _ => &mut self.minecraft,
         }
     }
@@ -266,6 +290,7 @@ impl WorkspaceNavigation {
             .or_else(|| Some(self.game(game).page).filter(|&page| page != WorkspacePage::Quickplay && supports(page)))
             .unwrap_or_default();
         match (game, page) {
+            (GameId::Horizon, page) => PageType::Horizon { page },
             (GameId::Hytale, page) => PageType::Hytale { page },
             (_, WorkspacePage::Quickplay) => PageType::Quickplay,
             (_, WorkspacePage::Instances) => PageType::Instances,
@@ -278,7 +303,7 @@ impl WorkspaceNavigation {
 
     /// Where the sidebar's Quickplay button goes: Quickplay for the game it last showed.
     pub fn quickplay_target(&self, show_skins: bool) -> PageType {
-        let game = if self.visible(self.quickplay_game) {
+        let game = if self.visible(self.quickplay_game) && WorkspacePage::Quickplay.supported(self.quickplay_game) {
             self.quickplay_game
         } else {
             GameId::Minecraft
@@ -329,6 +354,7 @@ impl PageType {
             | Self::ModrinthProject { .. }
             | Self::Curseforge { .. }
             | Self::CurseforgeProject { .. } => WorkspacePage::Discover,
+            Self::Horizon { page } => return Some((GameId::Horizon, *page)),
             Self::Hytale { page } => return Some((GameId::Hytale, *page)),
             Self::HytaleServerPage { .. } | Self::HytaleBrowse { .. } => {
                 return Some((GameId::Hytale, WorkspacePage::Servers));
@@ -344,45 +370,37 @@ mod tests {
     use super::*;
     use crate::interface_config::InterfaceConfig;
 
-    fn multi_game() -> WorkspaceNavigation {
-        WorkspaceNavigation {
-            multi_game: true,
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn only_minecraft_shows_until_the_multi_game_layout_is_turned_on() {
-        // Saved by the multi-game preview before the layout had its own setting
+    fn the_classic_look_only_has_minecraft() {
+        // Saved while the new look was a preview that was still off
         let config: InterfaceConfig = serde_json::from_str(
-            r#"{"preferred_add_content_source":"modrinth","main_page":{"hytale":{"page":"servers"}},
-                "workspace":{"last_game":"hytale","quickplay_game":"hytale","show_hytale":true}}"#,
+            r#"{"preferred_add_content_source":"modrinth","main_page":{"hytale":{"page":"servers"}},"new_settings":false,
+                "workspace":{"last_game":"hytale","quickplay_game":"hytale","multi_game":false,"show_hytale":true}}"#,
         )
         .unwrap();
-        let nav = &config.workspace;
-        assert!(!nav.multi_game);
-        assert!(!nav.visible(GameId::Hytale));
+        let mut nav = config.workspace.clone();
+        assert!(!nav.classic_look, "the new look is for everyone");
+        assert_eq!(nav.games().collect::<Vec<_>>(), GameId::WORKSPACES);
+        assert_eq!(nav.active_game(&config.main_page), GameId::Hytale);
+
+        nav.classic_look = true;
+        assert!(!nav.visible(GameId::Hytale) && !nav.visible(GameId::Horizon));
         assert_eq!(nav.games().collect::<Vec<_>>(), vec![GameId::Minecraft]);
         assert_eq!(nav.active_game(&config.main_page), GameId::Minecraft);
         assert_eq!(nav.quickplay_target(true), PageType::Quickplay);
         assert_eq!(nav.target(GameId::Hytale, Some(WorkspacePage::Servers), true, true), PageType::Instances);
-
-        let mut nav = nav.clone();
-        nav.multi_game = true;
-        assert_eq!(nav.games().collect::<Vec<_>>(), vec![GameId::Minecraft, GameId::Hytale]);
-        assert_eq!(nav.active_game(&config.main_page), GameId::Hytale);
         let saved: InterfaceConfig = serde_json::from_value(serde_json::json!({
             "preferred_add_content_source": "modrinth",
             "workspace": serde_json::to_value(&nav).unwrap(),
         }))
         .unwrap();
-        assert!(saved.workspace.multi_game, "the setting is saved");
+        assert!(saved.workspace.classic_look, "the setting is saved");
+        assert!(saved.workspace.show_hytale, "and so are the games to go back to");
     }
 
     #[test]
     fn workspace_config_round_trips_and_global_pages_keep_the_active_game() {
         let mut config = InterfaceConfig::default();
-        config.workspace.multi_game = true;
         config.sidebar_width = 104.0;
         config.workspace.set_expanded(GameId::Minecraft, false);
         config.workspace.set_expanded(GameId::Hytale, true);
@@ -424,7 +442,7 @@ mod tests {
 
     #[test]
     fn transfers_servers_and_filters_unsupported_pages() {
-        let mut nav = multi_game();
+        let mut nav = WorkspaceNavigation::default();
         assert_eq!(
             nav.target(GameId::Hytale, Some(WorkspacePage::Servers), true, true),
             PageType::Hytale {
@@ -444,7 +462,7 @@ mod tests {
         }
         assert!(!nav.pages(GameId::Minecraft, false, true).any(|page| page == WorkspacePage::Quickplay));
         nav.show_hytale = false;
-        assert_eq!(nav.games().collect::<Vec<_>>(), vec![GameId::Minecraft]);
+        assert_eq!(nav.games().collect::<Vec<_>>(), vec![GameId::Minecraft, GameId::Horizon]);
         assert_eq!(
             nav.active_game(&PageType::Hytale {
                 page: WorkspacePage::Servers
@@ -455,7 +473,7 @@ mod tests {
 
     #[test]
     fn quickplay_is_one_page_for_every_game() {
-        let mut nav = multi_game();
+        let mut nav = WorkspaceNavigation::default();
         assert_eq!(nav.quickplay_target(true), PageType::Quickplay);
         nav.record_route(&PageType::Servers);
         nav.record_route(&PageType::Hytale {
@@ -510,7 +528,7 @@ mod tests {
 
     #[test]
     fn providers_are_game_scoped_and_contextual_installs_preserve_discover_selection() {
-        let mut nav = multi_game();
+        let mut nav = WorkspaceNavigation::default();
         assert_eq!(
             DiscoverProvider::for_game(GameId::Hytale),
             &[DiscoverProvider::CurseForge, DiscoverProvider::Modtale]
@@ -528,6 +546,41 @@ mod tests {
             nav.target(GameId::Minecraft, Some(WorkspacePage::Discover), true, true),
             PageType::Curseforge { installing_for: None }
         );
+    }
+
+    #[test]
+    fn horizon_has_its_own_routes_and_shares_the_microsoft_account() {
+        let mut nav = WorkspaceNavigation::default();
+        assert!(nav.visible(GameId::Horizon));
+        let pages = nav.pages(GameId::Horizon, true, true).collect::<Vec<_>>();
+        assert_eq!(
+            pages,
+            [
+                WorkspacePage::Quickplay,
+                WorkspacePage::Instances,
+                WorkspacePage::Servers,
+                WorkspacePage::Discover
+            ]
+        );
+        for page in pages.into_iter().filter(|page| *page != WorkspacePage::Quickplay) {
+            let target = nav.target(GameId::Horizon, Some(page), true, true);
+            assert_eq!(target.workspace(), Some((GameId::Horizon, page)));
+            nav.record_route(&target);
+            assert_eq!(nav.target(GameId::Horizon, None, true, true), target);
+        }
+        assert_eq!(nav.provider(GameId::Horizon), DiscoverProvider::Horizon);
+        assert_eq!(account_provider(GameId::Horizon), Some(AccountProvider::Microsoft));
+        let quickplay = PageType::Horizon {
+            page: WorkspacePage::Quickplay,
+        };
+        assert_eq!(nav.quickplay_target(true), PageType::Quickplay);
+        nav.record_route(&quickplay);
+        assert_eq!(nav.quickplay_target(true), quickplay);
+        nav.show_horizon = false;
+        assert_eq!(nav.quickplay_target(true), PageType::Quickplay);
+        nav.show_horizon = true;
+        nav.classic_look = true;
+        assert!(!nav.visible(GameId::Horizon));
     }
 
     #[test]

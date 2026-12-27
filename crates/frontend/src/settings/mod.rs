@@ -36,11 +36,11 @@ use crate::{
 mod appearance;
 mod content_labels;
 mod files;
+mod games;
 mod general;
 mod hooks;
 mod java;
 mod network;
-mod previews;
 mod redesign;
 mod resources;
 mod sections;
@@ -94,7 +94,7 @@ impl SettingsRoot {
             search_state,
             use_custom_titlebar: crate::root::should_render_custom_titlebar(),
             embedded,
-            redesigned: InterfaceConfig::get(cx).new_settings,
+            redesigned: !InterfaceConfig::get(cx).workspace.classic_look,
             sidebar_state: ResizePanelState::new(px(175.0), px(150.0), px(225.0)),
             redesign_sidebar_state: ResizePanelState::new(px(210.0), px(180.0), px(280.0)),
             group_list_state: ListState::new(0, ListAlignment::Top, px(100.)),
@@ -111,9 +111,9 @@ impl SettingsRoot {
         root
     }
 
-    /// Moves to the layout the user picked, staying on the same page if it has that one too.
+    /// Moves to the layout of the look the user picked, staying on the same page if it has that one too.
     fn follow_layout_choice(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let redesigned = InterfaceConfig::get(cx).new_settings;
+        let redesigned = !InterfaceConfig::get(cx).workspace.classic_look;
         if self.redesigned == redesigned {
             return;
         }
@@ -122,8 +122,9 @@ impl SettingsRoot {
         let title = self.settings.selected_page.map(|page| (self.settings.pages[page].title)());
         let data = self.data.clone();
         self.settings = create_settings(&data, window, cx);
-        self.settings.selected_page =
-            self.settings.pages.iter().position(|page| Some((page.title)()) == title).or(Some(0));
+        // Appearance has the setting for it in the old layout
+        let page = |title| self.settings.pages.iter().position(|page| (page.title)() == title);
+        self.settings.selected_page = title.and_then(page).or_else(|| page(t::settings::appearance())).or(Some(0));
         self.search_state.update(cx, |search, cx| search.set_value("", window, cx));
     }
 
@@ -1104,7 +1105,7 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
 }
 
 fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Settings {
-    let pages = if InterfaceConfig::get(cx).new_settings {
+    let pages = if !InterfaceConfig::get(cx).workspace.classic_look {
         sections::create_pages(data, window, cx)
     } else {
         vec![
@@ -1115,7 +1116,7 @@ fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Se
             java::create_page(),
             servers::create_page(data),
             network::create_page(),
-            previews::create_page(),
+            games::create_page(),
         ]
     };
     Settings {

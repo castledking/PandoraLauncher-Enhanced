@@ -31,8 +31,8 @@ impl RenderOnce for PagePath {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let current = self.main_page.title(&self.data, cx);
         let config = InterfaceConfig::get(cx);
-        // The multi-game layout names the game a page is for; the classic one is all Minecraft
-        let title = if config.workspace.multi_game
+        // The page's game is named next to it, except in the classic look, which is all Minecraft
+        let title = if !config.workspace.classic_look
             && self.breadcrumb.is_empty()
             && let Some((game, page)) = self.main_page.workspace()
             && matches!(
@@ -44,6 +44,7 @@ impl RenderOnce for PagePath {
                     | PageType::Capes
                     | PageType::Modrinth { installing_for: None }
                     | PageType::Curseforge { installing_for: None }
+                    | PageType::Horizon { .. }
                     | PageType::Hytale { .. }
             ) {
             let label = format!("{} {}", game.name(), page.title());

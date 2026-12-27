@@ -1501,7 +1501,9 @@ impl Render for InstanceSettingsSubpage {
             )
             // Someone who set these up and went back to the old settings still has to get at them
             .when(
-                InterfaceConfig::get(cx).new_settings || self.pre_launch_hook.enabled || self.post_exit_hook.enabled,
+                !InterfaceConfig::get(cx).workspace.classic_look
+                    || self.pre_launch_hook.enabled
+                    || self.post_exit_hook.enabled,
                 |this| {
                     this.child(self.render_hook(
                         "pre_launch_hook",

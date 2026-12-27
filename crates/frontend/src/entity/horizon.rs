@@ -1,0 +1,435 @@
+//! What the official launcher last said about Horizon's instances and servers. It's kept between
+//! pages, so switching to one shows it as it was left while it's asked again.
+use std::{path::PathBuf, sync::Arc, time::Duration};
+
+use bridge::{
+    handle::BackendHandle,
+    horizon::{Instance, Project, Request, Response, Server, ServerAction},
+    instance::InstanceStatus,
+    message::MessageToBackend,
+    modal_action::ModalAction,
+};
+use gpui::{App, Context, SharedString, Window};
+use gpui_component::{WindowExt, notification::NotificationType};
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::{entity::DataEntities, interface_config::InterfaceConfig, modals::generic};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Connection {
+    /// The launcher hasn't answered yet.
+    Checking,
+    Ready,
+    /// There's no launcher to ask, or it couldn't answer, and why.
+    Missing(SharedString),
+}
+
+pub enum Registry {
+    Unloaded,
+    Loading,
+    Loaded(Arc<[Project]>),
+    Failed(SharedString),
+}
+
+pub struct HorizonState {
+    backend: BackendHandle,
+    pub connection: Connection,
+    pub instances: Vec<Instance>,
+    pub servers: Vec<Server>,
+    pub registry: Registry,
+    refreshing: bool,
+    refreshing_servers: bool,
+    /// The games started from here, by instance, until they exit.
+    games: FxHashMap<String, ModalAction>,
+    /// What's being done to a server, by its folder.
+    working: FxHashMap<PathBuf, ServerAction>,
+    /// The registry projects in the instances that have been looked at.
+    installed: FxHashMap<String, FxHashSet<String>>,
+    /// The registry project being installed.
+    pub installing: Option<String>,
+}
+
+type Answer = Result<Response, String>;
+
+impl HorizonState {
+    pub fn new(backend: BackendHandle) -> Self {
+        Self {
+            backend,
+            connection: Connection::Checking,
+            instances: Vec::new(),
+            servers: Vec::new(),
+            registry: Registry::Unloaded,
+            refreshing: false,
+            refreshing_servers: false,
+            games: Default::default(),
+            working: Default::default(),
+            installed: Default::default(),
+            installing: None,
+        }
+    }
+
+    fn send(&self, request: Request, modal_action: ModalAction, cx: &App) -> impl Future<Output = Answer> + use<> {
+        let (channel, answer) = tokio::sync::oneshot::channel();
+        self.backend.send(MessageToBackend::Horizon {
+            launcher: InterfaceConfig::get(cx).workspace.horizon_launcher.clone(),
+            request,
+            modal_action,
+            channel,
+        });
+        async move { answer.await.unwrap_or_else(|_| Err(t::horizon::interrupted().into())) }
+    }
+
+    /// Asks something that's over in a moment, and has `then` take in the answer.
+    fn ask(
+        &mut self,
+        request: Request,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Answer, &mut Context<Self>) + 'static,
+    ) {
+        let answer = self.send(request, ModalAction::default(), cx);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            _ = this.update(cx, |this, cx| {
+                then(this, answer, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing {
+            return;
+        }
+        self.refreshing = true;
+        self.ask(Request::Instances, cx, |this, answer, cx| {
+            this.refreshing = false;
+            match answer {
+                Ok(Response::Instances { entries, .. }) => {
+                    this.connection = Connection::Ready;
+                    this.instances = entries;
+                    this.refresh_servers(cx);
+                },
+                Ok(_) => {},
+                Err(error) => this.connection = Connection::Missing(error.into()),
+            }
+        });
+    }
+
+    pub fn refresh_servers(&mut self, cx: &mut Context<Self>) {
+        if self.refreshing_servers {
+            return;
+        }
+        self.refreshing_servers = true;
+        let answer = self.send(Request::Servers, ModalAction::default(), cx);
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            _ = this.update(cx, |this, cx| {
+                this.refreshing_servers = false;
+                // This runs every few seconds, mostly to find that nothing has changed
+                if let Ok(Response::Servers(servers)) = answer
+                    && this.servers != servers
+                {
+                    this.servers = servers;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn load_registry(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.registry, Registry::Loading) {
+            return;
+        }
+        if !matches!(self.registry, Registry::Loaded(_)) {
+            self.registry = Registry::Loading;
+        }
+        // The backend answers from its own copy while that's recent
+        self.ask(Request::Registry, cx, |this, answer, _| match answer {
+            Ok(Response::Registry(projects)) => this.registry = Registry::Loaded(projects),
+            Err(error) if !matches!(this.registry, Registry::Loaded(_)) => {
+                this.registry = Registry::Failed(error.into())
+            },
+            _ => {},
+        });
+    }
+
+    pub fn load_installed(&mut self, instance: &str, cx: &mut Context<Self>) {
+        let instance = instance.to_owned();
+        self.ask(Request::Installed(instance.clone()), cx, move |this, answer, _| {
+            if let Ok(Response::Installed(list)) = answer {
+                let projects = list.into_iter().map(|installed| installed.project).collect();
+                this.installed.insert(instance, projects);
+            }
+        });
+    }
+
+    pub fn is_installed(&self, instance: &str, project: &str) -> bool {
+        // A modpack is an instance of its own
+        self.installed.get(instance).is_some_and(|projects| projects.contains(project))
+            || self.instances.iter().any(|instance| instance.id.strip_prefix("pack:") == Some(project))
+    }
+
+    /// Whether Horizon can be played: everything else it needs is set up on the way.
+    pub fn status(&self, instance: &str) -> InstanceStatus {
+        match self.games.get(instance) {
+            None => InstanceStatus::NotRunning,
+            Some(game) if game.has_requested_cancel() => InstanceStatus::Stopping,
+            Some(game) if game.get_finished_at().is_some() => InstanceStatus::Running,
+            Some(_) => InstanceStatus::Launching,
+        }
+    }
+
+    pub fn server_status(&self, server: &Server) -> InstanceStatus {
+        match self.working.get(&server.dir) {
+            Some(ServerAction::Start | ServerAction::Restart) => InstanceStatus::Launching,
+            Some(ServerAction::Stop) => InstanceStatus::Stopping,
+            Some(ServerAction::Backup) | None => server.status(),
+        }
+    }
+
+    pub fn working_on(&self, server: &Server) -> bool {
+        self.working.contains_key(&server.dir)
+    }
+
+    /// The instance Quickplay starts: the one being played, or else played last.
+    pub fn latest_instance(&self) -> Option<&Instance> {
+        self.instances
+            .iter()
+            .enumerate()
+            .max_by_key(|(position, instance)| {
+                let playing = self.games.contains_key(&instance.id);
+                (playing, instance.last_played_ms, instance.selected, std::cmp::Reverse(*position))
+            })
+            .map(|(_, instance)| instance)
+    }
+
+    /// The instance Discover installs into: the one picked, or else Horizon's own choice.
+    pub fn target(&self, cx: &App) -> Option<&Instance> {
+        let picked = InterfaceConfig::get(cx).workspace.horizon_target.as_deref();
+        let choices = || self.instances.iter().filter(|instance| instance.takes_content());
+        choices()
+            .find(|instance| Some(instance.id.as_str()) == picked)
+            .or_else(|| choices().find(|instance| instance.selected))
+            .or_else(|| choices().next())
+    }
+
+    pub fn stop_game(&mut self, instance: &str, cx: &mut Context<Self>) {
+        if let Some(game) = self.games.get(instance) {
+            game.request_cancel.cancel();
+            cx.notify();
+        }
+    }
+
+    /// Uses a launcher the user picked, or with `None` whichever is found.
+    pub fn use_launcher(&mut self, launcher: Option<PathBuf>, cx: &mut Context<Self>) {
+        let workspace = &mut InterfaceConfig::get_mut(cx).workspace;
+        workspace.horizon_launcher = launcher;
+        workspace.horizon_target = None;
+        self.connection = Connection::Checking;
+        self.instances.clear();
+        self.servers.clear();
+        self.installed.clear();
+        self.refreshing = false;
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Repaints once the game that's starting has started, which only its modal action knows.
+    fn watch_start(&self, game: ModalAction, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            while game.get_finished_at().is_none() {
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+            }
+            _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+    }
+}
+
+/// Plays an instance as Pandora's selected Microsoft account, installing and preparing the game
+/// first if it has to.
+pub fn play(data: &DataEntities, instance: &Instance, window: &mut Window, cx: &mut App) {
+    let account = data.accounts.read(cx).selected_account.clone();
+    if account.as_ref().is_some_and(|account| account.offline) {
+        let message = SharedString::from(t::horizon::needs_microsoft());
+        window.push_notification((NotificationType::Error, message), cx);
+        return;
+    }
+    let id = instance.id.clone();
+    let game = ModalAction::default();
+    let answer = data.horizon.update(cx, |state, cx| {
+        if state.games.contains_key(&id) {
+            return None;
+        }
+        state.games.insert(id.clone(), game.clone());
+        state.watch_start(game.clone(), cx);
+        cx.notify();
+        let request = Request::Play {
+            instance: id.clone(),
+            account: account.map(|account| account.uuid),
+        };
+        Some(state.send(request, game.clone(), cx))
+    });
+    let Some(answer) = answer else { return };
+    let title = t::instance::start::title(&instance.name).into();
+    generic::show_modal(window, cx, title, t::instance::start::error().into(), game);
+
+    let state = data.horizon.clone();
+    cx.spawn(async move |cx| {
+        // What went wrong is already in the launch window, or in a notification of its own
+        _ = answer.await;
+        state.update(cx, |state, cx| {
+            state.games.remove(&id);
+            // It counts its own playtime
+            state.refresh(cx);
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Changes something, then asks again how things stand. `progress` shows what's going on while it
+/// takes its time; without it only an error is shown.
+pub fn change(
+    data: &DataEntities,
+    request: Request,
+    error_title: &'static str,
+    progress: bool,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(Response, &mut Window, &mut App) + 'static,
+) {
+    let modal_action = ModalAction::default();
+    let working = match &request {
+        Request::Manage { dir, action } => Some((dir.clone(), *action)),
+        _ => None,
+    };
+    let installing = match &request {
+        Request::Install { instance, project, .. } => Some((instance.clone(), project.clone())),
+        _ => None,
+    };
+    let answer = data.horizon.update(cx, |state, cx| {
+        if let Some((dir, action)) = &working {
+            state.working.insert(dir.clone(), *action);
+        }
+        if let Some((_, project)) = &installing {
+            state.installing = Some(project.clone());
+        }
+        cx.notify();
+        state.send(request, modal_action.clone(), cx)
+    });
+    if progress {
+        generic::show_notification(window, cx, error_title.into(), modal_action.clone());
+    }
+
+    let state = data.horizon.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let answer = answer.await;
+            _ = state.update(cx, |state, cx| {
+                if let Some((dir, _)) = &working {
+                    state.working.remove(dir);
+                }
+                if let Some((instance, _)) = &installing {
+                    state.installing = None;
+                    state.load_installed(instance, cx);
+                }
+                state.refresh(cx);
+                cx.notify();
+            });
+            _ = cx.update(|window, cx| match answer {
+                Ok(_) if modal_action.has_requested_cancel() => {},
+                Ok(response) => then(response, window, cx),
+                Err(_) if progress => {},
+                Err(error) => {
+                    let message = SharedString::from(format!("{error_title}. {error}"));
+                    window.push_notification((NotificationType::Error, message), cx);
+                },
+            });
+        })
+        .detach();
+}
+
+/// Asks what installing `project` into `instance` would mean.
+pub fn review(
+    data: &DataEntities,
+    instance: &str,
+    project: &Project,
+    cx: &App,
+) -> impl Future<Output = Result<bridge::horizon::Review, String>> + use<> {
+    let request = Request::Review {
+        instance: instance.into(),
+        kind: project.kind,
+        project: project.id.to_string(),
+    };
+    let answer = data.horizon.read(cx).send(request, ModalAction::default(), cx);
+    async move {
+        match answer.await? {
+            Response::Review(review) => Ok(review),
+            _ => Err(t::horizon::interrupted().into()),
+        }
+    }
+}
+
+/// Opens Horizon's own launcher, for what Pandora leaves to it.
+pub fn open_launcher(data: &DataEntities, window: &mut Window, cx: &mut App) {
+    change(data, Request::OpenLauncher, t::horizon::open_error(), false, window, cx, |_, _, _| {});
+}
+
+#[cfg(test)]
+mod tests {
+    use bridge::{horizon::Instance, instance::InstanceStatus, modal_action::ModalAction};
+
+    use super::HorizonState;
+
+    fn state(instances: serde_json::Value) -> HorizonState {
+        let mut state = HorizonState::new(bridge::handle::create_pair().1);
+        state.instances = serde_json::from_value::<Vec<Instance>>(instances).unwrap();
+        state
+    }
+
+    #[test]
+    fn quickplay_starts_what_was_played_last() {
+        let mut state = state(serde_json::json!([
+            {"id": "default", "name": "Default", "home": "/a", "selected": true},
+            {"id": "old", "name": "Old", "home": "/b", "last_played_ms": 1},
+            {"id": "new", "name": "New", "home": "/c", "last_played_ms": 2},
+        ]));
+        let latest = |state: &HorizonState| state.latest_instance().map(|instance| instance.id.clone());
+        assert_eq!(latest(&state).as_deref(), Some("new"));
+        // One that's being played stays there, so its button can stop it
+        state.games.insert("old".into(), ModalAction::default());
+        assert_eq!(latest(&state).as_deref(), Some("old"));
+        state.instances.truncate(1);
+        assert_eq!(latest(&state).as_deref(), Some("default"));
+        state.instances.clear();
+        assert_eq!(latest(&state), None);
+    }
+
+    #[test]
+    fn a_game_goes_from_launching_to_running_to_stopping() {
+        let mut state = state(serde_json::json!([]));
+        assert_eq!(state.status("default"), InstanceStatus::NotRunning);
+        let game = ModalAction::default();
+        state.games.insert("default".into(), game.clone());
+        assert_eq!(state.status("default"), InstanceStatus::Launching);
+        game.set_finished();
+        assert_eq!(state.status("default"), InstanceStatus::Running);
+        game.request_cancel.cancel();
+        assert_eq!(state.status("default"), InstanceStatus::Stopping);
+    }
+
+    #[test]
+    fn a_modpack_counts_as_installed_once_it_has_its_instance() {
+        let mut state = state(serde_json::json!([
+            {"id": "pack:sky", "name": "Sky", "home": "/a", "kind": "pack"},
+        ]));
+        state.installed.insert("default".into(), ["map".to_owned()].into_iter().collect());
+        assert!(state.is_installed("default", "sky"));
+        assert!(state.is_installed("default", "map"));
+        assert!(!state.is_installed("other", "map"));
+        assert!(!state.instances[0].takes_content());
+    }
+}

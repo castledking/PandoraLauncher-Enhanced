@@ -34,6 +34,14 @@ impl Patchline {
     }
 }
 
+/// The game as the official launcher installed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HytaleInstall {
+    pub folder: PathBuf,
+    pub channel: Patchline,
+    pub version: Option<Arc<str>>,
+}
+
 /// Snapshot IDs are local timestamps in milliseconds, never paths supplied by the UI.
 #[derive(Debug, Clone, Copy)]
 pub enum ServerBackup {

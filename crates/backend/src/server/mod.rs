@@ -4,6 +4,7 @@ mod poseidon;
 mod provision;
 mod pumpkin;
 mod startup_failure;
+mod sugarcane;
 mod sync;
 
 use std::{
@@ -75,6 +76,7 @@ impl ServerConsole {
 pub struct ServerRegistry {
     servers: Mutex<FxHashMap<InstanceID, RunningServer>>,
     pumpkin_releases: tokio::sync::Mutex<Option<(std::time::Instant, Vec<pumpkin::PumpkinRelease>)>>,
+    sugarcane_builds: tokio::sync::Mutex<Option<(std::time::Instant, Vec<sugarcane::SugarcaneBuild>)>>,
     consoles: Mutex<FxHashMap<InstanceID, ServerConsole>>,
     pending_restarts: Mutex<FxHashMap<InstanceID, u64>>,
     next_restart_token: std::sync::atomic::AtomicU64,
@@ -825,11 +827,15 @@ impl BackendState {
         let mut required_major = jar_req.as_ref().and_then(|req| req.java_major);
         let lookup_version = jar_req.as_ref().and_then(|req| req.mc_version).unwrap_or(configuration.minecraft_version);
 
-        if let Some(minimum) = configuration.server.as_ref().and_then(|server| match server.platform {
-            ServerPlatform::Babric => Some(21),
-            ServerPlatform::PoseidonV2 => Some(25),
+        let minimum = match configuration.server.as_ref().map(|server| server.platform) {
+            Some(ServerPlatform::Babric) => Some(21),
+            Some(ServerPlatform::PoseidonV2) => Some(25),
+            Some(platform @ (ServerPlatform::Sugarcane | ServerPlatform::SugarcaneCanvas)) => {
+                Some(self.sugarcane_java(platform, configuration.minecraft_version).await)
+            },
             _ => None,
-        }) {
+        };
+        if let Some(minimum) = minimum {
             required_major = Some(required_major.unwrap_or_default().max(minimum));
             required_component = required_major.and_then(component_for_java_major);
         }
@@ -1293,6 +1299,10 @@ fn apply_detected_runtime_to_config(cfg: &mut InstanceConfiguration, detected: &
             DetectedSoftwareKind::Known(platform) => {
                 // UberBukkit retains the Poseidon banner of its upstream.
                 if server.platform == ServerPlatform::UberBukkit && platform == ServerPlatform::Poseidon {
+                    return (changed, version_or_loader_changed);
+                }
+                // Both editions of Sugarcane go by the same name
+                if server.platform == ServerPlatform::SugarcaneCanvas && platform == ServerPlatform::Sugarcane {
                     return (changed, version_or_loader_changed);
                 }
                 if server.platform != platform {
@@ -1787,6 +1797,28 @@ mod tests {
         );
         assert_eq!(split_server_log_prefix("151 recipes"), None);
         assert_eq!(split_server_log_prefix("16 [INFO] achievements"), None);
+    }
+
+    #[test]
+    fn both_sugarcane_editions_go_by_one_name() {
+        use super::{apply_detected_runtime_to_config, parse_server_runtime_line};
+
+        let running = parse_server_runtime_line(
+            "[01:57:02 INFO]: [bootstrap] Loading Sugarcane 26.4.1-16-b26cf91 (2026-12-27T07:22:52Z) for Minecraft 26.4.1",
+        )
+        .unwrap();
+        assert_eq!(running.version.as_deref(), Some("26.4.1"));
+        for (platform, _) in ServerPlatform::Sugarcane.editions() {
+            let mut cfg = InstanceConfiguration::new("26.4.1".into(), Loader::Paper);
+            cfg.server = Some(ServerConfiguration::new(*platform));
+            assert_eq!(apply_detected_runtime_to_config(&mut cfg, &running), (false, false));
+            assert_eq!(cfg.server.unwrap().platform, *platform);
+        }
+
+        // One that was run from a custom jar until now is recognized
+        let mut cfg = paper_server();
+        apply_detected_runtime_to_config(&mut cfg, &running);
+        assert_eq!(cfg.server.unwrap().platform, ServerPlatform::Sugarcane);
     }
 
     #[test]

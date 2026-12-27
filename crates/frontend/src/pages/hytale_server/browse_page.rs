@@ -1,13 +1,14 @@
-//! Finding Hytale mods on CurseForge and Modtale for one server, laid out like Minecraft's CurseForge
-//! page: filters down the side, results beside them. Installing puts the project's file for the
-//! server's version straight in the server's `mods` folder.
+//! Finding Hytale mods on CurseForge and Modtale, laid out like Minecraft's CurseForge page: filters
+//! down the side, results beside them. Installing puts the project's file for a server's version
+//! straight in that server's `mods` folder. The page is either for one server, opened from its Mods
+//! tab, or the workspace's Discover page, where the server is picked.
 
 use std::{ops::Range, sync::Arc, time::Duration};
 
 use bridge::{
     hytale::{
         HytaleContentHit, HytaleContentKind, HytaleContentQuery, HytaleContentSort, HytaleContentSource,
-        HytaleModChange, HytaleModList, HytaleServerId,
+        HytaleModChange, HytaleModList, HytaleServerId, HytaleServerSummary,
     },
     message::MessageToBackend,
 };
@@ -17,11 +18,13 @@ use gpui_component::{
     button::{Button, ButtonGroup, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
+    menu::{DropdownMenu, PopupMenuItem},
     scroll::{ScrollableElement, Scrollbar},
     skeleton::Skeleton,
     v_flex,
 };
 use rustc_hash::FxHashSet;
+use schema::game::GameId;
 
 use crate::{
     component::error_alert::ErrorAlert,
@@ -29,8 +32,12 @@ use crate::{
     format_downloads,
     icon::PandoraIcon,
     interface_config::{HytaleAddSource, InterfaceConfig},
-    pages::{hytale_servers_page::server_busy, page::Page},
+    pages::{
+        hytale_servers_page::{open_add_dialog, server_busy},
+        page::Page,
+    },
     ui::PageType,
+    workspace::DiscoverProvider,
 };
 
 /// CurseForge serves no results past this many.
@@ -71,7 +78,9 @@ type ProjectKey = (HytaleContentSource, Arc<str>);
 
 pub struct HytaleBrowsePage {
     data: DataEntities,
-    server: HytaleServerId,
+    /// Whether the server is picked on the page, rather than being the one it was opened for.
+    discover: bool,
+    server: Option<HytaleServerId>,
     source: HytaleContentSource,
     kind: HytaleContentKind,
     sort: HytaleContentSort,
@@ -102,7 +111,7 @@ pub struct HytaleBrowsePage {
 
 impl HytaleBrowsePage {
     pub fn new(
-        server: HytaleServerId,
+        server: Option<HytaleServerId>,
         source: HytaleContentSource,
         data: &DataEntities,
         window: &mut Window,
@@ -115,10 +124,14 @@ impl HytaleBrowsePage {
         });
         let subscriptions = vec![
             cx.subscribe(&search, Self::on_search_event),
-            cx.observe(&data.hytale_servers, |_, _, cx| cx.notify()),
+            cx.observe(&data.hytale_servers, |page, _, cx| {
+                page.pick_server(cx);
+                cx.notify();
+            }),
         ];
         let mut this = Self {
             data: data.clone(),
+            discover: server.is_none(),
             server,
             source,
             kind: HytaleContentKind::Mods,
@@ -143,9 +156,31 @@ impl HytaleBrowsePage {
             _mods_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
+        this.pick_server(cx);
         this.load_installed(cx);
         this.reload(cx);
         this
+    }
+
+    /// Discover starts with the first server, and moves to another when the one picked is deleted.
+    fn pick_server(&mut self, cx: &mut Context<Self>) {
+        if !self.discover {
+            return;
+        }
+        let servers = self.data.hytale_servers.read(cx);
+        if self.server.is_none_or(|id| servers.get(id).is_none()) {
+            let first = servers.servers.first().map(|server| server.id);
+            self.set_server(first, cx);
+        }
+    }
+
+    fn set_server(&mut self, server: Option<HytaleServerId>, cx: &mut Context<Self>) {
+        if self.server != server {
+            self.server = server;
+            self.installed.clear();
+            self.load_installed(cx);
+            cx.notify();
+        }
     }
 
     fn on_search_event(&mut self, state: Entity<InputState>, event: &InputEvent, cx: &mut Context<Self>) {
@@ -175,6 +210,17 @@ impl HytaleBrowsePage {
         // The route follows, so the title and a restart open this site, and so does the Mods tab's
         // Add button
         let config = InterfaceConfig::get_mut(cx);
+        if self.discover {
+            config.workspace.set_provider(
+                GameId::Hytale,
+                match source {
+                    HytaleContentSource::Curseforge => DiscoverProvider::CurseForge,
+                    HytaleContentSource::Modtale => DiscoverProvider::Modtale,
+                },
+            );
+            self.reload(cx);
+            return;
+        }
         config.hytale_add_source = match source {
             HytaleContentSource::Curseforge => HytaleAddSource::Curseforge,
             HytaleContentSource::Modtale => HytaleAddSource::Modtale,
@@ -260,7 +306,8 @@ impl HytaleBrowsePage {
     }
 
     fn server_busy(&self, cx: &App) -> bool {
-        self.data.hytale_servers.read(cx).get(self.server).is_none_or(server_busy)
+        self.server
+            .is_some_and(|id| self.data.hytale_servers.read(cx).get(id).is_none_or(server_busy))
     }
 
     fn set_installed(&mut self, list: &HytaleModList) {
@@ -273,31 +320,38 @@ impl HytaleBrowsePage {
     }
 
     fn load_installed(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.server else {
+            return;
+        };
         let (send, recv) = tokio::sync::oneshot::channel();
-        self.data.backend_handle.send(MessageToBackend::GetHytaleMods {
-            id: self.server,
-            channel: send,
-        });
+        self.data.backend_handle.send(MessageToBackend::GetHytaleMods { id, channel: send });
         self._mods_task = cx.spawn(async move |page, cx| {
             if let Ok(Ok(list)) = recv.await {
                 _ = page.update(cx, |page, cx| {
-                    page.set_installed(&list);
-                    cx.notify();
+                    if page.server == Some(id) {
+                        page.set_installed(&list);
+                        cx.notify();
+                    }
                 });
             }
         });
     }
 
-    fn install(&mut self, hit: &HytaleContentHit, cx: &mut Context<Self>) {
+    fn install(&mut self, hit: &HytaleContentHit, window: &mut Window, cx: &mut Context<Self>) {
         if self.installing.is_some() {
             return;
         }
+        let Some(id) = self.server else {
+            // There's nowhere to put it until there's a server
+            open_add_dialog(&self.data, window, cx);
+            return;
+        };
         let key: ProjectKey = (hit.source, hit.project_id.clone());
         self.installing = Some(key);
         self.install_error = None;
         let (send, recv) = tokio::sync::oneshot::channel();
         self.data.backend_handle.send(MessageToBackend::ChangeHytaleMods {
-            id: self.server,
+            id,
             change: HytaleModChange::Install {
                 source: hit.source,
                 project_id: hit.project_id.clone(),
@@ -310,7 +364,9 @@ impl HytaleBrowsePage {
             _ = page.update(cx, |page, cx| {
                 page.installing = None;
                 match result {
-                    Ok(Ok(list)) => page.set_installed(&list),
+                    Ok(Ok(list)) if page.server == Some(id) => page.set_installed(&list),
+                    // Another server has been picked since
+                    Ok(Ok(_)) => {},
                     Ok(Err(error)) => page.install_error = Some(format!("{title}: {error}").into()),
                     Err(_) => page.install_error = Some(t::hytale::mods::unavailable().into()),
                 }
@@ -371,9 +427,9 @@ impl HytaleBrowsePage {
                         .loading(installing)
                         .disabled(busy || (self.installing.is_some() && !installing))
                         .when(busy, |button| button.tooltip(t::hytale::mods::stop_to_change()))
-                        .on_click(cx.listener(move |page, _, _, cx| {
+                        .on_click(cx.listener(move |page, _, window, cx| {
                             cx.stop_propagation();
-                            page.install(&hit, cx);
+                            page.install(&hit, window, cx);
                         }))
                 };
                 let url = hit.page_url.to_string();
@@ -448,13 +504,35 @@ impl HytaleBrowsePage {
         items
     }
 
+    fn render_server_picker(&self, picked: &HytaleServerSummary, cx: &Context<Self>) -> impl IntoElement {
+        let servers = self.data.hytale_servers.read(cx).servers.iter();
+        let choices: Vec<_> = servers.map(|server| (server.id, SharedString::from(server.name.clone()))).collect();
+        let picked_id = picked.id;
+        let page = cx.weak_entity();
+        Button::new("hytale-browse-server")
+            .w_full()
+            .outline()
+            .label(SharedString::from(picked.name.clone()))
+            .disabled(self.installing.is_some())
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, _, _| {
+                choices.iter().fold(menu, |menu, (id, name)| {
+                    let id = *id;
+                    let page = page.clone();
+                    menu.item(PopupMenuItem::new(name.clone()).checked(id == picked_id).on_click(move |_, _, cx| {
+                        _ = page.update(cx, |page, cx| page.set_server(Some(id), cx));
+                    }))
+                })
+            })
+    }
+
     fn render_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let unselected = theme.button_foreground.opacity(0.5);
         let choice = |id: ElementId, selected: bool| -> Button {
             Button::new(id).selected(selected).when(!selected, |button| button.text_color(unselected))
         };
-        let heading = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
+        let heading = |text: SharedString| div().text_xs().text_color(theme.muted_foreground).child(text);
 
         const SOURCES: [HytaleContentSource; 2] = [HytaleContentSource::Curseforge, HytaleContentSource::Modtale];
         let sources = ButtonGroup::new("hytale-browse-site")
@@ -502,8 +580,29 @@ impl HytaleBrowsePage {
                     }
                 }));
 
-        let server = self.data.hytale_servers.read(cx).get(self.server).cloned();
+        let server = self.server.and_then(|id| self.data.hytale_servers.read(cx).get(id)).cloned();
         let about = match &server {
+            None if self.discover => {
+                let data = self.data.clone();
+                v_flex().gap_2().child(heading(t::hytale::browse::needs_server().into())).child(
+                    Button::new("hytale-browse-add-server")
+                        .success()
+                        .icon(PandoraIcon::Plus)
+                        .label(t::hytale::server::add())
+                        .on_click(move |_, window, cx| open_add_dialog(&data, window, cx)),
+                )
+            },
+            Some(server) if self.discover => v_flex()
+                .gap_1()
+                .child(heading(t::instance::content::drop::install_into().into()))
+                .child(self.render_server_picker(server, cx))
+                .when_some(server.version.clone(), |about, version| {
+                    about.child(heading(t::hytale::browse::picked_for(&version).into()))
+                })
+                .when(self.installing.is_none() && server_busy(server), |about| {
+                    let warning = t::hytale::mods::stop_to_change();
+                    about.child(div().text_xs().text_color(theme.warning).child(warning))
+                }),
             Some(server) => v_flex()
                 .gap_1()
                 .text_xs()
@@ -531,9 +630,9 @@ impl HytaleBrowsePage {
             .p_3()
             .gap_3()
             .child(about)
-            .child(v_flex().gap_1().child(heading(t::hytale::browse::site())).child(sources))
-            .child(v_flex().gap_1().child(heading(t::hytale::browse::kind())).child(kind_group))
-            .child(v_flex().gap_1().child(heading(t::instance::content::sort())).child(sorts))
+            .child(v_flex().gap_1().child(heading(t::hytale::browse::site().into())).child(sources))
+            .child(v_flex().gap_1().child(heading(t::hytale::browse::kind().into())).child(kind_group))
+            .child(v_flex().gap_1().child(heading(t::instance::content::sort().into())).child(sorts))
     }
 }
 

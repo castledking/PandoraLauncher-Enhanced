@@ -38,7 +38,11 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
             SettingGroup::new(Some(t::settings::appearance::theme), theme_items(window, cx)),
             SettingGroup::new(Some(t::settings::appearance::window), window_items(window, cx)),
             SettingGroup::new(Some(t::settings::appearance::background), background_items(cx)),
-            SettingGroup::new(Some(t::settings::appearance::sidebar), sidebar_items()),
+            SettingGroup::new(Some(t::settings::appearance::sidebar), {
+                // The settings only have icons in their sidebar in the new look
+                let [recent_instances, sidebar_icons, _] = sidebar_items();
+                [recent_instances, sidebar_icons]
+            }),
         ],
     )
 }
@@ -185,7 +189,7 @@ pub(super) fn theme_items(window: &mut Window, cx: &mut App) -> [SettingItem; 8]
     ]
 }
 
-pub(super) fn window_items(window: &mut Window, cx: &mut App) -> [SettingItem; 8] {
+pub(super) fn window_items(window: &mut Window, cx: &mut App) -> [SettingItem; 9] {
     [
         SettingItem {
             title: t::settings::appearance::window::settings_descriptions,
@@ -209,6 +213,15 @@ pub(super) fn window_items(window: &mut Window, cx: &mut App) -> [SettingItem; 8
             title: t::settings::appearance::window::use_os_titlebar,
             description: t::settings::appearance::window::use_os_titlebar_desc,
             widget: SettingItemWidget::Switch(|cfg| cfg.use_os_titlebar, |cfg, val| cfg.use_os_titlebar = val),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::window::classic_look,
+            description: t::settings::appearance::window::classic_look_desc,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.workspace.classic_look,
+                |cfg, val| cfg.workspace.classic_look = val,
+            ),
             ..Default::default()
         },
         SettingItem {
@@ -312,7 +325,7 @@ pub(super) fn background_items(cx: &mut App) -> [SettingItem; 9] {
     ]
 }
 
-pub(super) fn sidebar_items() -> [SettingItem; 2] {
+pub(super) fn sidebar_items() -> [SettingItem; 3] {
     [
         SettingItem {
             title: t::settings::appearance::sidebar::show_recent_instances,
@@ -327,6 +340,15 @@ pub(super) fn sidebar_items() -> [SettingItem; 2] {
             title: t::settings::appearance::sidebar::show_sidebar_icons,
             description: t::settings::appearance::sidebar::show_sidebar_icons_desc,
             widget: SettingItemWidget::Switch(|cfg| cfg.show_sidebar_icons, |cfg, val| cfg.show_sidebar_icons = val),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::sidebar::show_settings_sidebar_icons,
+            description: t::settings::appearance::sidebar::show_settings_sidebar_icons_desc,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.show_settings_sidebar_icons,
+                |cfg, val| cfg.show_settings_sidebar_icons = val,
+            ),
             ..Default::default()
         },
     ]

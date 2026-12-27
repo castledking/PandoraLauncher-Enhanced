@@ -1,4 +1,4 @@
-//! The sidebar as it was before the multi-game layout, for when that's turned off.
+//! The sidebar as it was before it was grouped by game, for the classic look.
 use gpui::{prelude::*, *};
 use gpui_component::{ActiveTheme as _, Icon, scroll::ScrollableElement, tooltip::Tooltip, v_flex};
 

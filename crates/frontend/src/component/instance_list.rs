@@ -224,15 +224,15 @@ impl InstanceList {
     pub fn open_create(table: &Entity<TableState<Self>>, window: &mut Window, cx: &mut App) {
         let list = table.read(cx).delegate();
         let data = &list.data;
-        let metadata = data.metadata.clone();
         let instances = data.instances.clone();
         let backend = data.backend_handle.clone();
         match list.kind {
             InstanceKind::Client => {
+                let metadata = data.metadata.clone();
                 modals::create_instance::open_create_instance(metadata, instances, backend, None, window, cx)
             },
             InstanceKind::DedicatedServer => {
-                modals::create_server::open_create_server(metadata, instances, backend, None, window, cx)
+                modals::create_server::open_create_server(instances, backend, None, window, cx)
             },
         }
     }

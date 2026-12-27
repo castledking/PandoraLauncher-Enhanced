@@ -1,0 +1,183 @@
+//! The official launcher owns Horizon's instances, authentication and server runtime.
+use std::{path::PathBuf, sync::Arc};
+
+use serde::Deserialize;
+use uuid::Uuid;
+
+use crate::instance::InstanceStatus;
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Instance {
+    pub id: String,
+    pub name: String,
+    pub home: PathBuf,
+    /// `default` for the one Horizon starts with, `pack` for a modpack's, or else `own`.
+    #[serde(default)]
+    pub kind: String,
+    /// The version it's pinned to. Without one it plays the newest installed.
+    pub version_label: Option<String>,
+    #[serde(default)]
+    pub selected: bool,
+    #[serde(default)]
+    pub played_secs: u64,
+    pub last_played_ms: Option<i64>,
+    // Horizon can also manage ordinary Java clients. They use a different mod installer.
+    pub java: Option<serde::de::IgnoredAny>,
+}
+
+impl Instance {
+    /// Whether registry content can go in it. A modpack's content is the pack's own.
+    pub fn takes_content(&self) -> bool {
+        self.kind != "pack" && self.java.is_none()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Server {
+    pub name: String,
+    pub dir: PathBuf,
+    pub phase: String,
+}
+
+impl Server {
+    pub fn status(&self) -> InstanceStatus {
+        match self.phase.as_str() {
+            "running" => InstanceStatus::Running,
+            "starting" | "restarting" => InstanceStatus::Launching,
+            "stopping" => InstanceStatus::Stopping,
+            _ => InstanceStatus::NotRunning,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Mod,
+    Resource,
+    Shader,
+    Modpack,
+}
+
+impl Kind {
+    pub const ALL: [Self; 4] = [Self::Mod, Self::Resource, Self::Shader, Self::Modpack];
+}
+
+/// A project as the public registry lists it, before Horizon has checked it against an instance.
+#[derive(Clone, Debug)]
+pub struct Project {
+    pub id: Arc<str>,
+    pub title: Arc<str>,
+    pub summary: Arc<str>,
+    pub authors: Arc<str>,
+    pub kind: Kind,
+    /// Compiled into the game, with the player's own rights on the computer.
+    pub native: bool,
+    pub icon: Option<Arc<str>>,
+    pub categories: Arc<[Arc<str>]>,
+    /// The names, tags and author, lowercase, for searching.
+    pub keywords: Arc<str>,
+    pub downloads: u64,
+    /// When the first and the latest version came out, as `YYYY-MM-DD`.
+    pub published: Arc<str>,
+    pub updated: Arc<str>,
+}
+
+impl Project {
+    pub fn page(&self) -> String {
+        format!("https://playhorizon.dev/mods/{}", self.id)
+    }
+}
+
+/// What Horizon says about installing a project into one instance.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Review {
+    pub id: String,
+    pub support: String,
+    pub reason: Option<String>,
+    pub built_for: Option<String>,
+    #[serde(default)]
+    pub about: Vec<String>,
+}
+
+impl Review {
+    pub fn installable(&self) -> bool {
+        matches!(self.support.as_str(), "Works" | "Partly")
+    }
+}
+
+/// Something installed in an instance.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Installed {
+    pub source: String,
+    pub project: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerAction {
+    Start,
+    Stop,
+    Restart,
+    Backup,
+}
+
+#[derive(Debug, Clone)]
+pub enum Request {
+    OpenLauncher,
+    Instances,
+    CreateInstance(String),
+    RenameInstance {
+        id: String,
+        name: String,
+    },
+    DeleteInstance(String),
+    /// Resolves once the game has exited. The modal action finishes when it has started, and
+    /// cancelling it stops the preparations or the game.
+    Play {
+        instance: String,
+        /// Pandora's selected Microsoft account, for Horizon to play as.
+        account: Option<Uuid>,
+    },
+    Servers,
+    CreateServer {
+        name: String,
+        operator: String,
+        accept_eula: bool,
+    },
+    Manage {
+        dir: PathBuf,
+        action: ServerAction,
+    },
+    /// Takes a server off Horizon's list, leaving its folder alone.
+    ForgetServer(PathBuf),
+    /// A link that signs in to a running server's web panel, once.
+    Panel(PathBuf),
+    Registry,
+    Installed(String),
+    Review {
+        instance: String,
+        kind: Kind,
+        project: String,
+    },
+    Install {
+        instance: String,
+        project: String,
+        /// The player agreed to compile and run this project's native code.
+        native: bool,
+    },
+}
+
+pub enum Response {
+    Instances {
+        entries: Vec<Instance>,
+        // Older launchers may not report installed versions.
+        has_version: Option<bool>,
+    },
+    Servers(Vec<Server>),
+    Registry(Arc<[Project]>),
+    Installed(Vec<Installed>),
+    Review(Review),
+    Link(Arc<str>),
+    /// Installed, except for native mods the player hasn't allowed in Horizon yet.
+    NativeModsOff,
+    Done,
+}

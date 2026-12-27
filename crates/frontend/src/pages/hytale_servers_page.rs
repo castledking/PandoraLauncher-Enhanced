@@ -10,7 +10,10 @@ use std::{
 
 use bridge::{
     handle::BackendHandle,
-    hytale::{DOWNLOADER_SUPPORTED, HytaleServerId, HytaleServerSummary, Patchline, ServerBackup, ServerPackage},
+    hytale::{
+        DOWNLOADER_SUPPORTED, HytaleInstall, HytaleServerId, HytaleServerSummary, Patchline, ServerBackup,
+        ServerPackage,
+    },
     instance::InstanceStatus,
     message::{EmbeddedOrRaw, MessageToBackend},
     modal_action::ModalAction,
@@ -37,6 +40,7 @@ use crate::{
         named_dropdown::{NamedDropdown, NamedDropdownItem},
         reorderable::SimpleDragPreview,
         responsive_grid::ResponsiveGrid,
+        welcome::Welcome,
     },
     entity::DataEntities,
     icon::PandoraIcon,
@@ -150,7 +154,7 @@ impl Render for HytaleServersPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list = self.table.read(cx).delegate();
         if list.items.is_empty() {
-            return render_empty_state(&self.data, cx).into_any_element();
+            return render_empty_state(&self.data).into_any_element();
         }
 
         match InterfaceConfig::get(cx).hytale_servers_view_mode {
@@ -205,7 +209,7 @@ pub fn open_server(name: &str, window: &mut Window, cx: &mut App) {
 }
 
 /// The Hytale mark on a tinted square, where a Minecraft server shows its platform.
-fn default_server_icon(size: Pixels, cx: &App) -> impl IntoElement {
+pub fn default_server_icon(size: Pixels, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
     div()
         .size(size)
@@ -558,85 +562,35 @@ fn render_server_card(
         )
 }
 
-fn render_empty_state(data: &DataEntities, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
+fn render_empty_state(data: &DataEntities) -> impl IntoElement {
     let data = data.clone();
-
-    let feature = |icon: PandoraIcon, title: &'static str, description: &'static str| {
-        h_flex()
-            .gap_3()
-            .items_start()
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .size_8()
-                    .rounded(theme.radius)
-                    .bg(theme.primary.opacity(0.12))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(Icon::new(icon).size_4().text_color(theme.primary)),
-            )
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(div().text_sm().font_medium().child(title))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(description)),
-            )
-    };
-
-    div().size_full().flex().items_center().justify_center().p_8().child(
-        v_flex()
-            .max_w(px(460.0))
-            .gap_6()
-            .items_center()
-            .child(default_server_icon(px(64.0), cx))
-            .child(
-                v_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().text_xl().font_semibold().child(t::hytale::server::empty_title()))
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_center()
-                            .text_color(theme.muted_foreground)
-                            .child(t::hytale::server::empty_desc()),
-                    ),
-            )
-            .child(
-                v_flex()
-                    .w_full()
-                    .gap_3()
-                    .p_4()
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(feature(
-                        PandoraIcon::SquareTerminal,
-                        t::hytale::server::feature_console(),
-                        t::hytale::server::feature_console_desc(),
-                    ))
-                    .child(feature(
-                        PandoraIcon::Puzzle,
-                        t::hytale::server::feature_mods(),
-                        t::hytale::server::feature_mods_desc(),
-                    ))
-                    .child(feature(
-                        PandoraIcon::Archive,
-                        t::hytale::server::feature_backups(),
-                        t::hytale::server::feature_backups_desc(),
-                    )),
-            )
-            .child(
-                Button::new("hytale-add-first")
-                    .success()
-                    .large()
-                    .icon(PandoraIcon::Plus)
-                    .label(t::hytale::server::create_first())
-                    .on_click(move |_, window, cx| open_add_dialog(&data, window, cx)),
-            ),
+    Welcome::new(
+        png_render_cache::embedded_image("images/hytale-icon.png").size_9(),
+        t::hytale::server::empty_title(),
+        t::hytale::server::empty_desc(),
+    )
+    .feature(
+        PandoraIcon::SquareTerminal,
+        t::hytale::server::feature_console(),
+        t::hytale::server::feature_console_desc(),
+    )
+    .feature(
+        PandoraIcon::Puzzle,
+        t::hytale::server::feature_mods(),
+        t::hytale::server::feature_mods_desc(),
+    )
+    .feature(
+        PandoraIcon::Archive,
+        t::hytale::server::feature_backups(),
+        t::hytale::server::feature_backups_desc(),
+    )
+    .action(
+        Button::new("hytale-add-first")
+            .success()
+            .large()
+            .icon(PandoraIcon::Plus)
+            .label(t::hytale::server::create_first())
+            .on_click(move |_, window, cx| open_add_dialog(&data, window, cx)),
     )
 }
 
@@ -1208,7 +1162,7 @@ struct AddServerState {
     backend_handle: bridge::handle::BackendHandle,
     name_input: Entity<InputState>,
     taken_names: Vec<String>,
-    installs: Vec<PathBuf>,
+    installs: Vec<HytaleInstall>,
     chosen_folder: Option<PathBuf>,
     source: Option<PathBuf>,
     download: Option<Patchline>,
@@ -1292,16 +1246,11 @@ impl AddServerState {
 
         let mut sources: Vec<AnyElement> = Vec::new();
         for (index, install) in self.installs.iter().enumerate() {
-            let patchline = if install.components().any(|part| part.as_os_str() == "pre-release") {
-                "pre-release"
-            } else {
-                "release"
-            };
-            let label = SharedString::from(t::hytale::server::official_install(patchline));
-            sources.push(self.render_source(install, label, index, cx));
+            let label = SharedString::from(t::hytale::server::official_install(install.channel.name()));
+            sources.push(self.render_source(&install.folder, label, index, cx));
         }
         if let Some(folder) = self.chosen_folder.clone()
-            && !self.installs.contains(&folder)
+            && !self.installs.iter().any(|install| install.folder == folder)
         {
             let label = SharedString::from(t::hytale::server::choose_folder().trim_end_matches('…').to_string());
             sources.push(self.render_source(&folder, label, self.installs.len(), cx));
@@ -1460,7 +1409,7 @@ pub fn open_add_dialog(data: &DataEntities, window: &mut Window, cx: &mut App) {
             };
             _ = this.update(cx, |this: &mut AddServerState, cx| {
                 if this.source.is_none() {
-                    this.source = installs.first().cloned();
+                    this.source = installs.first().map(|install| install.folder.clone());
                 }
                 this.installs = installs;
                 cx.notify();

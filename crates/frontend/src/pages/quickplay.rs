@@ -25,6 +25,7 @@ use crate::{
     entity::{
         DataEntities,
         account::{AccountExt, redact_username},
+        horizon::{self, Connection},
         instance::InstanceEntry,
     },
     hytale_renderer::HytalePose,
@@ -83,6 +84,7 @@ pub struct QuickplayPage {
     last_drag_x: Option<Pixels>,
     _activation_subscription: Subscription,
     _hytale_account_subscription: Subscription,
+    _horizon_subscription: Subscription,
 }
 
 /// What decides which Hytale player Quickplay shows: who's signed in, how many times their skin
@@ -107,9 +109,18 @@ impl QuickplayPage {
 
         // The animations stop while the launcher is in the background, so they need a nudge to
         // start again once it's back in front
-        let _activation_subscription = cx.observe_window_activation(window, |_, _, cx| cx.notify());
+        let _activation_subscription = cx.observe_window_activation(window, |page: &mut Self, window, cx| {
+            if page.game == GameId::Horizon && window.is_window_active() {
+                page.data.horizon.update(cx, |state, cx| state.refresh(cx));
+            }
+            cx.notify();
+        });
         // Signing in or out of Hytale changes the player and the name over it
         let _hytale_account_subscription = cx.observe(&data.hytale_account, |_, _, cx| cx.notify());
+        let _horizon_subscription = cx.observe(&data.horizon, |_, _, cx| cx.notify());
+        if game == GameId::Horizon {
+            data.horizon.update(cx, |state, cx| state.refresh(cx));
+        }
 
         Self {
             game,
@@ -130,6 +141,7 @@ impl QuickplayPage {
             last_drag_x: None,
             _activation_subscription,
             _hytale_account_subscription,
+            _horizon_subscription,
         }
     }
 
@@ -141,6 +153,9 @@ impl QuickplayPage {
             if game == GameId::Hytale {
                 self.hytale_wanted = None;
                 self.hytale_found = None;
+            }
+            if game == GameId::Horizon {
+                self.data.horizon.update(cx, |state, cx| state.refresh(cx));
             }
             cx.notify();
         }
@@ -399,7 +414,7 @@ impl QuickplayPage {
             .into_any_element()
     }
 
-    /// Which game the page shows, under the launch button. Only there when Hytale is turned on.
+    /// Which game the page shows, under the launch button. Only there with more than one to show.
     fn render_game_switcher(&self, cx: &App) -> Option<AnyElement> {
         let config = InterfaceConfig::get(cx);
         let navigation = &config.workspace;
@@ -448,100 +463,138 @@ impl QuickplayPage {
         )
     }
 
-    fn render_launch_button(&self, instance: Option<InstanceEntry>, cx: &App) -> AnyElement {
-        let theme = cx.theme();
+    fn render_minecraft_button(&self, cx: &App) -> AnyElement {
+        let instance = self.latest_instance(cx);
         let status = instance.as_ref().map(|instance| instance.status);
-        let running = matches!(status, Some(InstanceStatus::Running));
-        let busy = matches!(status, Some(InstanceStatus::Launching | InstanceStatus::Stopping));
-
-        let tint = if running {
-            theme.danger
-        } else {
-            LauncherThemes::launch_button_color(cx)
-        };
-        let LaunchButtonColors {
-            background,
-            hover,
-            border,
-        } = LaunchButtonColors::new(tint, theme.background);
-
-        let label = match status {
-            None | Some(InstanceStatus::NotRunning) => t::quickplay::launch(),
-            Some(InstanceStatus::Launching) => t::quickplay::launching(),
-            Some(InstanceStatus::Stopping) => t::quickplay::stopping(),
-            Some(InstanceStatus::Running) => t::instance::kill(),
-        };
         let subtitle: SharedString = match &instance {
             Some(instance) => instance.title(),
             None => t::quickplay::no_instances().into(),
         };
-
-        let launch = v_flex()
-            .id("quickplay-launch")
-            .flex_1()
-            .h_full()
-            .items_center()
-            .justify_center()
-            .gap_0p5()
-            .when(!busy, |this| this.hover(move |style| style.bg(hover)).cursor_pointer())
-            .child(div().text_2xl().font_bold().child(label.to_uppercase()))
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(gpui::white().opacity(0.75))
-                    .max_w(px(300.0))
-                    .truncate()
-                    .child(subtitle),
-            )
-            .on_click({
-                let data = self.data.clone();
-                move |_, window, cx| {
-                    let Some(instance) = &instance else {
-                        root::switch_page(PageType::Instances, &[], window, cx);
-                        return;
-                    };
-                    match instance.status {
-                        InstanceStatus::NotRunning => {
-                            root::start_instance(instance.id, instance.name.clone(), None, &data, window, cx);
-                        },
-                        InstanceStatus::Running => {
-                            data.backend_handle.send(MessageToBackend::KillInstance { id: instance.id });
-                        },
-                        InstanceStatus::Launching | InstanceStatus::Stopping => {},
-                    }
-                }
-            });
-
-        let instances = div()
-            .id("quickplay-instances")
-            .w(px(64.0))
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .hover(move |style| style.bg(hover))
-            .child(Icon::new(PandoraIcon::ChevronDown).size_6())
-            .tooltip(|window, cx| Tooltip::new(t::quickplay::all_instances()).build(window, cx))
-            .on_click(|_, window, cx| {
+        let data = self.data.clone();
+        render_launch_button(status, subtitle, PageType::Instances, cx, move |window, cx| {
+            let Some(instance) = &instance else {
                 root::switch_page(PageType::Instances, &[], window, cx);
-            });
-
-        h_flex()
-            .w(px(400.0))
-            .h(px(78.0))
-            .overflow_hidden()
-            .rounded(theme.radius_lg)
-            .border_2()
-            .border_color(border)
-            .bg(background)
-            .text_color(gpui::white())
-            .shadow_lg()
-            .child(launch)
-            .child(div().w(px(2.0)).h_full().bg(border))
-            .child(instances)
-            .into_any_element()
+                return;
+            };
+            match instance.status {
+                InstanceStatus::NotRunning => {
+                    root::start_instance(instance.id, instance.name.clone(), None, &data, window, cx);
+                },
+                InstanceStatus::Running => {
+                    data.backend_handle.send(MessageToBackend::KillInstance { id: instance.id });
+                },
+                InstanceStatus::Launching | InstanceStatus::Stopping => {},
+            }
+        })
     }
+
+    /// The same button for Horizon's instances. Without its launcher it goes to where that's set up.
+    fn render_horizon_button(&self, cx: &App) -> AnyElement {
+        let instances = PageType::Horizon {
+            page: WorkspacePage::Instances,
+        };
+        let state = self.data.horizon.read(cx);
+        let instance = state.latest_instance().filter(|_| !matches!(state.connection, Connection::Missing(_)));
+        let status = instance.map(|instance| state.status(&instance.id));
+        let subtitle: SharedString = match (instance, &state.connection) {
+            (Some(instance), _) => instance.name.clone().into(),
+            (None, Connection::Checking) => t::horizon::checking().into(),
+            (None, Connection::Missing(_)) => t::horizon::set_up().into(),
+            (None, Connection::Ready) => t::quickplay::no_instances().into(),
+        };
+        let instance = instance.cloned();
+        let data = self.data.clone();
+        let button = instances.clone();
+        render_launch_button(status, subtitle, instances, cx, move |window, cx| {
+            let Some(instance) = &instance else {
+                root::switch_page(button.clone(), &[], window, cx);
+                return;
+            };
+            match data.horizon.read(cx).status(&instance.id) {
+                InstanceStatus::NotRunning => horizon::play(&data, instance, window, cx),
+                InstanceStatus::Running => data.horizon.update(cx, |state, cx| state.stop_game(&instance.id, cx)),
+                InstanceStatus::Launching | InstanceStatus::Stopping => {},
+            }
+        })
+    }
+}
+
+/// The big button, with the game's instances behind its arrow.
+fn render_launch_button(
+    status: Option<InstanceStatus>,
+    subtitle: SharedString,
+    instances: PageType,
+    cx: &App,
+    on_click: impl Fn(&mut Window, &mut App) + 'static,
+) -> AnyElement {
+    let theme = cx.theme();
+    let running = matches!(status, Some(InstanceStatus::Running));
+    let busy = matches!(status, Some(InstanceStatus::Launching | InstanceStatus::Stopping));
+
+    let tint = if running {
+        theme.danger
+    } else {
+        LauncherThemes::launch_button_color(cx)
+    };
+    let LaunchButtonColors {
+        background,
+        hover,
+        border,
+    } = LaunchButtonColors::new(tint, theme.background);
+
+    let label = match status {
+        None | Some(InstanceStatus::NotRunning) => t::quickplay::launch(),
+        Some(InstanceStatus::Launching) => t::quickplay::launching(),
+        Some(InstanceStatus::Stopping) => t::quickplay::stopping(),
+        Some(InstanceStatus::Running) => t::instance::kill(),
+    };
+
+    let launch = v_flex()
+        .id("quickplay-launch")
+        .flex_1()
+        .h_full()
+        .items_center()
+        .justify_center()
+        .gap_0p5()
+        .when(!busy, |this| this.hover(move |style| style.bg(hover)).cursor_pointer())
+        .child(div().text_2xl().font_bold().child(label.to_uppercase()))
+        .child(
+            div()
+                .text_sm()
+                .text_color(gpui::white().opacity(0.75))
+                .max_w(px(300.0))
+                .truncate()
+                .child(subtitle),
+        )
+        .on_click(move |_, window, cx| on_click(window, cx));
+
+    let open_instances = div()
+        .id("quickplay-instances")
+        .w(px(64.0))
+        .h_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .child(Icon::new(PandoraIcon::ChevronDown).size_6())
+        .tooltip(|window, cx| Tooltip::new(t::quickplay::all_instances()).build(window, cx))
+        .on_click(move |_, window, cx| root::switch_page(instances.clone(), &[], window, cx));
+
+    h_flex()
+        .w(px(400.0))
+        .h(px(78.0))
+        .overflow_hidden()
+        .rounded(theme.radius_lg)
+        .border_2()
+        .border_color(border)
+        .bg(background)
+        .text_color(gpui::white())
+        .shadow_lg()
+        .child(launch)
+        .child(div().w(px(2.0)).h_full().bg(border))
+        .child(open_instances)
+        .into_any_element()
 }
 
 impl Page for QuickplayPage {
@@ -556,7 +609,8 @@ impl Page for QuickplayPage {
 
 impl Render for QuickplayPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.game == GameId::Minecraft {
+        // Horizon is played as the same Microsoft account
+        if self.game != GameId::Hytale {
             self.sync_skin(window, cx);
         }
 
@@ -689,10 +743,11 @@ impl Render for QuickplayPage {
                 let mut hidden_parts = InterfaceConfig::get(cx).disabled_layers.clone();
                 hidden_parts.retain(|part| !part.is_base());
                 let model = PlayerModel::new(&self.model).zoom(0.88).hidden_parts(hidden_parts).hidden(!skin_visible);
-                (
-                    self.skin_area("quickplay-skin", model_height, model, cx).into_any_element(),
-                    self.render_launch_button(self.latest_instance(cx), cx),
-                )
+                let button = match self.game {
+                    GameId::Horizon => self.render_horizon_button(cx),
+                    _ => self.render_minecraft_button(cx),
+                };
+                (self.skin_area("quickplay-skin", model_height, model, cx).into_any_element(), button)
             },
         };
         // The space it stood in stays, so the button doesn't move when the skin is hidden
@@ -764,7 +819,7 @@ impl Render for QuickplayPage {
 
 /// Opens the official Hytale launcher where Pandora knows how: the Flathub app, from outside a
 /// sandbox. Anywhere else, the official page on getting it.
-fn open_hytale_launcher(cx: &mut App) {
+pub fn open_hytale_launcher(cx: &mut App) {
     if let Some(mut command) = hytale_launcher_command() {
         match command.spawn() {
             Ok(mut child) => {
@@ -776,6 +831,10 @@ fn open_hytale_launcher(cx: &mut App) {
         }
     }
     cx.open_url(HYTALE_DOWNLOAD_HELP);
+}
+
+pub fn hytale_launcher_installed() -> bool {
+    hytale_launcher_command().is_some()
 }
 
 fn hytale_launcher_command() -> Option<std::process::Command> {

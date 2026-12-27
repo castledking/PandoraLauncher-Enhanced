@@ -106,6 +106,10 @@ impl BackendState {
             ServerPlatform::Vanilla => self.provision_vanilla(server_dir, version, &tracker).await,
             ServerPlatform::Paper => self.provision_papermc("paper", server_dir, version, &tracker).await,
             ServerPlatform::Purpur => self.provision_purpur(server_dir, version, &tracker).await,
+            ServerPlatform::Sugarcane | ServerPlatform::SugarcaneCanvas => {
+                self.provision_sugarcane(server.platform, server_dir, version, server.build, &tracker)
+                    .await
+            },
             ServerPlatform::PoseidonV2 | ServerPlatform::UberBukkit => {
                 self.provision_beta_bukkit(server.platform, server_dir, version, &tracker).await
             },
@@ -134,7 +138,8 @@ impl BackendState {
     /// The Minecraft versions `platform` publishes servers for, newest first, in the order of
     /// Mojang's own manifest. Each platform's list comes from the same API its jars are downloaded
     /// from, so what is offered here is what [`Self::provision_server`] can then fetch. When that
-    /// list can't be had every version is returned, and the download says whether it exists.
+    /// list can't be had every version the platform could have is returned, and the download says
+    /// whether it exists.
     pub(crate) async fn server_platform_versions(self: &Arc<Self>, platform: ServerPlatform) -> Option<Arc<[Ustr]>> {
         if platform == ServerPlatform::Pumpkin {
             return match self.pumpkin_releases().await {
@@ -165,7 +170,8 @@ impl BackendState {
             Ok(supported) => supported,
             Err(err) => {
                 log::warn!("Unable to list the versions {} supports: {err}", platform.pretty_name());
-                return Some(versions.into());
+                // Sugarcane picks its versions, so any other would be a guess that mostly fails
+                return platform.editions().is_empty().then(|| versions.into());
             },
         };
 
@@ -209,6 +215,10 @@ impl BackendState {
                     .await
                     .map_err(|err| err.to_string())?;
                 Ok(PlatformVersions::Listed(project.versions.into_iter().collect()))
+            },
+            ServerPlatform::Sugarcane | ServerPlatform::SugarcaneCanvas => {
+                let versions = self.sugarcane_versions(platform).await.map_err(|err| err.to_string())?;
+                Ok(PlatformVersions::Listed(versions.iter().map(|version| version.to_string()).collect()))
             },
             ServerPlatform::Fabric | ServerPlatform::Babric => {
                 let meta = platform.loader().fabric_meta().unwrap();
@@ -675,8 +685,15 @@ fn find_installed_forge_like(
             ),
         ],
     };
-    // Before 1.17 the installer produced a runnable jar instead
-    let legacy_jar = format!("forge-{loader_version}.jar");
+    // Before 1.17 the installer produced a runnable jar instead, which was called something else
+    // until 1.12.2, and again before 1.7
+    let legacy_jar = [
+        format!("forge-{loader_version}.jar"),
+        format!("forge-{loader_version}-universal.jar"),
+        format!("minecraftforge-universal-{loader_version}.jar"),
+    ]
+    .into_iter()
+    .find(|jar| server_dir.join(jar).is_file());
 
     if server_dir.join(&args_file).is_file() && patched_server_jars.iter().any(|jar| server_dir.join(jar).is_file()) {
         Some(ProvisionedServer {
@@ -686,16 +703,14 @@ fn find_installed_forge_like(
             },
             build: Some(loader_version.into()),
         })
-    } else if server_dir.join(&legacy_jar).is_file() {
-        Some(ProvisionedServer {
+    } else {
+        legacy_jar.map(|jar| ProvisionedServer {
             target: ServerLaunchTarget::Java {
-                jar: legacy_jar.as_str().into(),
+                jar: jar.into(),
                 extra_args: Vec::new(),
             },
             build: Some(loader_version.into()),
         })
-    } else {
-        None
     }
 }
 
@@ -757,6 +772,28 @@ mod tests {
         assert!(versions.supports(&"1.20.4".into()));
         assert!(!versions.supports(&"1.20.1".into()));
         assert!(!versions.supports(&"1.21.4".into()));
+    }
+
+    #[test]
+    fn recognizes_the_jars_of_every_old_forge_installer() {
+        use schema::server::ServerPlatform;
+
+        use super::{ServerLaunchTarget, find_installed_forge_like};
+
+        for (version, jar) in [
+            ("1.12.2-14.23.5.2864", "forge-1.12.2-14.23.5.2864.jar"),
+            ("1.8.9-11.15.1.2318-1.8.9", "forge-1.8.9-11.15.1.2318-1.8.9-universal.jar"),
+            ("1.6.4-9.11.1.1345", "minecraftforge-universal-1.6.4-9.11.1.1345.jar"),
+        ] {
+            let dir = std::env::temp_dir().join(format!("pandora-old-forge-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(format!("forge-{version}-installer.jar")), b"").unwrap();
+            assert!(find_installed_forge_like(ServerPlatform::Forge, &dir, version).is_none());
+            std::fs::write(dir.join(jar), b"").unwrap();
+            let found = find_installed_forge_like(ServerPlatform::Forge, &dir, version).unwrap();
+            assert!(matches!(found.target, ServerLaunchTarget::Java { jar: found, .. } if *found == *jar));
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]

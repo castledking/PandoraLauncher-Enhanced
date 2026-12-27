@@ -10,12 +10,14 @@ use parking_lot::RwLock;
 
 use crate::entity::{
     account::AccountEntries,
+    horizon::HorizonState,
     hytale::{HytaleAccountEntry, HytaleServerEntries},
     instance::InstanceEntries,
     metadata::FrontendMetadata,
 };
 
 pub mod account;
+pub mod horizon;
 pub mod hytale;
 pub mod instance;
 pub mod metadata;
@@ -25,6 +27,7 @@ pub struct DataEntities {
     pub instances: Entity<InstanceEntries>,
     pub hytale_servers: Entity<HytaleServerEntries>,
     pub hytale_account: Entity<HytaleAccountEntry>,
+    pub horizon: Entity<HorizonState>,
     pub metadata: Entity<FrontendMetadata>,
     pub accounts: Entity<AccountEntries>,
     pub backend_handle: BackendHandle,

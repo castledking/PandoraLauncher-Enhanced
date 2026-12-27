@@ -722,7 +722,9 @@ impl DropInstallDialog {
             },
             Some(TargetChoice::NewServer) => {
                 let version = self.version_select.as_ref().and_then(|select| select.read(cx).selected_value().cloned());
+                // Which versions software with editions has is only known after asking for its list
                 let platforms: Vec<ServerPlatform> = ServerPlatform::iter()
+                    .filter(|platform| platform.editions().is_empty())
                     .filter(|platform| {
                         version.as_ref().is_some_and(|version| {
                             let kind = if is_before_release(version) {

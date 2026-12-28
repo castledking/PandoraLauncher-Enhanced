@@ -1751,6 +1751,7 @@ impl Div {
 /// bounds of the children after the layout phase is complete.
 pub struct DivFrameState {
     child_layout_ids: SmallVec<[LayoutId; 2]>,
+    children_prepainted: bool,
 }
 
 /// Interactivity state displayed an manipulated in the inspector.
@@ -1856,7 +1857,11 @@ impl Element for Div {
             )
         });
 
-        (layout_id, DivFrameState { child_layout_ids })
+        let frame_state = DivFrameState {
+            child_layout_ids,
+            children_prepainted: false,
+        };
+        (layout_id, frame_state)
     }
 
     #[cfg_attr(feature = "stacker", stacksafe::stacksafe)]
@@ -1927,6 +1932,7 @@ impl Element for Div {
                 if style.display == Display::None {
                     return hitbox;
                 }
+                request_layout.children_prepainted = true;
 
                 window.with_image_cache(image_cache, |window| {
                     window.with_element_offset(scroll_offset, |window| {
@@ -1960,7 +1966,7 @@ impl Element for Div {
         global_id: Option<&GlobalElementId>,
         inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
-        _request_layout: &mut Self::RequestLayoutState,
+        request_layout: &mut Self::RequestLayoutState,
         hitbox: &mut Option<Hitbox>,
         window: &mut Window,
         cx: &mut App,
@@ -1981,6 +1987,11 @@ impl Element for Div {
                 |style, window, cx| {
                     // skip children
                     if style.display == Display::None {
+                        return;
+                    }
+                    // Hovering can show an element that was still hidden in prepaint, as when it's
+                    // scrolled to under the pointer. Its children then have to wait a frame.
+                    if !request_layout.children_prepainted {
                         return;
                     }
 

@@ -365,7 +365,7 @@ impl SkinEditorPage {
         });
 
         if let Some(picture) = session.update(cx, |session, _| session.to_import.take()) {
-            cx.on_next_frame(window, |this, window, cx| this.import(picture, window, cx));
+            cx.on_next_frame(window, |this, window, cx| this.import(picture, false, window, cx));
         }
 
         let focus = cx.focus_handle();
@@ -1515,7 +1515,7 @@ impl SkinEditorPage {
             Kind::Cape => {
                 let Some(cape) = cape_library::from_file(&bytes) else {
                     // Any other picture is something to put on a cape
-                    self.import(bytes, window, cx);
+                    self.import(bytes, false, window, cx);
                     return;
                 };
                 bytes = cape.into_owned();
@@ -2054,7 +2054,7 @@ pub fn new_cape_in_editor(window: &mut Window, cx: &mut App) {
     start_session(blank_cape(), window, cx);
 }
 
-/// Starts on a cape with a GIF or another picture on it.
+/// Starts on a cape with a GIF or another picture on it, which isn't a cape itself.
 pub fn make_cape_of(name: SharedString, picture: Vec<u8>, window: &mut Window, cx: &mut App) {
     let mut session = blank_cape();
     session.name = name;

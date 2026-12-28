@@ -20,26 +20,31 @@ use gpui_component::{
     spinner::Spinner,
     v_flex,
 };
-use image::imageops::FilterType;
+use image::{RgbaImage, imageops::FilterType};
 use t::capes::editor::import;
 
 use super::{SkinEditorPage, frames_panel::to_render, panels::lit};
 use crate::{
-    cape::{VIEW_SIZE, WIDTH, frame_at, small_view},
+    cape::{VIEW_SIZE, WIDTH, frame_at, small_view, wings_outside},
     icon::PandoraIcon,
     skin_editor::{
         footage::{Capes, Fit, Footage, Placing, on_cape, thinned},
         frames::{CAPE, OVERLAY},
         layout::Canvas,
         picture::Picture,
+        wings,
     },
 };
 
 const PREVIEW_SCALE: u32 = 2;
+/// The size that both wings are shown in, next to each other.
+const WINGS_SIZE: (u32, u32) = (156, 120);
 
 struct ImportDialog {
     page: WeakEntity<SkinEditorPage>,
     footage: Arc<Footage>,
+    /// Whether the frames come with wings, if they're whole capes.
+    has_wings: bool,
     placing: Placing,
     scale: i32,
     /// One frame of this many is kept.
@@ -50,8 +55,8 @@ struct ImportDialog {
     zoom: Entity<SliderState>,
     position: [Entity<SliderState>; 2],
 
-    /// The frame that's seen, with everything it was drawn for.
-    preview: Option<(PreviewKey, Arc<RenderImage>)>,
+    /// The frame that's seen and its wings, with everything they were drawn for.
+    preview: Option<(PreviewKey, Preview)>,
     since: Instant,
     next_frame: Option<Task<()>>,
     importing: bool,
@@ -68,19 +73,43 @@ struct PreviewKey {
     frame: usize,
     placing: Placing,
     scale: i32,
+    overlay: bool,
+    wings: bool,
+}
+
+#[derive(Clone)]
+struct Preview {
+    cape: Arc<RenderImage>,
+    wings: Option<Arc<RenderImage>>,
+}
+
+impl Preview {
+    fn drop_images(self, cx: &mut App) {
+        for image in [Some(self.cape), self.wings].into_iter().flatten() {
+            cx.drop_image(image, None);
+        }
+    }
 }
 
 impl ImportDialog {
-    fn new(page: &SkinEditorPage, footage: Footage, cx: &mut Context<SkinEditorPage>) -> Entity<Self> {
+    fn new(
+        page: &SkinEditorPage,
+        footage: Footage,
+        may_be_cape: bool,
+        cx: &mut Context<SkinEditorPage>,
+    ) -> Entity<Self> {
+        let mut placing = footage.placing();
+        if !may_be_cape && placing.fit == Fit::Cape {
+            placing.fit = Fit::Fill;
+        }
         let document = page.document(cx);
         // Nothing would be lost by replacing a cape that's still blank
         let is_new = !document.has_unsaved_changes() && page.session.read(cx).source.is_none();
         let overlay = page.paint_overlay;
         let replace = is_new || overlay && !document.has_overlay();
-        let capes_scale = footage.frames[0].0.size().0 / WIDTH as i32;
-        let scale = match footage.capes {
+        let scale = match placing.fit {
             _ if !is_new => document.canvas().scale(),
-            Capes::Surely => capes_scale,
+            Fit::Cape => footage.canvas().scale(),
             _ => 4,
         };
         let room = document.frames_that_fit(scale, if overlay { OVERLAY } else { CAPE }, replace);
@@ -108,14 +137,8 @@ impl ImportDialog {
             ];
             Self {
                 page,
-                placing: Placing {
-                    fit: if footage.capes == Capes::Surely {
-                        Fit::Cape
-                    } else {
-                        Fit::Fill
-                    },
-                    ..Placing::default()
-                },
+                has_wings: footage.capes != Capes::No && footage.has_wings(),
+                placing,
                 footage: Arc::new(footage),
                 scale,
                 every: every_that_fits(frames, room),
@@ -132,8 +155,8 @@ impl ImportDialog {
             }
         });
         cx.observe_release(&dialog, |_, dialog, cx| {
-            if let Some((_, image)) = dialog.preview.take() {
-                cx.drop_image(image, None);
+            if let Some((_, preview)) = dialog.preview.take() {
+                preview.drop_images(cx);
             }
         })
         .detach();
@@ -204,7 +227,7 @@ impl ImportDialog {
     }
 
     /// The frame to show now, as it'll be on the cape.
-    fn preview(&mut self, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+    fn preview(&mut self, cx: &mut Context<Self>) -> Option<Preview> {
         let frames = thinned(&self.footage.frames, self.every);
         let durations: Vec<_> = frames.iter().map(|(_, duration)| *duration).collect();
         let (frame, left) = frame_at(&durations, self.since.elapsed());
@@ -218,31 +241,48 @@ impl ImportDialog {
             frame,
             placing: self.placing,
             scale: self.scale,
+            overlay: self.overlay,
+            wings: self.wings,
         };
         if self.preview.as_ref().is_none_or(|(drawn, _)| *drawn != key) {
             let canvas = Canvas::Cape { scale: self.scale };
-            let cape = on_cape(&frames.get(frame)?.0, canvas, &self.placing, true, false).to_image();
+            let cape = on_cape(&frames.get(frame)?.0, canvas, &self.placing, self.overlay, self.wings);
+            let has_wings = wings::are_drawn(&cape, canvas);
+            let cape = cape.to_image();
             // Enlarged here, as it would come out blurry otherwise
-            let (width, height) = (VIEW_SIZE.0 * PREVIEW_SCALE, VIEW_SIZE.1 * PREVIEW_SCALE);
-            let view = image::imageops::resize(&small_view(&cape, false), width, height, FilterType::Nearest);
-            let image = to_render(view);
-            if let Some((_, old)) = self.preview.replace((key, image)) {
-                cx.drop_image(old, None);
+            let enlarged = |view: &RgbaImage, (width, height): (u32, u32)| {
+                to_render(image::imageops::resize(view, width, height, FilterType::Nearest))
+            };
+            let size = (VIEW_SIZE.0 * PREVIEW_SCALE, VIEW_SIZE.1 * PREVIEW_SCALE);
+            let preview = Preview {
+                cape: enlarged(&small_view(&cape, false), size),
+                wings: has_wings.then(|| enlarged(&wings_outside(&cape), WINGS_SIZE)),
+            };
+            if let Some((_, old)) = self.preview.replace((key, preview)) {
+                old.drop_images(cx);
             }
         }
-        self.preview.as_ref().map(|(_, image)| image.clone())
+        self.preview.as_ref().map(|(_, preview)| preview.clone())
     }
 }
 
 impl Render for ImportDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let preview = self.preview(cx);
+        let (cape, wings) = self.preview(cx).map(|preview| (preview.cape, preview.wings)).unzip();
+        let wings = wings.flatten();
         let (muted, warning, background, border) = {
             let theme = cx.theme();
             (theme.muted_foreground, theme.warning, theme.muted, theme.border)
         };
         let (count, all, room) = (self.count(), self.footage.frames.len(), self.room(cx));
         let is_whole_cape = self.placing.fit == Fit::Cape;
+        // Those that a whole cape has are left as they are
+        let can_add_wings = !is_whole_cape || !self.has_wings;
+        let found = match self.placing {
+            Placing { fit: Fit::Cape, .. } if self.footage.capes == Capes::Surely => Some(import::found_cape()),
+            Placing { fit, content, .. } if fit != Fit::Cape && content.is_some() => Some(import::found_content()),
+            _ => None,
+        };
         let is_cropped = self.placing.fit != Fit::Stretch || self.placing.zoom > 1.0;
         let title = |title: &'static str| div().font_medium().child(title);
         let row =
@@ -301,6 +341,7 @@ impl Render for ImportDialog {
             .flex_1()
             .min_w_0()
             .gap_3()
+            .children(found.map(|found| div().text_color(muted).child(found)))
             .child(row(title(import::fit()), fits.collect()))
             .when(!is_whole_cape, |this| {
                 this.child(v_flex().gap_2().child(slider(import::zoom(), &self.zoom)).when(is_cropped, |this| {
@@ -310,7 +351,7 @@ impl Render for ImportDialog {
             })
             .child(row(title(import::size()), sizes.into()))
             .child(row(title(import::onto()), sheets.into()))
-            .when(!is_whole_cape, |this| {
+            .when(can_add_wings, |this| {
                 this.child(Checkbox::new("import-wings").label(import::wings()).checked(self.wings).on_click(
                     cx.listener(|this, wings: &bool, _, cx| {
                         this.wings = *wings;
@@ -362,14 +403,22 @@ impl Render for ImportDialog {
                     .gap_4()
                     .items_start()
                     .child(
-                        div()
+                        v_flex()
                             .flex_shrink_0()
-                            .h(px((VIEW_SIZE.1 * PREVIEW_SCALE) as f32))
-                            .w(px((VIEW_SIZE.0 * PREVIEW_SCALE) as f32))
-                            .border_1()
-                            .border_color(border)
-                            .bg(background)
-                            .children(preview.map(|preview| img(preview).size_full())),
+                            .gap_2()
+                            .child(
+                                div()
+                                    .h(px((VIEW_SIZE.1 * PREVIEW_SCALE) as f32))
+                                    .w(px((VIEW_SIZE.0 * PREVIEW_SCALE) as f32))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(background)
+                                    .children(cape.map(|cape| img(cape).size_full())),
+                            )
+                            .children(wings.map(|wings| {
+                                let (width, height) = WINGS_SIZE;
+                                img(wings).w(px(width as f32)).h(px(height as f32))
+                            })),
                     )
                     .child(options),
             )
@@ -416,8 +465,9 @@ impl Drop for ReadingDialog {
 }
 
 impl SkinEditorPage {
-    /// Reads a GIF or another picture, and then asks how it should go on the cape.
-    pub(super) fn import(&mut self, bytes: Vec<u8>, window: &mut Window, cx: &mut Context<Self>) {
+    /// Reads a GIF or another picture, and then asks how it should go on the cape. It may be a whole
+    /// cape, unless it's known not to be.
+    pub(super) fn import(&mut self, bytes: Vec<u8>, may_be_cape: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.settle(cx);
         let (read, cancelled) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
         let footage = cx.background_executor().spawn({
@@ -461,7 +511,7 @@ impl SkinEditorPage {
             };
             _ = page.update_in(cx, |page, window, cx| match footage {
                 Some(footage) => {
-                    let dialog = ImportDialog::new(page, footage, cx);
+                    let dialog = ImportDialog::new(page, footage, may_be_cape, cx);
                     window.open_dialog(cx, move |this, _, _| {
                         let import = dialog.clone();
                         this.title(import::title())
@@ -501,7 +551,7 @@ impl SkinEditorPage {
 
     fn import_file(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // One that can't be read isn't a picture either
-        self.import(std::fs::read(path).unwrap_or_default(), window, cx);
+        self.import(std::fs::read(path).unwrap_or_default(), true, window, cx);
     }
 
     /// Puts what was imported on the cape, and says whether there was room for it.

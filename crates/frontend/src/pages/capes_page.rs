@@ -24,7 +24,7 @@ use schema::unique_bytes::UniqueBytes;
 use uuid::Uuid;
 
 use crate::{
-    cape_library::{self, LastSaved, SavedCape},
+    cape_library::{self, FoundCape, LastSaved, SavedCape},
     component::{
         cape_view::CapeView,
         file_drop,
@@ -38,6 +38,7 @@ use crate::{
     skin_editor,
 };
 
+pub mod add_dialog;
 mod community;
 mod dialogs;
 mod elsewhere;
@@ -263,30 +264,46 @@ impl CapesPage {
         }
     }
 
-    /// Adds capes to the library. Other pictures are something to make a cape of, which is done in
-    /// the editor.
+    /// Shows a cape from a file, and keeps it once that's confirmed.
+    fn show_found(&mut self, found: FoundCape, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        add_dialog::show_found(found, window, cx, move |name, png, window, cx| {
+            _ = this.update(cx, |this, cx| {
+                this.shelf = Shelf::Mine;
+                this.keep(name, png, window, cx);
+            });
+        });
+    }
+
+    /// Adds capes to the library, after showing what it is if there's only one. Other pictures are
+    /// something to make a cape of, which is done in the editor.
     fn add_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let paths = paths.to_vec();
         let read = cx.background_executor().spawn(async move {
             let read = |path: PathBuf| {
                 let bytes = std::fs::read(&path).ok()?;
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                let cape = cape_library::from_file(&bytes).map(|cape| cape.into_owned());
-                Some((name, cape.ok_or(bytes)))
+                Some(FoundCape::read(name, bytes))
             };
             paths.into_iter().filter_map(read).collect::<Vec<_>>()
         });
         cx.spawn_in(window, async move |this, cx| {
-            let files = read.await;
+            let mut files = read.await;
             _ = this.update_in(cx, |this, window, cx| {
+                if let [Ok(_)] = files.as_slice()
+                    && let Some(Ok(found)) = files.pop()
+                {
+                    this.show_found(found, window, cx);
+                    return;
+                }
                 let mut picture = None;
-                for (name, file) in files {
+                for file in files {
                     match file {
-                        Ok(cape) => {
+                        Ok(found) => {
                             this.shelf = Shelf::Mine;
-                            this.keep(&name, &cape, window, cx);
+                            this.keep(&found.name, &found.png, window, cx);
                         },
-                        Err(other) => _ = picture.get_or_insert((name, other)),
+                        Err(other) => _ = picture.get_or_insert(other),
                     }
                 }
                 if let Some((name, picture)) = picture {

@@ -10,6 +10,8 @@ use std::{io::Cursor, sync::Arc, time::Duration};
 use image::{ImageFormat, RgbaImage};
 use serde::{Deserialize, Serialize};
 
+use crate::skin_editor::color::Rgba;
+
 /// The text chunk that marks a cape as one of these.
 const KEYWORD: &str = "pandora-cape";
 const VERSION: u32 = 1;
@@ -26,32 +28,87 @@ const MAX_FRAMES: u32 = 256;
 pub const DEFAULT_DURATION: u32 = 100;
 pub const DURATIONS: std::ops::RangeInclusive<u32> = 20..=10_000;
 
-/// The largest cape from elsewhere, as many times as large as an ordinary one. Larger pictures only
-/// happen to have the shape of a cape, like a scanned page.
+/// The largest cape from elsewhere that's used as it is, as many times as large as an ordinary one.
+/// Larger pictures may only happen to have the shape of a cape, like a scanned page.
 const MAX_SCALE: u32 = 16;
+/// The same for those with everything on them, which can be told from other pictures. They're made
+/// smaller, as there's no use for that many pixels.
+const MAX_WHOLE_SCALE: u32 = 64;
 
 /// How many times as large as an ordinary cape a picture of this size is, if it has the shape of
-/// one: with everything on it, with only the cape and its wings, or with only the cape.
+/// one: with everything on it, with only the cape and its wings, or with only the cape. The first
+/// may have been resized to something in between, which counts as the next larger one.
 pub fn scale_of((width, height): (u32, u32)) -> Option<u32> {
-    [(WIDTH, WIDTH / 2), (46, 22), (22, 17)].into_iter().find_map(|(of_width, of_height)| {
+    if is_whole((width, height)) {
+        return (WIDTH..=WIDTH * MAX_WHOLE_SCALE).contains(&width).then(|| width.div_ceil(WIDTH));
+    }
+    [(46, 22), (22, 17)].into_iter().find_map(|(of_width, of_height)| {
         let scale = width / of_width;
         let is_shape = (width, height) == (of_width * scale, of_height * scale);
         (is_shape && (1..=MAX_SCALE).contains(&scale)).then_some(scale)
     })
 }
 
+/// Whether a picture of this size has room for everything on a cape.
+fn is_whole((width, height): (u32, u32)) -> bool {
+    width % 2 == 0 && width / 2 == height
+}
+
+/// Whether capes of this size are used as they are.
+fn is_usual((width, height): (u32, u32)) -> bool {
+    let is_even = !is_whole((width, height)) || width % WIDTH == 0;
+    is_even && scale_of((width, height)).is_some_and(|scale| scale <= MAX_SCALE)
+}
+
 /// Whether a picture that has the shape of a cape is one for certain. One with everything on it is
 /// as wide as many other pictures.
 pub fn is_surely_one(picture: &RgbaImage) -> bool {
-    let (width, height) = picture.dimensions();
-    width != height * 2 || width == WIDTH || has_nothing_below(picture)
+    !is_whole(picture.dimensions()) || picture.width() == WIDTH || background(picture).is_some()
+}
+
+/// What's in the middle of a pixel of an ordinary cape, on a larger one.
+fn sample(picture: &RgbaImage, x: u32, y: u32) -> Rgba {
+    let at = |at: u32| (at * 2 + 1) * picture.width() / (WIDTH * 2);
+    picture.get_pixel(at(x), at(y)).0
+}
+
+/// Whether a colour is that of the background of a cape, or as good as.
+pub fn is_background(color: Rgba, background: Rgba) -> bool {
+    if background[3] == 0 {
+        return color[3] == 0;
+    }
+    // Photos don't have the same colour all over
+    color.iter().zip(background).all(|(channel, of)| channel.abs_diff(of) < 24)
+}
+
+/// What a picture that's a cape has where nothing is used, which is either nothing or a colour. If
+/// there's more than that, or if it's not on what's seen of a cape as well, it's another picture.
+pub fn background(picture: &RgbaImage) -> Option<Rgba> {
+    if !is_whole(picture.dimensions()) || picture.width() < WIDTH {
+        return None;
+    }
+    let background = match sample(picture, 0, WIDTH / 2 - 1) {
+        color if color[3] == 0 => [0; 4],
+        color if color[3] == 255 => color,
+        _ => return None,
+    };
+    let is_empty = |x: u32, y: u32| is_background(sample(picture, x, y), background);
+    // Some capes have more around the wings, but only what's certain can be this large or have a
+    // colour there
+    let is_strict = background[3] > 0 || picture.width() > WIDTH * MAX_SCALE;
+    let is_unused = |x: u32, y: u32| x < 22 && y >= 17 || is_strict && (x >= 46 || y >= 22);
+    if (0..32).any(|y| (0..WIDTH).any(|x| is_unused(x, y) && !is_empty(x, y))) {
+        return None;
+    }
+    let [left, top, width, height] = OUTSIDE;
+    let drawn = (top..top + height).flat_map(|y| (left..left + width).map(move |x| (x, y)));
+    let drawn = drawn.filter(|(x, y)| !is_empty(*x, *y)).count() as u32;
+    (drawn * 4 >= width * height).then_some(background)
 }
 
 /// Whether what's below the cape is empty, as it's not used for anything.
 fn has_nothing_below(picture: &RgbaImage) -> bool {
-    let scale = picture.width() / WIDTH;
-    let unused = |x: u32, y: u32| picture.get_pixel(x * scale, y * scale)[3] == 0;
-    (0..22).all(|x| (17..32).all(|y| unused(x, y)))
+    (0..22).all(|x| (17..32).all(|y| sample(picture, x, y)[3] == 0))
 }
 
 /// Whether a picture is a skin rather than a cape. Those without a second layer are as large as a
@@ -142,8 +199,8 @@ impl Cape {
         })
     }
 
-    /// Whether a picture is meant as a cape, rather than as something to put on one. Capes that
-    /// aren't from here can only be told by their size, and by what's empty on them.
+    /// Whether a picture is a cape that can be used as it is, rather than something to put on one.
+    /// Capes that aren't from here can only be told by their size, and by what's empty on them.
     pub fn is_one(png: &[u8]) -> bool {
         if is_from_pandora(png) {
             return true;
@@ -156,11 +213,13 @@ impl Cape {
         // The frames of an animated one are one under another, each as high as this
         let frame = (width / 2).max(1);
         let is_strip = width % WIDTH == 0 && height > frame && height % frame == 0;
-        if is_strip && scale_of((width, frame)).is_some() {
+        if is_strip && is_usual((width, frame)) {
             // A skin is as large as two frames of the smallest
             return has_nothing_below(&image::imageops::crop_imm(&picture, 0, 0, width, frame).to_image());
         }
-        scale_of((width, height)).is_some() && is_surely_one(&picture)
+        // One with a background of some colour is one as well, but only without that
+        let is_as_it_should_be = || background(&picture).is_none_or(|background| background[3] == 0);
+        is_usual((width, height)) && is_surely_one(&picture) && is_as_it_should_be()
     }
 
     fn from_elsewhere(picture: RgbaImage) -> Self {
@@ -274,6 +333,15 @@ fn slice(picture: &RgbaImage, frames: u32) -> Vec<CapeFrame> {
 /// Puts a cape of an uncommon size where it goes on a picture twice as wide as it's high.
 pub fn laid_out(source: RgbaImage) -> RgbaImage {
     let (src_w, src_h) = source.dimensions();
+    if is_whole((src_w, src_h)) {
+        let scale = src_w.div_ceil(WIDTH);
+        let (width, height) = (WIDTH * scale, WIDTH / 2 * scale);
+        return if (src_w, src_h) == (width, height) {
+            source
+        } else {
+            image::imageops::resize(&source, width, height, image::imageops::FilterType::Nearest)
+        };
+    }
 
     // OptiFine capes are 46x22, or an integer scale of that. The left 22x17
     // region is the cape; the right 24x22 region is elytra data. Preserve that
@@ -296,12 +364,33 @@ pub fn laid_out(source: RgbaImage) -> RgbaImage {
 /// The size of a small view of a cape, for picking one.
 pub const VIEW_SIZE: (u32, u32) = (80, 128);
 
+/// Where the outside is on an ordinary cape: from the left and top, how wide, and how high.
+const OUTSIDE: [u32; 4] = [1, 1, 10, 16];
+
 /// The outside of a cape, or of one of its wings.
 fn outside(cape: &RgbaImage, wings: bool) -> RgbaImage {
-    let part = if wings { [36, 2, 10, 20] } else { [1, 1, 10, 16] };
+    let part = if wings { [36, 2, 10, 20] } else { OUTSIDE };
     let scale = (cape.width() / WIDTH).max(1);
     let [left, top, width, height] = part.map(|length| length * scale);
     image::imageops::crop_imm(cape, left, top, width, height).to_image()
+}
+
+/// The outside of both wings, next to each other and flat.
+pub fn wings_outside(cape: &RgbaImage) -> RgbaImage {
+    let scale = (cape.width() / WIDTH).max(1);
+    // It goes on around the narrow sides, one of which is at the other end of the picture
+    let (sheet, side) = ((34 * scale, 12 * scale), (22 * scale, scale));
+    let (width, height) = (sheet.1 + side.1, 20 * scale);
+    let mut outside = RgbaImage::new(width * 2, height);
+    for (x, y, pixel) in outside.enumerate_pixels_mut() {
+        // The left one is as it's drawn, and they meet in the middle
+        let across = if x < width { x } else { width * 2 - 1 - x };
+        let from = across.checked_sub(sheet.1).map_or(sheet.0 + across, |across| side.0 + across);
+        if let Some(color) = cape.get_pixel_checked(from, 2 * scale + y) {
+            *pixel = *color;
+        }
+    }
+    outside
 }
 
 /// Draws pictures over each other, each as large as [`VIEW_SIZE`] says.
@@ -515,6 +604,60 @@ pub mod tests {
         }
         assert!(!Cape::is_one(include_bytes!("../../../assets/images/default_skin.png")));
         assert!(!Cape::is_one(b"not a picture"));
+    }
+
+    #[test]
+    fn whole_capes_are_told_by_what_is_around_them() {
+        // The cape and its wings, at any size
+        let drawn = |width: u32, around: [u8; 4]| {
+            RgbaImage::from_fn(width, width / 2, |x, y| {
+                let (x, y) = (x as f32 / width as f32 * 64.0, y as f32 / width as f32 * 64.0);
+                let is_drawn = x < 22.0 && y < 17.0 || (22.0..46.0).contains(&x) && y < 22.0;
+                Rgba(if is_drawn { RED } else { around })
+            })
+        };
+        for width in [128, 500, 1024, 1500, 2048, 4096] {
+            assert_eq!(background(&drawn(width, [0; 4])), Some([0; 4]), "{width}");
+        }
+        assert_eq!(background(&drawn(800, BLUE)), Some(BLUE));
+        assert_eq!(background(&drawn(800, RED)), None, "it's the same all over");
+
+        // Something in the middle, with nothing around it
+        let logo = |width: u32, around: [u8; 4]| {
+            RgbaImage::from_fn(width, width / 2, |x, y| {
+                let (x, y) = (x as f32 / width as f32, y as f32 / width as f32);
+                let is_drawn = (0.36..0.64).contains(&x) && (0.1..0.4).contains(&y);
+                Rgba(if is_drawn { RED } else { around })
+            })
+        };
+        for width in [128, 1024, 2048] {
+            assert_eq!(background(&logo(width, [0; 4])), None);
+            assert_eq!(background(&logo(width, BLUE)), None);
+        }
+
+        let sizes = [
+            (64, 32),
+            (1000, 500),
+            (4096, 2048),
+            (8192, 4096),
+            (100, 51),
+            (2200, 1700),
+            (62, 31),
+        ];
+        assert_eq!(sizes.map(scale_of), [Some(1), Some(16), Some(64), None, None, None, None]);
+        assert_eq!(laid_out(drawn(1000, [0; 4])).dimensions(), (1024, 512));
+    }
+
+    #[test]
+    fn both_wings_are_seen_from_behind() {
+        let mut picture = RgbaImage::new(128, 64);
+        picture.put_pixel(68, 4, Rgba(RED));
+        picture.put_pixel(44, 5, Rgba(BLUE));
+        let wings = wings_outside(&picture);
+        assert_eq!(wings.dimensions(), (52, 40));
+        let at = |x, y| wings.get_pixel(x, y).0;
+        assert_eq!((at(0, 0), at(51, 0)), (RED, RED), "their outer edges");
+        assert_eq!((at(24, 1), at(27, 1), at(25, 1)), (BLUE, BLUE, [0; 4]), "where they meet");
     }
 
     #[test]

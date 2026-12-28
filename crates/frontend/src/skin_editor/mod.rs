@@ -19,6 +19,7 @@ pub mod frames;
 pub mod layout;
 pub mod picture;
 pub mod shortcuts;
+pub mod wings;
 
 use color::{Adjustment, Rgba};
 use document::{Document, FillArea, Snapshot};

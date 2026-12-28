@@ -11,6 +11,7 @@ use super::{
     color::{Adjustment, Rgba, TRANSPARENT, drawn_over, shade},
     layout::{Canvas, Face, Kind, Layout, PixelRect, convert_arms, is_arm},
     picture::Picture,
+    wings,
 };
 use crate::skin_renderer::BodyPartType;
 
@@ -182,6 +183,8 @@ pub enum Problem {
     SeeThroughBody(usize),
     /// Nothing at all on the wings that come with a cape, which makes elytra invisible.
     NoWings,
+    /// No part of the wings is left empty, so they don't have the shape of wings.
+    BoxWings,
 }
 
 pub struct Document {
@@ -875,8 +878,14 @@ impl Document {
     pub fn problems(&self, flattened: &Picture) -> Vec<Problem> {
         if self.kind() == Kind::Cape {
             // Those of the overlay are only worn over the cape's
-            let missing = self.sheet() == 0 && !super::frames::has_wings(flattened, self.state.canvas);
-            return missing.then_some(Problem::NoWings).into_iter().collect();
+            let canvas = self.state.canvas;
+            let problem = match () {
+                _ if self.sheet() != super::frames::CAPE => None,
+                _ if !wings::are_drawn(flattened, canvas) => Some(Problem::NoWings),
+                _ if wings::are_boxes(flattened, canvas) => Some(Problem::BoxWings),
+                _ => None,
+            };
+            return problem.into_iter().collect();
         }
         let hidden = self.hidden_by_slim().filter(|at| flattened[*at][3] > 0).count();
         let see_through = self.body_pixels().filter(|at| flattened[*at][3] < 255).count();
@@ -929,6 +938,7 @@ impl Document {
                 });
             },
             Problem::NoWings => self.add_wings(true),
+            Problem::BoxWings => self.shape_wings(),
         }
     }
 

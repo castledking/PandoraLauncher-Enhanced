@@ -19,7 +19,10 @@ use crate::{
     cape::{self, Cape, CapePreview},
     interface_config::InterfaceConfig,
     minecraft_capes::MOD_NAME,
-    skin_editor::footage::Footage,
+    skin_editor::{
+        document::{Document, Problem},
+        footage::Footage,
+    },
 };
 
 /// Larger files can't be capes, and aren't worth reading to find out.
@@ -62,11 +65,14 @@ pub fn folder(cx: &App) -> Arc<Path> {
 }
 
 /// Puts the default capes in the folder. Each is only ever added once, so that deleting one gets rid
-/// of it.
+/// of it. Those from an earlier version are brought up to date.
 pub fn add_defaults(cx: &mut App) {
     let folder = folder(cx);
     for (file, png) in DEFAULTS {
         if InterfaceConfig::get(cx).added_default_capes.iter().any(|added| added == file) {
+            if let Err(error) = renew_default(&folder, file, png) {
+                log::warn!("Couldn't bring {file} up to date: {error}");
+            }
             continue;
         }
         match add_default(&folder, file, png) {
@@ -82,10 +88,26 @@ fn add_default(folder: &Path, file: &str, png: &[u8]) -> io::Result<()> {
         return Ok(());
     }
     fs::create_dir_all(folder)?;
-    write(&path, png)?;
+    write_default(&path, png)
+}
+
+/// Replaces a default cape with how it is now, if it's still there and as it was added. Saving over
+/// it gives it another date.
+fn renew_default(folder: &Path, file: &str, png: &[u8]) -> io::Result<()> {
+    let path = folder.join(file);
+    let modified = fs::metadata(&path).and_then(|metadata| metadata.modified());
+    let is_as_added = modified.is_ok_and(|modified| modified == SystemTime::UNIX_EPOCH + DEFAULTS_MODIFIED);
+    if is_as_added && fs::read(&path)? != png {
+        write_default(&path, png)?;
+    }
+    Ok(())
+}
+
+fn write_default(path: &Path, png: &[u8]) -> io::Result<()> {
+    write(path, png)?;
     // It's no less of a cape without
     let modified = SystemTime::UNIX_EPOCH + DEFAULTS_MODIFIED;
-    _ = File::options().write(true).open(&path).and_then(|file| file.set_modified(modified));
+    _ = File::options().write(true).open(path).and_then(|file| file.set_modified(modified));
     Ok(())
 }
 
@@ -132,10 +154,48 @@ pub fn from_file(file: &[u8]) -> Option<Cow<'_, [u8]>> {
     Footage::read_cape(file).map(|cape| cape.to_png().into())
 }
 
+/// A cape that's in a file from elsewhere, to look at before it's added.
+pub struct FoundCape {
+    pub name: String,
+    /// What it was found in, which may turn out to only be a picture.
+    pub file: Vec<u8>,
+    /// Whether it says itself that it's a cape.
+    pub is_certain: bool,
+    pub png: UniqueBytes,
+    pub size: (u32, u32),
+    pub frames: usize,
+    /// What there is to do about its wings, and the cape with that done.
+    pub better_wings: Option<(Problem, UniqueBytes)>,
+}
+
+impl FoundCape {
+    /// Looks for a cape in a file, and gives that back if it's something else.
+    pub fn read(name: String, file: Vec<u8>) -> Result<Self, (String, Vec<u8>)> {
+        let png = from_file(&file).map(|png| UniqueBytes::new(&png));
+        let Some((png, cape)) = png.and_then(|png| Cape::read(&png).map(|cape| (png, cape))) else {
+            return Err((name, file));
+        };
+        let mut document = Document::from_cape(&cape);
+        let better_wings = document.problems(&document.flattened()).first().copied().map(|problem| {
+            document.fix(problem);
+            (problem, UniqueBytes::new(&document.to_png()))
+        });
+        Ok(Self {
+            is_certain: cape::is_from_pandora(&file),
+            size: cape.frames[0].picture.dimensions(),
+            frames: cape.frames.len(),
+            name,
+            file,
+            png,
+            better_wings,
+        })
+    }
+}
+
 /// A file that can be added on the skins page.
 pub enum SkinOrCape {
     Skin(UniqueBytes),
-    Cape(Vec<u8>),
+    Cape(FoundCape),
 }
 
 impl SkinOrCape {
@@ -147,7 +207,8 @@ impl SkinOrCape {
         if cape::is_skin(&file) {
             return Some(Self::Skin(UniqueBytes::new(&file)));
         }
-        from_file(&file).map(|cape| Self::Cape(cape.into_owned()))
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        FoundCape::read(name, file).ok().map(Self::Cape)
     }
 }
 
@@ -235,8 +296,11 @@ mod tests {
 
     use bridge::message::SkinDestination;
 
-    use super::{DEFAULTS, add_default, delete, file_name, read, rename, save};
-    use crate::cape::tests::cape;
+    use super::{DEFAULTS, FoundCape, add_default, delete, file_name, read, rename, renew_default, save};
+    use crate::{
+        cape::{Cape, tests::cape},
+        skin_editor::document::{Document, Problem},
+    };
 
     struct TestFolder(PathBuf);
 
@@ -296,6 +360,52 @@ mod tests {
         assert!(own.iter().all(|cape| *cape.png == *red), "one with the same name was replaced");
         let names: Vec<_> = defaults.iter().map(|cape| cape.name()).collect();
         assert_eq!(names, ["Ember Keep", "Tideline Signal"]);
+    }
+
+    #[test]
+    fn default_capes_have_wings() {
+        for (file, png) in DEFAULTS {
+            let document = Document::from_cape(&Cape::read(png).unwrap());
+            assert_eq!(document.problems(&document.flattened()), [], "{file}");
+        }
+    }
+
+    #[test]
+    fn default_capes_are_renewed_unless_changed() {
+        let test = TestFolder(std::env::temp_dir().join(format!("pandora-renewed-capes-{}", std::process::id())));
+        let folder = test.0.join("capes");
+        let shade = |shade: u8| cape(Some(r#"{"version":1,"frames":1}"#), 64, &[[shade, 0, 0, 255]]);
+        let (old, new, own) = (shade(1), shade(2), shade(3));
+        for file in ["Kept.png", "Changed.png"] {
+            add_default(&folder, file, &old).unwrap();
+        }
+        let same = SkinDestination::File {
+            name: "Changed.png".into(),
+        };
+        save(&folder, &own, &same).unwrap();
+        for file in ["Kept.png", "Changed.png", "Deleted.png"] {
+            renew_default(&folder, file, &new).unwrap();
+        }
+
+        let capes = read(&folder, &[]);
+        let capes: Vec<_> = capes.iter().map(|cape| (&*cape.file, cape.png.to_vec())).collect();
+        assert_eq!(capes, [("Changed.png", own), ("Kept.png", new)], "which still comes last");
+    }
+
+    #[test]
+    fn found_capes_say_what_could_be_better() {
+        let found = |png: Vec<u8>| FoundCape::read("Banner".into(), png).ok();
+        let red = cape(None, 64, &[[255, 0, 0, 255]]);
+        let boxes = found(red.clone()).unwrap();
+        assert_eq!((boxes.size, boxes.frames, boxes.is_certain), ((64, 32), 1, false));
+        assert_eq!((&*boxes.png, &boxes.file), (&*red, &red), "it's kept as it is");
+        let (problem, better) = boxes.better_wings.unwrap();
+        assert_eq!(problem, Problem::BoxWings);
+        let better = found(better.to_vec()).unwrap();
+        assert!(better.is_certain && better.better_wings.is_none());
+
+        let (name, file) = FoundCape::read("Photo".into(), cape(None, 128, &[[255, 0, 0, 255]])).err().unwrap();
+        assert!(name == "Photo" && !file.is_empty());
     }
 
     #[test]

@@ -22,7 +22,7 @@ use uuid::Uuid;
 use super::{CapesPage, dialogs::buttons};
 use crate::{
     cape::{Cape, CapePreview, VIEW_SIZE},
-    cape_library::{self, SavedCape},
+    cape_library::{self, FoundCape, SavedCape},
     component::cape_view::CapeView,
     icon::PandoraIcon,
     minecraft_capes::{self, Upload},
@@ -92,27 +92,24 @@ impl ImportDialog {
             let file = file.await.unwrap_or(Err(CapeFileError::Unreachable));
             let read = cx.background_executor().spawn(async move {
                 let file = file?;
-                let cape = cape_library::from_file(&file.contents).map(|cape| cape.into_owned());
-                if cape.is_none() && image::guess_format(&file.contents).is_err() {
+                if image::guess_format(&file.contents).is_err() {
                     return Err(CapeFileError::NotFound);
                 }
-                Ok((file, cape))
+                Ok(FoundCape::read(file.name.to_string(), file.contents.to_vec()))
             });
             let read = read.await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.loading = false;
                 cx.notify();
                 match read {
-                    Ok((file, cape)) => {
+                    Ok(file) => {
                         window.close_dialog(cx);
-                        let page = this.page.clone();
-                        match cape {
-                            Some(cape) => {
-                                _ = page.update(cx, |page, cx| page.keep(&file.name, &cape, window, cx));
+                        match file {
+                            Ok(found) => {
+                                _ = this.page.update(cx, |page, cx| page.show_found(found, window, cx));
                             },
-                            None => {
-                                let (name, picture) = (file.name.to_string().into(), file.contents.to_vec());
-                                skin_editor_page::make_cape_of(name, picture, window, cx);
+                            Err((name, picture)) => {
+                                skin_editor_page::make_cape_of(name.into(), picture, window, cx);
                             },
                         }
                     },

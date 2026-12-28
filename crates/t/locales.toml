@@ -6440,6 +6440,22 @@ en = "Delete"
 en = "Delete ${name: &str}?"
 [capes.library.added]
 en = "Added ${name: &str} to your capes"
+[capes.add.title]
+en = "Add cape"
+[capes.add.found]
+en = "This is a whole cape, ${width: usize}×${height: usize}, so every part is where it belongs."
+[capes.add.found_animated]
+en = "This is a whole cape, ${width: usize}×${height: usize} with ${frames: usize} frames, so every part is where it belongs."
+[capes.add.draw_wings]
+en = "Copy the cape onto the elytra, as nothing is drawn there"
+[capes.add.shape_wings]
+en = "Cut the elytra to the shape of wings"
+[capes.add.is_picture]
+en = "It's only a picture"
+[capes.add.is_picture_note]
+en = "Choose yourself how it goes on a cape"
+[capes.add.confirm]
+en = "Add to my capes"
 [capes.library.from_elsewhere]
 en = "Not made with Pandora, so it has no overlay"
 [capes.preview.none]
@@ -6602,6 +6618,10 @@ en = "${used: usize} of ${most: usize} frames used. Smaller capes have room for 
 en = "Nothing is drawn on the elytra, so wearing one with this cape makes it invisible."
 [capes.editor.checks.add]
 en = "Copy the cape"
+[capes.editor.checks.box_wings]
+en = "The elytra are filled to the edges, so they look like two slabs instead of wings."
+[capes.editor.checks.shape]
+en = "Cut to shape"
 [capes.editor.frames.title]
 en = "Frames"
 [capes.editor.frames.cape]
@@ -6660,6 +6680,10 @@ en = "Whole picture"
 en = "Stretch"
 [capes.editor.import.is_cape]
 en = "It's a whole cape"
+[capes.editor.import.found_cape]
+en = "This is a whole cape, so every part goes where it belongs."
+[capes.editor.import.found_content]
+en = "The empty space around the picture is left out."
 [capes.editor.import.zoom]
 en = "Zoom"
 [capes.editor.import.across]

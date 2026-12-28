@@ -6,6 +6,7 @@ use super::{
     document::{Document, Frame, Layer, Sheet, base_layer, blank},
     layout::{Canvas, Face, Kind, Layout, Side},
     picture::{Picture, average},
+    wings,
 };
 use crate::{
     cape::{self, Cape, CapeFrame, DEFAULT_DURATION, DURATIONS},
@@ -30,37 +31,25 @@ pub fn most_frames(canvas: Canvas) -> usize {
     cape::most_frames(canvas.size().0 as u32)
 }
 
-pub fn has_wings(picture: &Picture, canvas: Canvas) -> bool {
-    let wings = Layout::of(canvas).faces().iter().filter(|face| face.part == BodyPartType::Elytra);
-    wings.flat_map(|face| face.rect.pixels()).any(|at| picture[at][3] > 0)
-}
-
-/// Draws what's on the outside and the lining of the cape onto the wings, stretched to fit.
+/// Draws what's on the outside of the cape onto the wings, stretched to fit and cut to their shape.
 pub fn draw_wings(picture: &mut Picture, canvas: Canvas) {
-    let layout = Layout::of(canvas);
-    let face = |part, side| layout.face(part, side).expect("both have every side").rect;
-    for side in [Side::Back, Side::Front] {
-        let (from, to) = (face(BodyPartType::Cape, side), face(BodyPartType::Elytra, side));
-        for (x, y) in to.pixels() {
-            let across = (x - to.x) * from.width / to.width;
-            let down = (y - to.y) * from.height / to.height;
-            picture[(x, y)] = picture[(from.x + across, from.y + down)];
-        }
+    let outside = |part| Layout::of(canvas).face(part, Side::Back).expect("both have an outside").rect;
+    let (from, to) = (outside(BodyPartType::Cape), outside(BodyPartType::Elytra));
+    for (x, y) in to.pixels() {
+        let across = (x - to.x) * from.width / to.width;
+        let down = (y - to.y) * from.height / to.height;
+        picture[(x, y)] = picture[(from.x + across, from.y + down)];
     }
-    let lining: Vec<_> = face(BodyPartType::Elytra, Side::Front).pixels().map(|at| (at, picture[at])).collect();
-    fill_around(picture, canvas, BodyPartType::Elytra);
-    for (at, color) in lining {
-        picture[at] = color;
-    }
+    wings::shape(picture, canvas, true);
 }
 
-/// Carries on what's on the outside of the cape or its wings around the edges, and gives the
-/// lining its colour.
-pub fn fill_around(picture: &mut Picture, canvas: Canvas, part: BodyPartType) {
+/// Carries on what's on the outside of the cape around the edges, and gives the lining its colour.
+pub fn fill_around(picture: &mut Picture, canvas: Canvas) {
     let layout = Layout::of(canvas);
-    let outside = layout.face(part, Side::Back).expect("both have an outside").rect;
+    let outside = layout.face(BodyPartType::Cape, Side::Back).expect("capes have an outside").rect;
     let color = average(outside.pixels().map(|at| picture[at]));
-    for Face { side, rect, .. } in layout.faces().iter().filter(|face| face.part == part && face.side != Side::Back) {
+    let around = |face: &&Face| face.part == BodyPartType::Cape && face.side != Side::Back;
+    for Face { side, rect, .. } in layout.faces().iter().filter(around) {
         for (x, y) in rect.pixels() {
             let (across, down) = (x - rect.x, y - rect.y);
             let from = match side {
@@ -81,7 +70,8 @@ pub fn fill_around(picture: &mut Picture, canvas: Canvas, part: BodyPartType) {
 impl Document {
     pub fn blank_cape(scale: i32) -> Self {
         let canvas = Canvas::Cape { scale };
-        let cape = blank(canvas, |_| true);
+        let mut cape = blank(canvas, |_| true);
+        wings::shape(&mut cape, canvas, true);
         Self::new(
             canvas,
             vec![
@@ -361,27 +351,52 @@ impl Document {
             let canvas = this.canvas();
             for frame in &mut this.state.sheets[CAPE].frames {
                 let mut picture = frame.flattened();
-                if only_missing && has_wings(&picture, canvas) {
-                    continue;
+                if !only_missing || !wings::are_drawn(&picture, canvas) {
+                    draw_wings(&mut picture, canvas);
+                    replace_wings(frame, &picture, canvas);
                 }
-                draw_wings(&mut picture, canvas);
-                let layers = &mut frame.layers;
-                let at = layers.iter().rposition(|layer| layer.visible && layer.opacity >= 1.0).unwrap_or(0);
-                let layer = &mut layers[at];
-                (layer.visible, layer.opacity) = (true, 1.0);
-                let pixels = Arc::make_mut(&mut layer.pixels);
-                let wings = Layout::of(canvas).faces().iter().filter(|face| face.part == BodyPartType::Elytra);
-                for at in wings.flat_map(|face| face.rect.pixels()) {
-                    pixels[at] = picture[at];
+            }
+        });
+    }
+
+    /// Cuts the wings to their shape in each frame that has them drawn on all over.
+    pub fn shape_wings(&mut self) {
+        if self.kind() != Kind::Cape {
+            return;
+        }
+        self.change(|this| {
+            let canvas = this.canvas();
+            for frame in &mut this.state.sheets[CAPE].frames {
+                let mut picture = frame.flattened();
+                if wings::are_boxes(&picture, canvas) {
+                    wings::shape(&mut picture, canvas, true);
+                    replace_wings(frame, &picture, canvas);
                 }
             }
         });
     }
 }
 
+/// Has a frame's wings look like those of a picture. They're all on one layer then, as what's on
+/// others would be seen through where they're empty.
+fn replace_wings(frame: &mut Frame, picture: &Picture, canvas: Canvas) {
+    let layers = &mut frame.layers;
+    let on = layers.iter().rposition(|layer| layer.visible && layer.opacity >= 1.0).unwrap_or(0);
+    (layers[on].visible, layers[on].opacity) = (true, 1.0);
+    for (index, layer) in layers.iter_mut().enumerate().filter(|(_, layer)| layer.visible) {
+        let pixels = Arc::make_mut(&mut layer.pixels);
+        wings::clear(pixels, canvas);
+        if index == on {
+            for at in wings::pixels(canvas) {
+                pixels[at] = picture[at];
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CAPE, OVERLAY, has_wings, most_frames, scale_for};
+    use super::{CAPE, OVERLAY, most_frames, scale_for};
     use crate::{
         cape::{Cape, DEFAULT_DURATION, is_from_pandora},
         skin_editor::{
@@ -389,6 +404,7 @@ mod tests {
             document::{Brush, Document, Ink, Problem},
             layout::{Canvas, PixelRect},
             picture::Picture,
+            wings,
         },
     };
 
@@ -537,13 +553,31 @@ mod tests {
         assert_eq!(document.problems(&document.flattened()), [Problem::NoWings]);
         document.fix(Problem::NoWings);
         let picture = document.flattened();
-        assert!(has_wings(&picture, document.canvas()));
+        assert!(wings::are_drawn(&picture, document.canvas()));
         assert_eq!(document.problems(&picture), []);
         assert_eq!(picture[(72, 4)], RED, "the top corner of the cape is that of the wing");
+        assert_eq!(picture[(91, 4)][3], 0, "which isn't as wide there");
         document.undo();
 
         document.select_sheet(OVERLAY);
         assert_eq!(document.problems(&document.flattened()), [], "an overlay needn't have any");
+    }
+
+    #[test]
+    fn wings_drawn_on_all_over_can_be_cut_to_shape() {
+        // Which is how they were made before, and with other tools
+        let mut document = Document::blank_cape(1);
+        document.add_pictures(vec![(filled(RED), 100), (filled(RED), 100)], true);
+        document.add_layer();
+        dot(&mut document, 45, 2, BLUE);
+        assert_eq!(document.problems(&document.flattened()), [Problem::BoxWings]);
+        document.fix(Problem::BoxWings);
+        for frame in document.frames() {
+            let picture = frame.flattened();
+            assert_eq!((picture[(40, 10)], picture[(45, 2)][3], picture[(30, 10)][3]), (RED, 0, 0));
+            assert_eq!(picture[(3, 3)], RED);
+        }
+        assert_eq!(document.problems(&document.flattened()), []);
     }
 
     #[test]

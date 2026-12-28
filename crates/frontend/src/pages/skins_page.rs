@@ -1,7 +1,10 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use crate::{
-    cape_library::{self, LastSaved, SkinOrCape},
+    cape_library::{self, FoundCape, LastSaved, SkinOrCape},
     component::{
         file_drop,
         player_model_widget::{OpenSkinEditor, PlayerModelWidget},
@@ -11,7 +14,7 @@ use crate::{
     entity::{DataEntities, account::AccountExt},
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
-    pages::{page::Page, skin_editor_page},
+    pages::{capes_page::add_dialog::show_found, page::Page, skin_editor_page},
     png_render_cache::ImageTransformation,
     skin_renderer::determine_skin_variant,
     skin_thumbnail_cache::SkinThumbnailCache,
@@ -72,12 +75,42 @@ pub struct SkinsPage {
     hovering_skin_idx: Option<usize>,
 }
 
+type SavedCape = std::io::Result<(String, Arc<str>)>;
+
+fn save_cape(folder: &Path, name: &str, png: &[u8]) -> SavedCape {
+    let destination = SkinDestination::New { name: name.into() };
+    cape_library::save(folder, png, &destination).map(|file| (name.to_owned(), file))
+}
+
+fn show_saved_cape(saved: SavedCape, window: &mut Window, cx: &mut App) {
+    let notification = match saved {
+        Ok((name, file)) => {
+            // They aren't on this page, so it has to say where they went
+            let show = move |_: &mut Notification, _: &mut Window, cx: &mut Context<Notification>| {
+                let file = file.clone();
+                Button::new("show-cape").label(t::skins::show_cape()).on_click(cx.listener(
+                    move |notification, _, window, cx| {
+                        notification.dismiss(window, cx);
+                        cx.set_global(LastSaved(Some(file.clone())));
+                        crate::root::switch_page(PageType::Capes, &[], window, cx);
+                    },
+                ))
+            };
+            Notification::success(t::capes::library::added(&name)).action(show).autohide(true)
+        },
+        Err(error) => Notification::error(t::skins::editor::save_failed(&error.to_string())).autohide(false),
+    };
+    window.push_notification(notification, cx);
+}
+
 /// What became of files that were dropped or picked.
 #[derive(Default)]
 struct AddedFiles {
     skins: Vec<(PathBuf, UniqueBytes)>,
     /// The name each was given and the file it's in.
-    capes: Vec<std::io::Result<(String, Arc<str>)>>,
+    capes: Vec<SavedCape>,
+    /// The only one there was, if that's a cape.
+    found_cape: Option<FoundCape>,
     /// Those that are neither.
     others: Vec<PathBuf>,
 }
@@ -140,19 +173,15 @@ impl SkinsPage {
     /// Adds skins to the library, and capes to the one on the capes page.
     fn add_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let folder = cape_library::folder(cx);
+        let is_alone = paths.len() == 1;
         let read = cx.background_executor().spawn(async move {
             let mut added = AddedFiles::default();
             for path in paths {
                 match SkinOrCape::read(&path) {
                     Some(SkinOrCape::Skin(skin)) => added.skins.push((path, skin)),
-                    Some(SkinOrCape::Cape(png)) => {
-                        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                        let destination = SkinDestination::New {
-                            name: name.as_str().into(),
-                        };
-                        let saved = cape_library::save(&folder, &png, &destination);
-                        added.capes.push(saved.map(|file| (name, file)));
-                    },
+                    // It's shown first
+                    Some(SkinOrCape::Cape(found)) if is_alone => added.found_cape = Some(found),
+                    Some(SkinOrCape::Cape(found)) => added.capes.push(save_cape(&folder, &found.name, &found.png)),
                     None => added.others.push(path),
                 }
             }
@@ -187,25 +216,14 @@ impl SkinsPage {
             window.push_notification(Notification::error(error).autohide(false), cx);
         }
 
+        if let Some(found) = added.found_cape {
+            let folder = cape_library::folder(cx);
+            show_found(found, window, cx, move |name, png, window, cx| {
+                show_saved_cape(save_cape(&folder, name, png), window, cx);
+            });
+        }
         for saved in added.capes {
-            let notification = match saved {
-                Ok((name, file)) => {
-                    // They aren't on this page, so it has to say where they went
-                    let show = move |_: &mut Notification, _: &mut Window, cx: &mut Context<Notification>| {
-                        let file = file.clone();
-                        Button::new("show-cape").label(t::skins::show_cape()).on_click(cx.listener(
-                            move |notification, _, window, cx| {
-                                notification.dismiss(window, cx);
-                                cx.set_global(LastSaved(Some(file.clone())));
-                                crate::root::switch_page(PageType::Capes, &[], window, cx);
-                            },
-                        ))
-                    };
-                    Notification::success(t::capes::library::added(&name)).action(show).autohide(true)
-                },
-                Err(error) => Notification::error(t::skins::editor::save_failed(&error.to_string())).autohide(false),
-            };
-            window.push_notification(notification, cx);
+            show_saved_cape(saved, window, cx);
         }
     }
 

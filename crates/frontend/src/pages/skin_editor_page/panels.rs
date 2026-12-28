@@ -701,6 +701,7 @@ impl SkinEditorPage {
                     Problem::HiddenBySlim(count) => (editor::checks::hidden_by_slim(count), editor::checks::remove()),
                     Problem::SeeThroughBody(count) => (editor::checks::see_through_body(count), editor::checks::fill()),
                     Problem::NoWings => (t::capes::editor::checks::no_wings().into(), t::capes::editor::checks::add()),
+                    Problem::BoxWings => (t::capes::editor::checks::box_wings().into(), t::capes::editor::checks::shape()),
                 };
                 h_flex()
                     .gap_3()

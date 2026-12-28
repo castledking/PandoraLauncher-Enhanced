@@ -7,10 +7,12 @@ kept as patches under patches/<crate>/ and put back here, along with the
 `.cargo-checksum.json` entries cargo checks the directory source against.
 """
 
+from __future__ import annotations
+
 import hashlib
 import json
 import pathlib
-import subprocess
+import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -21,22 +23,78 @@ def sha256(path: pathlib.Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def patch_targets(text: str) -> list[str]:
-    targets = []
-    for line in text.splitlines():
+# The line a hunk starts at, the lines it's for, and what they become
+Hunk = tuple[int, list[str], list[str]]
+
+
+def read_patch(patch: pathlib.Path) -> dict[str, list[Hunk]]:
+    """The hunks in a patch, by file."""
+    files = {}
+    hunks = None
+    lines = iter(patch.read_text(encoding="utf-8").split("\n"))
+    for line in lines:
         if line.startswith("+++ b/"):
-            targets.append(line[len("+++ b/") :].strip())
-    return targets
+            hunks = files.setdefault(line[len("+++ b/") :].strip(), [])
+        header = re.match(r"@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@", line)
+        if not header:
+            continue
+        old_count, new_count = (int(count or 1) for count in header.group(2, 3))
+        old, new = [], []
+        while len(old) < old_count or len(new) < new_count:
+            line = next(lines)
+            if line[:1] in ("-", " ", ""):
+                old.append(line[1:])
+            if line[:1] in ("+", " ", ""):
+                new.append(line[1:])
+        hunks.append((int(header.group(1)) - 1, old, new))
+    return files
 
 
-def run_patch(crate_dir: pathlib.Path, patch: pathlib.Path, *args: str) -> bool:
-    result = subprocess.run(
-        ["patch", "--quiet", "-p1", *args, "-i", str(patch)],
-        cwd=crate_dir,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    return result.returncode == 0
+def replace_hunks(lines: list[str], hunks: list[Hunk]) -> list[str] | None:
+    """The lines with every hunk applied, or None if one doesn't fit."""
+    result = list(lines)
+    after = 0
+    moved = 0
+    for start, old, new in hunks:
+        fits = [at for at in range(after, len(result) - len(old) + 1) if result[at : at + len(old)] == old]
+        if not fits:
+            return None
+        # Where the patch says, or as near to it as possible if lines were added above
+        at = min(fits, key=lambda at: abs(at - (start + moved)))
+        result[at : at + len(old)] = new
+        after = at + len(new)
+        moved = after - (start + len(old))
+    return result
+
+
+def patch_file(path: pathlib.Path, patches: list[tuple[pathlib.Path, list[Hunk]]]) -> None:
+    """Applies the patches for a file, whether or not it has some of them already.
+
+    Done here and not with `patch`, because that isn't the same program everywhere: asked whether a
+    patch is already applied, the one on macOS says yes either way, which left Mac builds without
+    any of these fixes.
+    """
+    if not path.is_file():
+        sys.exit(f"patched file {path} is missing")
+    before = path.read_bytes().decode("utf-8")
+    ending = "\r\n" if "\r\n" in before else "\n"
+    lines = before.split(ending)
+
+    # Those it has are taken out first, last one first, as later ones may build on earlier ones
+    for _, hunks in reversed(patches):
+        without = replace_hunks(lines, [(start, new, old) for start, old, new in hunks])
+        if without is not None:
+            lines = without
+
+    for patch, hunks in patches:
+        lines = replace_hunks(lines, hunks)
+        if lines is None:
+            # The upstream file moved
+            sys.exit(f"failed to apply {patch} to {path}")
+
+    after = ending.join(lines)
+    if after != before:
+        path.write_bytes(after.encode("utf-8"))
 
 
 patched_any = False
@@ -50,27 +108,21 @@ for patch_dir in sorted(p for p in PATCHES_DIR.iterdir() if p.is_dir()):
     if not crate_dir.is_dir():
         sys.exit(f"{crate_dir} is missing - run `cargo vendor` first")
 
-    targets = []
+    targets = {}
     for patch in patches:
-        patch_files = patch_targets(patch.read_text())
-        if not patch_files:
+        files = read_patch(patch)
+        if not files:
             sys.exit(f"{patch} lists no files")
-
-        # Already applied is fine; checked first so patch doesn't leave rejects behind
-        already = run_patch(crate_dir, patch, "--reverse", "--dry-run")
-        if not already and not run_patch(crate_dir, patch, "--forward"):
-            # Anything else means the upstream file moved.
-            sys.exit(f"failed to apply {patch}")
-
-        targets.extend(t for t in patch_files if t not in targets)
+        for target, hunks in files.items():
+            targets.setdefault(target, []).append((patch, hunks))
+    for target, file_patches in targets.items():
+        patch_file(crate_dir / target, file_patches)
 
     checksums = crate_dir / ".cargo-checksum.json"
     data = json.loads(checksums.read_text())
     changed = False
     for target in targets:
         path = crate_dir / target
-        if not path.is_file():
-            sys.exit(f"patched file {path} is missing")
         digest = sha256(path)
         if data["files"].get(target) != digest:
             data["files"][target] = digest

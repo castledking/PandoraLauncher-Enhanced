@@ -121,14 +121,24 @@ impl From<Cow<'_, [u8]>> for UniqueBytes {
 
 impl Drop for UniqueBytes {
     fn drop(&mut self) {
-        if self.0.inner().count.fetch_sub(1, Ordering::Release) != 1 {
+        let count = &self.0.inner().count;
+        let not_the_last = |count: usize| (count > 1).then(|| count - 1);
+        if count.fetch_update(Ordering::Release, Ordering::Relaxed, not_the_last).is_ok() {
+            return;
+        }
+
+        // The last one is given up with the set locked: `new` could otherwise still find these
+        // bytes there and hand them out while they're being freed
+        let mut set = UNIQUE.lock();
+        if count.fetch_sub(1, Ordering::Release) != 1 {
             return;
         }
 
         std::sync::atomic::fence(Ordering::Acquire);
 
-        let removed = UNIQUE.lock().remove(&self.0);
+        let removed = set.remove(&self.0);
         debug_assert!(removed);
+        drop(set);
 
         unsafe {
             let bytes = self.0.0.as_ptr() as *mut [u8] as *mut u8;
@@ -206,5 +216,30 @@ impl<'de> Visitor<'de> for UniqueBytesVisitor {
         E: serde::de::Error,
     {
         Ok(UniqueBytes::new(v))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Barrier;
+
+    use super::UniqueBytes;
+
+    #[test]
+    fn the_same_bytes_can_be_made_while_others_are_dropped() {
+        const THREADS: usize = 8;
+        let start = Barrier::new(THREADS);
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..50_000 {
+                        let bytes = UniqueBytes::new(b"the same on every thread");
+                        assert_eq!(&*bytes, b"the same on every thread");
+                        drop(bytes.clone());
+                    }
+                });
+            }
+        });
     }
 }

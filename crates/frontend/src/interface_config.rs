@@ -98,6 +98,9 @@ pub struct InterfaceConfig {
     pub workspace: WorkspaceNavigation,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub sidebar_width: f32,
+    /// How wide the settings' own sidebar was made. Without it, it's as wide as its layout has it.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub settings_sidebar_width: Option<f32>,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub show_sidebar_icons: bool,
     /// Whether the pages in the settings' own sidebar have icons.
@@ -795,6 +798,7 @@ impl Default for InterfaceConfig {
             main_page: Default::default(),
             page_path: Default::default(),
             sidebar_width: Default::default(),
+            settings_sidebar_width: None,
             workspace: Default::default(),
             show_sidebar_icons: true,
             show_settings_sidebar_icons: true,

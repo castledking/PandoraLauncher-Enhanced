@@ -248,6 +248,7 @@ impl Element for ResizePanel {
 
         window.on_mouse_event({
             let state = self.state.0.clone();
+            let panel_x = bounds.origin.x;
             move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase == DispatchPhase::Capture {
                     return;
@@ -258,7 +259,8 @@ impl Element for ResizePanel {
                     && !cx.has_active_drag()
                     && event.pressed_button == Some(MouseButton::Left)
                 {
-                    let raw_size = (event.position.x - drag_offset).round();
+                    // The panel may have something on its left, as the settings do in the main window
+                    let raw_size = (event.position.x - drag_offset - panel_x).round();
 
                     if let Some((dead_min, dead_max)) = state.drag_deadzone {
                         if raw_size >= dead_min && raw_size <= dead_max {

@@ -1,29 +1,22 @@
 use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 
-use bridge::{
-    content_label::{global_content_keys, modpack_file_source},
-    instance::{ContentFolder, ContentSummary, ContentType, InstanceID, ModpackFilePath},
-};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Sizable,
+    ActiveTheme, Sizable, Size,
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt, DropdownMenu},
     v_flex,
 };
-use schema::{
-    content::ContentSource,
-    content_label::{ContentLabel, ContentLabelEdit, GlobalContentLabel, edit_global_label},
-};
+use schema::content_label::{ContentLabel, ContentLabelEdit, GlobalContentLabel, edit_global_label};
 
 use crate::{
-    component::content_label::{self, LabelMenu, LabelTarget},
-    entity::{
-        DataEntities,
-        instance::{InstanceAddedEvent, InstanceRemovedEvent},
+    component::{
+        content_label::{self, LabelMenu, LabelTarget},
+        installed_in::{self, InstalledIn, ObservedContent},
     },
+    entity::DataEntities,
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage},
@@ -66,10 +59,21 @@ pub(super) fn items(data: &DataEntities, window: &mut Window, cx: &mut App) -> [
     ]
 }
 
+const ROW_HEIGHT: Pixels = px(80.0);
+
+/// Content with the label it has, or could have, and where it's installed.
+struct LabelRow {
+    label: GlobalContentLabel,
+    places: Rc<[InstalledIn]>,
+}
+
 struct GlobalLabels {
     data: DataEntities,
     search: Entity<InputState>,
-    observed: BTreeMap<InstanceID, Vec<Subscription>>,
+    observed: ObservedContent,
+    /// The labels that `rows` were put together with.
+    saved: Vec<GlobalContentLabel>,
+    rows: Rc<[Rc<LabelRow>]>,
 }
 
 impl GlobalLabels {
@@ -81,114 +85,79 @@ impl GlobalLabels {
             }
         })
         .detach();
-        cx.subscribe(&data.instances, |_, _, _: &InstanceAddedEvent, cx| cx.notify()).detach();
-        cx.subscribe(&data.instances, |_, _, _: &InstanceRemovedEvent, cx| cx.notify()).detach();
         Self {
             data,
             search,
-            observed: BTreeMap::new(),
+            observed: ObservedContent::default(),
+            saved: Vec::new(),
+            rows: Rc::new([]),
         }
     }
 
-    fn candidates(&mut self, cx: &mut Context<Self>) -> Vec<GlobalContentLabel> {
+    /// All content there is a label for or could be one for. Only put together again once something
+    /// has changed, as this goes through everything that's installed.
+    fn rows(&mut self, cx: &mut Context<Self>) -> Rc<[Rc<LabelRow>]> {
+        let changed = self.observed.follow(&self.data.instances, cx);
+        let saved = &InterfaceConfig::get(cx).global_content_labels;
+        if changed || self.saved != *saved {
+            self.saved = saved.clone();
+            self.rows = self.candidates(cx).into_iter().map(Rc::new).collect();
+        }
+        self.rows.clone()
+    }
+
+    fn candidates(&self, cx: &App) -> Vec<LabelRow> {
         // Begin with saved assignments so they remain editable even after their last installation
         // is removed. Installed versions are then folded into one row per content identity.
-        let mut rows = InterfaceConfig::get(cx).global_content_labels.clone();
+        let mut rows = self.saved.clone();
         let mut identities: BTreeMap<Arc<str>, usize> = rows
             .iter()
             .enumerate()
             .flat_map(|(index, row)| row.keys.iter().cloned().map(move |key| (key, index)))
             .collect();
-        let mut add =
-            |folder: ContentFolder, source: &ContentSource, summary: Option<&ContentSummary>, filename: &str| {
-                let keys = global_content_keys(folder, source, summary, filename);
-                let index = keys.iter().find_map(|key| identities.get(key).copied()).unwrap_or_else(|| {
-                    rows.push(GlobalContentLabel {
-                        keys: Vec::new(),
-                        name: summary.and_then(|summary| summary.name.clone()).unwrap_or_else(|| {
-                            filename
-                                .strip_suffix(".disabled")
-                                .unwrap_or(filename)
-                                .rsplit('/')
-                                .next()
-                                .unwrap_or(filename)
-                                .into()
-                        }),
-                        label: ContentLabel::default(),
-                    });
-                    rows.len() - 1
+        let mut places = vec![Vec::<InstalledIn>::new(); rows.len()];
+        installed_in::for_each_content(&self.data.instances, cx, |installed| {
+            let keys = installed.keys();
+            let index = keys.iter().find_map(|key| identities.get(key).copied()).unwrap_or_else(|| {
+                rows.push(GlobalContentLabel {
+                    keys: Vec::new(),
+                    name: installed.summary.and_then(|summary| summary.name.clone()).unwrap_or_else(|| {
+                        let filename = installed.filename.strip_suffix(".disabled").unwrap_or(&installed.filename);
+                        filename.rsplit('/').next().unwrap_or(filename).into()
+                    }),
+                    label: ContentLabel::default(),
                 });
-                for key in keys {
-                    identities.insert(key.clone(), index);
-                    if !rows[index].keys.contains(&key) {
-                        rows[index].keys.push(key);
-                    }
-                }
-            };
-
-        let instances = self.data.instances.read(cx).entries.clone();
-        self.observed.retain(|id, _| instances.contains_key(id));
-        for (id, entity) in instances {
-            let instance = entity.read(cx).clone();
-            self.observed.entry(id).or_insert_with(|| {
-                let mut subscriptions = vec![cx.observe(&entity, |_, _, cx| cx.notify())];
-                for (_, content) in &instance.content {
-                    subscriptions.push(cx.observe(content, |_, _, cx| cx.notify()));
-                }
-                subscriptions
+                places.push(Vec::new());
+                rows.len() - 1
             });
-            instance.content_states.observe_all();
-            for (folder, content) in &instance.content {
-                let Some(content) = content.read(cx) else {
-                    continue;
-                };
-                for item in content.iter() {
-                    let summary = &item.content_summary;
-                    let files = match &summary.extra {
-                        ContentType::ModrinthModpack { files, .. } => files,
-                        ContentType::CurseforgeModpack {
-                            files, unknown_files, ..
-                        } => {
-                            for file in unknown_files.iter() {
-                                add(
-                                    ContentFolder::Mods,
-                                    &ContentSource::CurseforgeProject {
-                                        project_id: file.project_id,
-                                    },
-                                    None,
-                                    &t::instance::content::file_id(file.file_id),
-                                );
-                            }
-                            files
-                        },
-                        _ => {
-                            add(folder, &item.content_source, Some(summary), &item.filename);
-                            continue;
-                        },
-                    };
-                    for file in files.iter() {
-                        let path = match &file.path {
-                            ModpackFilePath::Path(safe_path) => Some(safe_path.as_str()),
-                            ModpackFilePath::Filename(_) => None,
-                        };
-                        let folder = match path.map(|path| path.split('/').next().unwrap_or_default()) {
-                            Some("mods") | None => ContentFolder::Mods,
-                            Some("resourcepacks") => ContentFolder::ResourcePacks,
-                            Some("shaderpacks") => ContentFolder::Shaders,
-                            Some("plugins") => ContentFolder::Plugins,
-                            Some("datapacks") => ContentFolder::Datapacks,
-                            _ => continue,
-                        };
-                        add(folder, &modpack_file_source(summary, file), file.summary.as_deref(), file.path.as_str());
-                    }
+            places[index].extend(installed.place());
+            for key in keys {
+                identities.insert(key.clone(), index);
+                if !rows[index].keys.contains(&key) {
+                    rows[index].keys.push(key);
                 }
             }
-        }
-        rows.sort_by(|a, b| lexical_sort::natural_lexical_cmp(&a.name, &b.name).then_with(|| a.keys.cmp(&b.keys)));
+        });
+        let mut rows = rows
+            .into_iter()
+            .zip(places)
+            .map(|(label, mut places)| {
+                installed_in::sort_places(&mut places);
+                LabelRow {
+                    label,
+                    places: places.into(),
+                }
+            })
+            .collect::<Vec<_>>();
+        rows.sort_by(|a, b| {
+            let (a, b) = (&a.label, &b.label);
+            lexical_sort::natural_lexical_cmp(&a.name, &b.name).then_with(|| a.keys.cmp(&b.keys))
+        });
         rows
     }
 
-    fn render_row(&self, index: usize, row: &GlobalContentLabel, cx: &App) -> impl IntoElement {
+    fn render_row(&self, index: usize, row: &LabelRow, cx: &App) -> impl IntoElement {
+        let LabelRow { label: row, places } = row;
         let config = InterfaceConfig::get(cx);
         // Without a category of its own, the content keeps the one its tags give it
         let automatic = content_label::automatic_category_for_global_keys(&row.keys, cx);
@@ -228,7 +197,7 @@ impl GlobalLabels {
         let subtitle = format!("{folder} · {kind}: {}", identity.get(2).copied().unwrap_or_default());
         let mut row_element = h_flex()
             .id(("global-label", index))
-            .h(px(62.))
+            .h(ROW_HEIGHT)
             .w_full()
             .gap_2()
             .px_2()
@@ -239,7 +208,14 @@ impl GlobalLabels {
                     .flex_1()
                     .min_w_0()
                     .child(div().truncate().child(SharedString::from(row.name.clone())))
-                    .child(div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(subtitle)),
+                    .child(div().truncate().text_xs().text_color(cx.theme().muted_foreground).child(subtitle))
+                    .child(installed_in::button(
+                        ("global-label-installed-in", index),
+                        places.clone(),
+                        self.data.instances.clone(),
+                        Size::XSmall,
+                        cx,
+                    )),
             )
             .when(from_tags, |this| {
                 this.child(
@@ -303,10 +279,12 @@ impl Render for GlobalLabels {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let rows: Rc<[_]> = self
-            .candidates(cx)
-            .into_iter()
+            .rows(cx)
+            .iter()
             .filter(|row| {
+                let LabelRow { label: row, places } = &***row;
                 query.is_empty()
+                    || places.iter().any(|place| place.name.to_lowercase().contains(&query))
                     || row.name.to_lowercase().contains(&query)
                     || row.keys.iter().any(|key| key.to_lowercase().contains(&query))
                     || (if row.label.category.is_some() || row.label.category_override {
@@ -316,6 +294,7 @@ impl Render for GlobalLabels {
                     })
                     .is_some_and(|category| content_label::category_name(&category).to_lowercase().contains(&query))
             })
+            .cloned()
             .collect();
         let count = rows.len();
         v_flex()
@@ -346,7 +325,7 @@ impl Render for GlobalLabels {
                         }),
                     )
                     .w_full()
-                    .h(px((count.min(7) as f32) * 62.)),
+                    .h(ROW_HEIGHT * count.min(7) as f32),
                 )
             })
     }

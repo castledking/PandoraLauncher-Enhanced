@@ -1847,6 +1847,19 @@ impl BackendState {
                     _ = channel.send(backend.storage_usage().await);
                 });
             },
+            MessageToBackend::GetDownloads { channel } => {
+                let backend = self.clone();
+                tokio::task::spawn(async move {
+                    _ = channel.send(backend.downloads().await);
+                });
+            },
+            MessageToBackend::DeleteDownload { hash, channel } => {
+                let backend = self.clone();
+                tokio::task::spawn(async move {
+                    let freed = backend.delete_download(hash).await;
+                    _ = channel.send(freed.map_err(|error| error.to_string().into()));
+                });
+            },
             MessageToBackend::ClearUnusedContent { channel } => {
                 let backend = self.clone();
                 tokio::task::spawn(async move {

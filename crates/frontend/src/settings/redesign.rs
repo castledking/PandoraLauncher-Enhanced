@@ -21,6 +21,7 @@ use crate::{
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     settings::{RenderedWidget, SettingPage, SettingsRoot},
+    ui::PageType,
 };
 
 /// Past this, a switch ends up too far from its title to tell which one it belongs to.
@@ -214,7 +215,7 @@ impl SettingsRoot {
                             .cursor_pointer()
                             .hover(|this| this.text_color(cx.theme().foreground))
                             .child(version)
-                            .on_click(move |_, window, cx| Self::open_changelog(embedded, window, cx)),
+                            .on_click(|_, window, cx| crate::root::open_page(PageType::Changelog, &[], window, cx)),
                     )
                     .child(div().flex_1())
                     .child(system_name()),

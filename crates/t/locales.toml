@@ -4844,6 +4844,21 @@ ru = "Синхронизировать папку Litematic (schematic)"
 fr = "Synchroniser le dossier Litematic (schémas)"
 it = "Sincronizza la cartella Litematic (schematic)"
 
+[instance.content.installed_in.none]
+en = "Not installed"
+[instance.content.installed_in.one]
+en = "Installed in ${name: &str}"
+[instance.content.installed_in.two]
+en = "Installed in ${first: &str} and ${second: &str}"
+[instance.content.installed_in.three]
+en = "Installed in ${first: &str}, ${second: &str} and ${third: &str}"
+[instance.content.installed_in.more]
+en = "Installed in ${first: &str}, ${second: &str} and ${count: usize} more"
+[instance.content.installed_in.from_modpack]
+en = "from ${modpack: &str}"
+[instance.content.installed_in.disabled]
+en = "disabled"
+
 [settings.content_labels]
 en = "Content Labels"
 [settings.content_labels.global]
@@ -4857,7 +4872,7 @@ en = "Put content from Modrinth or CurseForge in a category by the site's tags f
 [settings.content_labels.from_tags]
 en = "From tags"
 [settings.content_labels.search]
-en = "Search installed content or saved assignments…"
+en = "Search by name, category or instance…"
 [settings.content_labels.fallback_hint]
 en = "Project and mod IDs match across versions. Manual files without an ID match by name or exact filename."
 [settings.content_labels.empty]
@@ -5684,6 +5699,42 @@ en = "Shared"
 en = "Unused"
 [settings.resources.game]
 en = "Minecraft and Java"
+[settings.resources.show_downloads]
+en = "Show downloads"
+[settings.resources.downloads_list.title]
+en = "Downloaded content"
+[settings.resources.downloads_list.loading]
+en = "Looking through your downloads…"
+[settings.resources.downloads_list.search]
+en = "Search by name, author, type or instance…"
+[settings.resources.downloads_list.all]
+en = "All"
+[settings.resources.downloads_list.count]
+en = "${count: usize} files, ${size: &str}"
+[settings.resources.downloads_list.empty]
+en = "No downloads here"
+[settings.resources.downloads_list.largest]
+en = "Largest first"
+[settings.resources.downloads_list.newest]
+en = "Newest first"
+[settings.resources.downloads_list.name]
+en = "By name"
+[settings.resources.downloads_list.delete]
+en = "Delete this download"
+[settings.resources.downloads_list.unnamed]
+en = "Unnamed file ${hash: &str}"
+[settings.resources.downloads_list.kind_mod]
+en = "Mod"
+[settings.resources.downloads_list.kind_plugin]
+en = "Plugin"
+[settings.resources.downloads_list.kind_modpack]
+en = "Modpack"
+[settings.resources.downloads_list.kind_resourcepack]
+en = "Resource pack"
+[settings.resources.downloads_list.kind_shader]
+en = "Shader pack"
+[settings.resources.downloads_list.kind_datapack]
+en = "Datapack"
 [settings.resources.clear_unused]
 en = "Clear unused"
 [settings.resources.clear_unused_title]

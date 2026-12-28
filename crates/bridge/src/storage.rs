@@ -1,3 +1,9 @@
+use std::{sync::Arc, time::SystemTime};
+
+use schema::content::ContentSource;
+
+use crate::instance::{ContentFolder, ContentSummary, InstanceID};
+
 /// What the launcher's own folders take up, in bytes.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct StorageUsage {
@@ -15,6 +21,29 @@ impl StorageUsage {
     pub fn total(&self) -> u64 {
         self.unique + self.shared + self.unused + self.game
     }
+}
+
+/// A mod, pack or other content that was downloaded, which the launcher keeps a copy of.
+#[derive(Debug, Clone)]
+pub struct Download {
+    pub hash: [u8; 20],
+    pub size: u64,
+    pub downloaded: SystemTime,
+    pub summary: Arc<ContentSummary>,
+    pub source: ContentSource,
+    /// What an instance that uses it calls the file, as the launcher's own copy has no name.
+    pub filename: Option<Arc<str>>,
+    pub used_by: Arc<[DownloadUse]>,
+}
+
+/// An instance or server that uses a download, and through which of its files.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DownloadUse {
+    pub instance: InstanceID,
+    pub folder: ContentFolder,
+    /// The download itself, or the modpack that brings it.
+    pub filename: Arc<str>,
+    pub in_modpack: bool,
 }
 
 /// `bytes` in the largest unit that keeps it at 1 or more, such as `1.5 GiB`.

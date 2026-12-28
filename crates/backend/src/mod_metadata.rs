@@ -482,6 +482,24 @@ impl ModMetadataManager {
         self.get_file(&mut file, metadata, path.extension())
     }
 
+    /// What a file in the content library is. It's named after its hash, so there's no need to read
+    /// all of it to work that out.
+    pub fn get_library_file(self: &Arc<Self>, hash: [u8; 20], path: &Path) -> Arc<ContentSummary> {
+        if let Some(summary) = self.by_hash.read().get(&hash) {
+            return summary.clone();
+        }
+        let Ok(file) = std::fs::File::open(path) else {
+            return UNKNOWN_CONTENT_SUMMARY.clone();
+        };
+        let filesize = file.metadata().ok().map(|metadata| metadata.len());
+        let summary = self.load_mod_summary(hash, filesize, &file, path.extension(), true);
+        // A file that can't be read may be damaged, which says nothing about what has this hash
+        if !ContentSummary::is_unknown(&summary) {
+            self.put(hash, summary.clone());
+        }
+        summary
+    }
+
     pub fn get_file(
         self: &Arc<Self>,
         file: &mut std::fs::File,

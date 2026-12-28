@@ -29,7 +29,7 @@ use strum::IntoEnumIterator;
 use ustr::Ustr;
 
 use crate::{
-    component::error_alert::ErrorAlert,
+    component::{error_alert::ErrorAlert, installed_in::ProjectPlaces},
     entity::{
         DataEntities,
         instance::ContentStates,
@@ -55,6 +55,7 @@ pub struct CurseforgeProjectPage {
     /// button can offer an update or a reinstall instead.
     installed: enum_map::EnumMap<ContentFolder, Vec<InstalledContent>>,
     content_states: Option<ContentStates>,
+    places: ProjectPlaces,
     _retry_tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -78,6 +79,7 @@ impl CurseforgeProjectPage {
             can_install_latest: false,
             installed: Default::default(),
             content_states: None,
+            places: ProjectPlaces::default(),
             _retry_tasks: Vec::new(),
             _subscriptions: Vec::new(),
         };
@@ -299,6 +301,11 @@ impl Render for CurseforgeProjectPage {
             })
             .children(loaders(&project).into_iter().map(|loader| div().child(loader)));
 
+        let source = ContentSource::CurseforgeProject {
+            project_id: self.project_id,
+        };
+        let places = self.places.render(&source, &self.data.instances, cx);
+
         let has_gallery = !project.screenshots.is_empty();
         let active_tab = if has_gallery { self.active_tab } else { 0 };
         let tabs = TabBar::new("content_tabs")
@@ -381,6 +388,7 @@ impl Render for CurseforgeProjectPage {
             )
             .child(links)
             .child(info)
+            .children(places)
             .child(tabs)
             .child(body)
             .into_any_element()

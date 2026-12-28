@@ -10,6 +10,7 @@ pub mod generic_title_bar;
 pub mod glass;
 pub mod horizontal_sections;
 pub mod hytale_model;
+pub mod installed_in;
 pub mod instance_dropdown;
 pub(crate) mod instance_identity;
 pub mod instance_list;

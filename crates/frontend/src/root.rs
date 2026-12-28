@@ -8,12 +8,12 @@ use parking_lot::Mutex;
 use bridge::{
     handle::BackendHandle,
     install::ContentInstall,
-    instance::{InstanceContentID, InstanceID, InstanceStatus},
+    instance::{ContentFolder, InstanceContentID, InstanceID, InstanceStatus},
     message::{GameOutputMsg, MessageToBackend, QuickPlayLaunch},
     modal_action::ModalAction,
 };
 use gpui::{prelude::*, *};
-use gpui_component::{ActiveTheme, Root, Theme, scroll::ScrollableElement, v_flex};
+use gpui_component::{ActiveTheme, Root, Theme, WindowExt, scroll::ScrollableElement, v_flex};
 use rustc_hash::FxHashSet;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -21,9 +21,10 @@ use crate::{
     Backwards, CloseWindow, Forwards, OpenSettings, clear_game_output_window,
     component::{
         background_media::{BackgroundSlot, background_media},
+        file_drop::set_pending_reveal,
         glass::behind_glass,
     },
-    entity::DataEntities,
+    entity::{DataEntities, instance::InstanceEntries},
     game_output::{GameOutput, GameOutputRoot, GameOutputTarget},
     get_game_output_window,
     interface_config::{InterfaceConfig, LiveGameOutputDisplay},
@@ -503,9 +504,40 @@ pub fn upload_log_file(path: Arc<Path>, backend_handle: &BackendHandle, window: 
     modals::generic::show_modal(window, cx, title, t::instance::logs::upload::error().into(), modal_action);
 }
 
+/// The page of an instance or server that has its content in `folder`, along with the page that leads
+/// there. Once it's open, it scrolls to the files with these names and highlights them.
+pub fn installed_content_page(
+    instances: &Entity<InstanceEntries>,
+    id: InstanceID,
+    folder: ContentFolder,
+    filenames: Arc<[Arc<str>]>,
+    cx: &mut App,
+) -> Option<(PageType, PageType)> {
+    let entry = instances.read(cx).entries.get(&id)?.read(cx);
+    let (name, is_server) = (entry.name.clone(), entry.configuration.server.is_some());
+    set_pending_reveal(id, folder, filenames, cx);
+    if is_server {
+        return Some((PageType::ServerPage { name }, PageType::Servers));
+    }
+
+    InterfaceConfig::get_mut(cx).instance_subpage = match folder {
+        ContentFolder::Mods | ContentFolder::Plugins => InstanceSubpageType::Mods,
+        ContentFolder::ResourcePacks => InstanceSubpageType::ResourcePacks,
+        ContentFolder::Shaders => InstanceSubpageType::Shaders,
+        ContentFolder::Datapacks => InstanceSubpageType::Datapacks,
+    };
+    Some((PageType::InstancePage { name }, PageType::Instances))
+}
+
+/// Whether this is the window with the launcher's pages, rather than one beside it.
+pub fn is_main_window(window: &Window, cx: &App) -> bool {
+    let root = window.root::<Root>().flatten();
+    root.is_some_and(|root| root.read(cx).view().clone().downcast::<LauncherRoot>().is_ok())
+}
+
 /// Shows `page` in the main window and brings the window to the front, for windows beside it, such
 /// as the settings, that lead to one of its pages.
-pub fn show_in_main_window(page: PageType, cx: &mut App) {
+pub fn show_in_main_window(page: PageType, breadcrumbs: &[PageType], cx: &mut App) {
     let main_window = cx.windows().into_iter().find_map(|window| {
         let root = window.downcast::<Root>()?;
         root.read(cx).ok()?.view().clone().downcast::<LauncherRoot>().ok()?;
@@ -513,9 +545,29 @@ pub fn show_in_main_window(page: PageType, cx: &mut App) {
     });
     if let Some(main_window) = main_window {
         _ = main_window.update(cx, |_, window, cx| {
-            switch_page(page, &[], window, cx);
+            switch_page(page, breadcrumbs, window, cx);
+            // It may have been on that page already, but with something else to show there
+            window.refresh();
             window.activate_window();
         });
+    }
+}
+
+/// Goes to `page` from any of the launcher's windows, leaving the one this is called for if that's
+/// not the main one.
+pub fn open_page(page: PageType, breadcrumbs: &[PageType], window: &mut Window, cx: &mut App) {
+    if is_main_window(window, cx) {
+        // Deferred, as this may come from a page that's in the middle of being updated
+        let breadcrumbs = breadcrumbs.to_vec();
+        window.defer(cx, move |window, cx| {
+            window.close_all_dialogs(cx);
+            switch_page(page, &breadcrumbs, window, cx);
+        });
+    } else {
+        show_in_main_window(page, breadcrumbs, cx);
+        // Some window managers won't bring the main window forward when asked, and this one
+        // would be in front of the page.
+        window.remove_window();
     }
 }
 

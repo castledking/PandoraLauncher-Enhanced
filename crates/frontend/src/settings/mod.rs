@@ -68,6 +68,20 @@ pub struct SettingsRoot {
     _java_runtimes_task: Task<()>,
 }
 
+/// The width of the sidebar in one of the layouts, which stays as the user leaves it.
+fn sidebar_state(default: f32, range: std::ops::RangeInclusive<f32>, cx: &App) -> ResizePanelState {
+    let width = InterfaceConfig::get(cx)
+        .settings_sidebar_width
+        .filter(|width| width.is_finite())
+        .unwrap_or(default)
+        .clamp(*range.start(), *range.end());
+    ResizePanelState::new(px(width), px(*range.start()), px(*range.end()))
+        .fixed_width()
+        .on_resize(|width, _, cx| {
+            InterfaceConfig::get_mut(cx).settings_sidebar_width = Some(width.as_f32());
+        })
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum OnReceiveBackendConfig {
     DoNothing,
@@ -95,8 +109,8 @@ impl SettingsRoot {
             use_custom_titlebar: crate::root::should_render_custom_titlebar(),
             embedded,
             redesigned: !InterfaceConfig::get(cx).workspace.classic_look,
-            sidebar_state: ResizePanelState::new(px(175.0), px(150.0), px(225.0)),
-            redesign_sidebar_state: ResizePanelState::new(px(210.0), px(180.0), px(280.0)),
+            sidebar_state: sidebar_state(175.0, 150.0..=225.0, cx),
+            redesign_sidebar_state: sidebar_state(210.0, 180.0..=280.0, cx),
             group_list_state: ListState::new(0, ListAlignment::Top, px(100.)),
             descriptions_visible: InterfaceConfig::get(cx).show_settings_descriptions,
             backend_handle: data.backend_handle.clone(),
@@ -323,25 +337,6 @@ impl Render for SettingsRoot {
 }
 
 impl SettingsRoot {
-    /// Goes to the changelog, which only the main window has.
-    fn open_changelog(embedded: bool, window: &mut Window, cx: &mut App) {
-        Self::open_page(PageType::Changelog, embedded, window, cx);
-    }
-
-    /// Leaves the settings for another page of the launcher.
-    fn open_page(page: PageType, embedded: bool, window: &mut Window, cx: &mut App) {
-        if embedded {
-            // Defer routing because this click comes from Settings, a child entity of LauncherUI,
-            // which owns the page switch.
-            window.defer(cx, |window, cx| crate::root::switch_page(page, &[], window, cx));
-        } else {
-            crate::root::show_in_main_window(page, cx);
-            // Some window managers won't bring the main window forward when asked, and this one
-            // would be in front of the page.
-            window.remove_window();
-        }
-    }
-
     fn close(embedded: bool, window: &mut Window, cx: &mut App) {
         if embedded {
             // Settings is a page in the main window's history, so this returns to whatever was open
@@ -384,10 +379,7 @@ impl SettingsRoot {
                             .underline()
                             .cursor_pointer()
                             .child(version)
-                            .on_click({
-                                let embedded = self.embedded;
-                                move |_, window, cx| Self::open_changelog(embedded, window, cx)
-                            }),
+                            .on_click(|_, window, cx| crate::root::open_page(PageType::Changelog, &[], window, cx)),
                     )
                     .child(div().flex_1())
                     .child(

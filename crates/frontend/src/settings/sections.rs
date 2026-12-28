@@ -10,8 +10,8 @@ use crate::{
     icon::PandoraIcon,
     interface_config::LiveGameOutputDisplay,
     settings::{
-        SettingGroup, SettingItem, SettingItemWidget, SettingPage, SettingsRoot, appearance, content_labels, games,
-        general, hooks, java, network, resources, servers, troubleshooting,
+        SettingGroup, SettingItem, SettingItemWidget, SettingPage, appearance, content_labels, games, general, hooks,
+        java, network, resources, servers, troubleshooting,
     },
     ui::PageType,
 };
@@ -249,13 +249,11 @@ fn syncing_item() -> SettingItem {
     SettingItem {
         title: t::instance::sync::label,
         description: t::settings::pages::syncing_desc,
-        widget: SettingItemWidget::Any(Rc::new(|_, cx| {
+        widget: SettingItemWidget::Any(Rc::new(|_, _| {
             Button::new("open-syncing")
                 .icon(PandoraIcon::RefreshCcw)
                 .label(t::settings::pages::open_syncing())
-                .on_click(cx.listener(|root, _, window, cx| {
-                    SettingsRoot::open_page(PageType::Syncing, root.embedded, window, cx);
-                }))
+                .on_click(|_, window, cx| crate::root::open_page(PageType::Syncing, &[], window, cx))
                 .into_any_element()
         })),
         ..Default::default()

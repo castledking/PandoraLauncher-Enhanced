@@ -49,7 +49,7 @@ use crate::{
     modal_action::ModalAction,
     notify_signal::KeepAliveNotifySignalHandle,
     server_sync::ServerSyncPlan,
-    storage::StorageUsage,
+    storage::{Download, StorageUsage},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -399,6 +399,15 @@ pub enum MessageToBackend {
     },
     GetStorageUsage {
         channel: tokio::sync::oneshot::Sender<StorageUsage>,
+    },
+    /// Lists the content the launcher keeps a copy of, and which instances use it.
+    GetDownloads {
+        channel: tokio::sync::oneshot::Sender<Arc<[Download]>>,
+    },
+    /// Deletes one download, unless an instance uses it. Answers with how many bytes that freed.
+    DeleteDownload {
+        hash: [u8; 20],
+        channel: tokio::sync::oneshot::Sender<Result<u64, Arc<str>>>,
     },
     /// Deletes the downloads that no instance uses. Answers with how many bytes that freed.
     ClearUnusedContent {

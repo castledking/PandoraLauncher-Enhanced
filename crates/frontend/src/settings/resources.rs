@@ -3,7 +3,6 @@
 use std::{ops::RangeInclusive, rc::Rc, sync::Arc};
 
 use bridge::{
-    handle::BackendHandle,
     message::MessageToBackend,
     storage::{StorageUsage, format_size},
 };
@@ -25,6 +24,7 @@ use crate::{
     FrontendDirectories,
     entity::DataEntities,
     icon::PandoraIcon,
+    modals::downloaded_content::{self, Shown},
     settings::{SettingGroup, SettingItem, SettingItemWidget, files},
 };
 
@@ -34,7 +34,7 @@ const DEFAULT_KEEP_UNUSED_GIB: u32 = 10;
 pub(super) fn groups(data: &DataEntities, cx: &mut App) -> Vec<SettingGroup> {
     use t::settings::resources;
 
-    let storage = cx.new(|_| StorageView::new(data.backend_handle.clone()));
+    let storage = cx.new(|_| StorageView::new(data.clone()));
     vec![
         SettingGroup::new(
             Some(resources::storage),
@@ -245,16 +245,16 @@ fn keep_unused_input() -> SettingItemWidget {
 
 /// The bar of what's on the disk, and the button that clears what nothing uses.
 struct StorageView {
-    backend_handle: BackendHandle,
+    data: DataEntities,
     usage: Option<StorageUsage>,
     /// Looking through the folders, or clearing them. Only one of these runs at a time.
     task: Option<Task<()>>,
 }
 
 impl StorageView {
-    fn new(backend_handle: BackendHandle) -> Self {
+    fn new(data: DataEntities) -> Self {
         Self {
-            backend_handle,
+            data,
             usage: None,
             task: None,
         }
@@ -262,7 +262,7 @@ impl StorageView {
 
     fn measure(&mut self, cx: &mut Context<Self>) {
         let (channel, usage) = tokio::sync::oneshot::channel();
-        self.backend_handle.send(MessageToBackend::GetStorageUsage { channel });
+        self.data.backend_handle.send(MessageToBackend::GetStorageUsage { channel });
         self.task = Some(cx.spawn(async move |this, cx| {
             let usage = usage.await;
             _ = this.update(cx, |this, cx| {
@@ -277,7 +277,7 @@ impl StorageView {
 
     fn clear_unused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (channel, freed) = tokio::sync::oneshot::channel::<Result<u64, Arc<str>>>();
-        self.backend_handle.send(MessageToBackend::ClearUnusedContent { channel });
+        self.data.backend_handle.send(MessageToBackend::ClearUnusedContent { channel });
         self.task = Some(cx.spawn_in(window, async move |this, cx| {
             let freed = freed.await;
             _ = this.update_in(cx, |this, window, cx| {
@@ -293,6 +293,12 @@ impl StorageView {
             });
         }));
         cx.notify();
+    }
+
+    fn show_downloads(&self, shown: Shown, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.weak_entity();
+        let on_deleted = move |cx: &mut App| _ = this.update(cx, |this, cx| this.measure(cx));
+        downloaded_content::open(self.data.clone(), shown, on_deleted, window, cx);
     }
 
     fn ask_to_clear(&self, unused: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -346,10 +352,10 @@ impl Render for StorageView {
 
         let total = usage.total();
         let parts = [
-            (resources::unique(), usage.unique, cx.theme().blue),
-            (resources::shared(), usage.shared, cx.theme().green),
-            (resources::unused(), usage.unused, cx.theme().yellow),
-            (resources::game(), usage.game, cx.theme().magenta),
+            (resources::unique(), usage.unique, cx.theme().blue, Some(Shown::UsedOnce)),
+            (resources::shared(), usage.shared, cx.theme().green, Some(Shown::Shared)),
+            (resources::unused(), usage.unused, cx.theme().yellow, Some(Shown::Unused)),
+            (resources::game(), usage.game, cx.theme().magenta, None),
         ];
 
         v_flex()
@@ -371,6 +377,14 @@ impl Render for StorageView {
                                     .on_click(cx.listener(|this, _, _, cx| this.measure(cx))),
                             )
                             .child(
+                                Button::new("show-downloads")
+                                    .icon(PandoraIcon::ArrowDownToLine)
+                                    .label(resources::show_downloads())
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.show_downloads(Shown::All, window, cx);
+                                    })),
+                            )
+                            .child(
                                 Button::new("clear-unused")
                                     .danger()
                                     .icon(PandoraIcon::Trash2)
@@ -390,8 +404,14 @@ impl Render for StorageView {
                     .rounded_full()
                     .overflow_hidden()
                     .bg(cx.theme().muted)
-                    .children(parts.iter().filter(|(_, bytes, _)| *bytes > 0).map(|(_, bytes, color)| {
+                    .children(parts.iter().filter(|(_, bytes, ..)| *bytes > 0).map(|(name, bytes, color, shown)| {
                         div()
+                            .id(*name)
+                            .when_some(*shown, |this, shown| {
+                                this.cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+                                    this.show_downloads(shown, window, cx);
+                                }))
+                            })
                             .h_full()
                             // However small a part is, it's there to be seen
                             .min_w(px(4.0))
@@ -400,9 +420,17 @@ impl Render for StorageView {
                     })),
             )
             .child(h_flex().flex_wrap().gap_x_5().gap_y_1().text_sm().children(parts.iter().map(
-                |(name, bytes, color)| {
+                |(name, bytes, color, shown)| {
                     h_flex()
+                        .id(SharedString::from(format!("legend-{name}")))
                         .gap_1p5()
+                        .when_some(*shown, |this, shown| {
+                            this.cursor_pointer().hover(|this| this.underline()).on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.show_downloads(shown, window, cx);
+                                },
+                            ))
+                        })
                         .child(div().size(px(8.0)).rounded_full().bg(*color))
                         .child(*name)
                         .child(div().text_color(cx.theme().muted_foreground).child(format_size(*bytes)))

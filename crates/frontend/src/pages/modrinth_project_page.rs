@@ -25,7 +25,7 @@ use schema::{
 use strum::IntoEnumIterator;
 
 use crate::{
-    component::error_alert::ErrorAlert,
+    component::{error_alert::ErrorAlert, installed_in::ProjectPlaces},
     entity::{
         DataEntities,
         instance::ContentStates,
@@ -48,6 +48,7 @@ pub struct ModrinthProjectPage {
     specific_installed_content: enum_map::EnumMap<ContentFolder, Vec<InstalledContent>>,
     all_installed_content: Vec<InstalledContent>,
     content_states: Option<ContentStates>,
+    places: ProjectPlaces,
     _project_retry_task: Task<()>,
     _project_subscription: Option<Subscription>,
     _disclosures_subscription: Option<Subscription>,
@@ -149,6 +150,7 @@ impl ModrinthProjectPage {
             specific_installed_content,
             all_installed_content,
             content_states,
+            places: ProjectPlaces::default(),
             _project_retry_task: Task::ready(()),
             _project_subscription: None,
             _disclosures_subscription: None,
@@ -460,6 +462,11 @@ impl Render for ModrinthProjectPage {
                 .when_some(license_el, |this, el| this.child(el))
                 .into_any_element();
 
+            let source = ContentSource::ModrinthProject {
+                project_id: project.id.clone(),
+            };
+            let places = self.places.render(&source, &self.data.instances, cx);
+
             let gallery = project.gallery.as_deref().filter(|images| !images.is_empty());
             let active_tab = if self.active_tab == 1 && gallery.is_some() {
                 1
@@ -557,6 +564,7 @@ impl Render for ModrinthProjectPage {
                 )
                 .child(link_row)
                 .child(info_el)
+                .children(places)
                 .children(self.disclosures.as_deref().and_then(|disclosures| render_disclosures(disclosures, cx)))
                 .child(tabs_el)
                 .child(body_el)

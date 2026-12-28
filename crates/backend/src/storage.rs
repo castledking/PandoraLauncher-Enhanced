@@ -11,8 +11,8 @@ use std::{
 };
 
 use bridge::{
-    instance::{ContentFolder, ContentType},
-    storage::StorageUsage,
+    instance::{ContentFolder, InstanceID},
+    storage::{Download, DownloadUse, StorageUsage},
 };
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -33,15 +33,29 @@ struct LibraryFile {
     downloaded: SystemTime,
 }
 
-/// The files in the library along with how many instances use each.
+/// The file through which an instance uses a download.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct InstanceFile {
+    folder: ContentFolder,
+    filename: Arc<str>,
+    /// What the download is called inside `filename`, when that's a modpack that brings it.
+    in_modpack: Option<Arc<str>>,
+}
+
+/// The files in the library along with the instances that use each.
 struct LibraryUse {
     files: Vec<LibraryFile>,
-    instances_by_hash: FxHashMap<Hash, usize>,
+    /// Every instance is in here once per download, by its place in the list that was looked through.
+    used_by: FxHashMap<Hash, Vec<(usize, InstanceFile)>>,
 }
 
 impl LibraryUse {
+    fn uses(&self, file: &LibraryFile) -> &[(usize, InstanceFile)] {
+        self.used_by.get(&file.hash).map_or(&[], Vec::as_slice)
+    }
+
     fn instances(&self, file: &LibraryFile) -> usize {
-        self.instances_by_hash.get(&file.hash).copied().unwrap_or(0)
+        self.uses(file).len()
     }
 }
 
@@ -54,7 +68,7 @@ impl BackendState {
         let backend = self.clone();
         let usage = tokio::task::spawn_blocking(move || {
             let mut usage = StorageUsage::default();
-            let library = backend.library_use();
+            let (_, library) = backend.library_use();
             for file in &library.files {
                 match library.instances(file) {
                     0 => usage.unused += file.size,
@@ -78,9 +92,66 @@ impl BackendState {
         usage.await.unwrap_or_default()
     }
 
+    /// The mods, packs and other content in the library, and which instances use them. Leaves out
+    /// what else a modpack brings, such as configs.
+    pub async fn downloads(self: &Arc<Self>) -> Arc<[Download]> {
+        let backend = self.clone();
+        let downloads = tokio::task::spawn_blocking(move || {
+            let (instances, library) = backend.library_use();
+            let metadata = &backend.mod_metadata_manager;
+            library
+                .files
+                .par_iter()
+                .filter(|file| is_content(&file.path))
+                .map(|file| {
+                    let uses = library.uses(file);
+                    let source = metadata.read_content_sources().get(&file.hash);
+                    let summary = metadata.get_library_file(file.hash, &file.path);
+                    Download {
+                        hash: file.hash,
+                        size: file.size,
+                        downloaded: file.downloaded,
+                        filename: uses
+                            .first()
+                            .map(|(_, used)| used.in_modpack.clone().unwrap_or_else(|| used.filename.clone())),
+                        summary: metadata.with_remote_icon(summary, &source),
+                        source,
+                        used_by: uses
+                            .iter()
+                            .map(|(instance, used)| DownloadUse {
+                                instance: instances[*instance],
+                                folder: used.folder,
+                                filename: used.filename.clone(),
+                                in_modpack: used.in_modpack.is_some(),
+                            })
+                            .collect(),
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        downloads.await.unwrap_or_default().into()
+    }
+
     /// Deletes downloads that no instance uses, oldest first, until at most `keep` bytes of them
     /// are left. Returns how many bytes that freed.
     pub async fn clear_unused_content(self: &Arc<Self>, keep: u64) -> Result<u64, LibraryBusy> {
+        self.delete_unused(move |unused| files_over_limit(unused, keep)).await
+    }
+
+    /// Deletes a single download, unless an instance uses it. Returns how many bytes that freed.
+    pub async fn delete_download(self: &Arc<Self>, hash: Hash) -> Result<u64, LibraryBusy> {
+        self.delete_unused(move |mut unused| {
+            unused.retain(|file| file.hash == hash);
+            unused
+        })
+        .await
+    }
+
+    /// Deletes what `choose` picks from the downloads that no instance uses.
+    async fn delete_unused(
+        self: &Arc<Self>,
+        choose: impl FnOnce(Vec<&LibraryFile>) -> Vec<&LibraryFile> + Send + 'static,
+    ) -> Result<u64, LibraryBusy> {
         let backend = self.clone();
         let cleared = tokio::task::spawn_blocking(move || {
             // Held throughout, so nothing starts using a file between finding and deleting it
@@ -88,12 +159,12 @@ impl BackendState {
                 return Err(LibraryBusy);
             };
 
-            let library = backend.library_use();
+            let (_, library) = backend.library_use();
             let unused = library.files.iter().filter(|file| library.instances(file) == 0).collect::<Vec<_>>();
 
             let mut freed = 0;
             let mut deleted = FxHashSet::default();
-            for file in files_over_limit(unused, keep) {
+            for file in choose(unused) {
                 match std::fs::remove_file(&file.path) {
                     Ok(()) => {
                         freed += file.size;
@@ -131,7 +202,8 @@ impl BackendState {
         freed
     }
 
-    fn library_use(&self) -> LibraryUse {
+    /// Also the instances that were looked through, which the library's use refers to.
+    fn library_use(&self) -> (Vec<InstanceID>, LibraryUse) {
         let instances = self
             .instance_state
             .read()
@@ -140,23 +212,24 @@ impl BackendState {
             .map(|instance| {
                 let directories = instance.get_active_content_directories();
                 let folders = ContentFolder::iter()
-                    .map(|folder| directories.content_folders[folder].to_path_buf())
+                    .map(|folder| (folder, directories.content_folders[folder].to_path_buf()))
                     .collect::<Vec<_>>();
-                (folders, instance.saves_path.clone())
+                (instance.id, folders, instance.saves_path.clone())
             })
             .collect::<Vec<_>>();
 
         // Outside of the lock, since this goes to the disk
-        let instances = instances
+        let (ids, folders): (Vec<_>, Vec<_>) = instances
             .into_iter()
-            .map(|(mut folders, saves)| {
+            .map(|(id, mut folders, saves)| {
                 let worlds = std::fs::read_dir(saves).into_iter().flatten().flatten();
-                folders.extend(worlds.map(|world| world.path().join("datapacks")));
-                folders
+                folders.extend(worlds.map(|world| (ContentFolder::Datapacks, world.path().join("datapacks"))));
+                (id, folders)
             })
-            .collect::<Vec<_>>();
+            .unzip();
 
-        find_library_use(&self.directories.content_library_dir, &instances, &self.mod_metadata_manager)
+        let library = find_library_use(&self.directories.content_library_dir, &folders, &self.mod_metadata_manager);
+        (ids, library)
     }
 }
 
@@ -174,7 +247,11 @@ fn files_over_limit(mut files: Vec<&LibraryFile>, keep: u64) -> Vec<&LibraryFile
     files
 }
 
-fn find_library_use(library: &Path, instances: &[Vec<PathBuf>], metadata: &Arc<ModMetadataManager>) -> LibraryUse {
+fn find_library_use(
+    library: &Path,
+    instances: &[Vec<(ContentFolder, PathBuf)>],
+    metadata: &Arc<ModMetadataManager>,
+) -> LibraryUse {
     let files = read_library(library);
     let sizes = files.iter().map(|file| file.size).collect::<FxHashSet<_>>();
     // On most systems an installed file is another name for the one in the library, which saves
@@ -189,43 +266,62 @@ fn find_library_use(library: &Path, instances: &[Vec<PathBuf>], metadata: &Arc<M
         .map(|folders| {
             let content = folders
                 .iter()
-                .flat_map(|folder| WalkDir::new(folder).follow_root_links(true).max_depth(CONTENT_DEPTH))
-                .flatten()
-                .filter(|entry| !entry.file_type().is_dir())
+                .flat_map(|(folder, path)| {
+                    let entries = WalkDir::new(path).follow_root_links(true).max_depth(CONTENT_DEPTH);
+                    entries.into_iter().flatten().map(|entry| (*folder, entry))
+                })
+                .filter(|(_, entry)| !entry.file_type().is_dir())
                 .collect::<Vec<_>>();
 
             content
                 .par_iter()
-                .flat_map_iter(|entry| {
+                .flat_map_iter(|(folder, entry)| {
                     let mut used = Vec::new();
+                    let filename = Arc::<str>::from(entry.file_name().to_string_lossy());
+                    let brings = |in_modpack| InstanceFile {
+                        folder: *folder,
+                        filename: filename.clone(),
+                        in_modpack,
+                    };
                     if may_be_modpack(entry.path()) {
                         let summary = metadata.get_path(entry.path());
-                        used.push(summary.hash);
-                        if let ContentType::ModrinthModpack { files, .. }
-                        | ContentType::CurseforgeModpack { files, .. } = &summary.extra
-                        {
-                            used.extend(files.iter().map(|file| file.hash));
+                        used.push((summary.hash, brings(None)));
+                        if let Some(files) = summary.extra.modpack_files() {
+                            used.extend(files.iter().map(|file| {
+                                let path = file.path.as_str();
+                                (file.hash, brings(Some(path.rsplit('/').next().unwrap_or(path).into())))
+                            }));
                         }
                     } else if let Ok(info) = std::fs::metadata(entry.path())
                         && sizes.contains(&info.len())
                     {
                         let known = file_identity(&info).and_then(|identity| by_identity.get(&identity).copied());
-                        used.extend(known.or_else(|| crate::fs::get_sha1_hash(entry.path()).ok()));
+                        let hash = known.or_else(|| crate::fs::get_sha1_hash(entry.path()).ok());
+                        used.extend(hash.map(|hash| (hash, brings(None))));
                     }
                     used
                 })
-                .collect::<FxHashSet<Hash>>()
+                .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
 
-    let mut instances_by_hash = FxHashMap::default();
-    for hash in used_by_instance.into_iter().flatten() {
-        *instances_by_hash.entry(hash).or_insert(0) += 1;
+    let mut used_by = FxHashMap::<Hash, Vec<(usize, InstanceFile)>>::default();
+    for (instance, used) in used_by_instance.into_iter().enumerate() {
+        for (hash, file) in used {
+            let uses = used_by.entry(hash).or_default();
+            match uses.last_mut() {
+                // Only the first of an instance's copies counts, but one of its own goes before one
+                // that a modpack brings
+                Some((last, known)) if *last == instance => {
+                    if known.in_modpack.is_some() && file.in_modpack.is_none() {
+                        *known = file;
+                    }
+                },
+                _ => uses.push((instance, file)),
+            }
+        }
     }
-    LibraryUse {
-        files,
-        instances_by_hash,
-    }
+    LibraryUse { files, used_by }
 }
 
 /// Only files the library itself put there: a hash, in the folder named after how it starts.
@@ -249,6 +345,13 @@ fn read_library(library: &Path) -> Vec<LibraryFile> {
             })
         })
         .collect()
+}
+
+/// Whether a file in the library is a mod, a pack or a modpack rather than something a modpack
+/// brings along, or a lock the library keeps while downloading.
+fn is_content(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| ["jar", "zip", "mrpack"].iter().any(|known| extension.eq_ignore_ascii_case(known)))
 }
 
 fn may_be_modpack(path: &Path) -> bool {
@@ -398,8 +501,14 @@ mod tests {
         std::fs::write(folders.library().join("notes.txt"), "not a download").unwrap();
 
         let instances = [
-            vec![folders.0.join("a/mods"), folders.0.join("a/saves/World/datapacks")],
-            vec![folders.0.join("b/mods"), folders.0.join("b/not there")],
+            vec![
+                (ContentFolder::Mods, folders.0.join("a/mods")),
+                (ContentFolder::Datapacks, folders.0.join("a/saves/World/datapacks")),
+            ],
+            vec![
+                (ContentFolder::Mods, folders.0.join("b/mods")),
+                (ContentFolder::ResourcePacks, folders.0.join("b/not there")),
+            ],
         ];
         let library = find_library_use(&folders.library(), &instances, &folders.metadata());
 
@@ -410,6 +519,16 @@ mod tests {
         assert_eq!(count(disabled), 1);
         assert_eq!(count(datapack), 1);
         assert_eq!(count(unused), 0);
+
+        let own = |folder, filename: &str| InstanceFile {
+            folder,
+            filename: filename.into(),
+            in_modpack: None,
+        };
+        assert_eq!(library.used_by[&unique], [(0, own(ContentFolder::Mods, "unique.jar"))]);
+        assert_eq!(library.used_by[&disabled], [(1, own(ContentFolder::Mods, "off.jar.disabled"))]);
+        assert_eq!(library.used_by[&datapack], [(0, own(ContentFolder::Datapacks, "pack.jar"))]);
+        assert_eq!(library.used_by[&shared].iter().map(|(instance, _)| *instance).collect::<Vec<_>>(), [0, 1]);
     }
 
     #[test]
@@ -419,10 +538,39 @@ mod tests {
         let other = folders.download(b"from a deleted modpack", "jar");
         folders.put("a/mods/pack.mrpack", &modpack(&[("mods/child.jar", child)]));
 
-        let library = find_library_use(&folders.library(), &[vec![folders.0.join("a/mods")]], &folders.metadata());
+        let instances = [vec![(ContentFolder::Mods, folders.0.join("a/mods"))]];
+        let library = find_library_use(&folders.library(), &instances, &folders.metadata());
 
-        assert_eq!(library.instances_by_hash.get(&child), Some(&1));
-        assert_eq!(library.instances_by_hash.get(&other), None);
+        let from_pack = InstanceFile {
+            folder: ContentFolder::Mods,
+            filename: "pack.mrpack".into(),
+            in_modpack: Some("child.jar".into()),
+        };
+        assert_eq!(library.used_by[&child], [(0, from_pack)]);
+        assert_eq!(library.used_by.get(&other), None);
+
+        // The instance's own copy is the one to show, whichever of the two is found first
+        for name in ["a first.jar", "z last.jar"] {
+            folders.put(&format!("a/mods/{name}"), b"only in the library");
+            let library = find_library_use(&folders.library(), &instances, &folders.metadata());
+            assert_eq!(library.used_by[&child].len(), 1);
+            assert_eq!(&*library.used_by[&child][0].1.filename, name);
+            std::fs::remove_file(folders.0.join("a/mods").join(name)).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_mods_and_packs_are_listed_as_downloads() {
+        for (name, listed) in [
+            ("a.jar", true),
+            ("a.zip", true),
+            ("a.mrpack", true),
+            ("a.json", false),
+            ("a.lock", false),
+            ("a", false),
+        ] {
+            assert_eq!(is_content(Path::new(name)), listed, "{name}");
+        }
     }
 
     #[cfg(unix)]
@@ -437,7 +585,8 @@ mod tests {
         )
         .unwrap();
 
-        let library = find_library_use(&folders.library(), &[vec![folders.0.join("a/mods")]], &folders.metadata());
+        let instances = [vec![(ContentFolder::Mods, folders.0.join("a/mods"))]];
+        let library = find_library_use(&folders.library(), &instances, &folders.metadata());
 
         assert_eq!(library.instances(&library.files[0]), 1);
     }

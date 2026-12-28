@@ -19,8 +19,8 @@ use super::Context;
 
 /// How long the launcher gets for a question it answers from its own files.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(60);
-/// How long the launcher and what it started get to end by themselves.
-const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the launcher and what it started get to end by themselves. A game saves its world.
+const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long a line may take to arrive once the launcher has exited.
 const LAST_WORDS: Duration = Duration::from_millis(200);
 /// Play says each step it takes. This long after the last one the game has the screen.
@@ -64,6 +64,9 @@ impl Horizon {
     fn command<S: AsRef<str>>(&self, args: &[S]) -> Command {
         let mut command = Command::new(&self.path);
         command.args(args.iter().map(AsRef::as_ref)).stdin(Stdio::null());
+        // What it starts can be stopped along with it then
+        #[cfg(unix)]
+        command.process_group(0);
         #[cfg(windows)]
         command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         command
@@ -379,21 +382,42 @@ pub fn parse<T: DeserializeOwned>(out: &[u8]) -> Result<T, String> {
     })
 }
 
-/// Ends the launcher along with what it's running, which it passes the signal on to.
+/// Ends the launcher along with what it's running.
+///
+/// They're all asked to, as Ctrl+C in a terminal would. The launcher only passes that on to the
+/// first of the game's processes, which ends without telling the one that has the window.
+#[cfg(unix)]
 async fn stop(child: &mut Child) {
     let Some(id) = child.id() else { return };
-    #[cfg(unix)]
-    // SAFETY: the child hasn't been waited for, so the ID is still its own
-    unsafe {
-        libc::kill(id as libc::pid_t, libc::SIGTERM);
+    let signal = |signal| {
+        // SAFETY: only sends a signal, or with 0 none at all, to the group that `command` made
+        unsafe { libc::kill(-(id as libc::pid_t), signal) == 0 }
+    };
+    signal(libc::SIGTERM);
+    let ended = async {
+        _ = child.wait().await;
+        while signal(0) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    if tokio::time::timeout(STOP_TIMEOUT, ended).await.is_err() {
+        signal(libc::SIGKILL);
+        _ = child.wait().await;
     }
-    #[cfg(windows)]
-    {
-        let mut kill = Command::new("taskkill");
-        kill.args(["/PID", &id.to_string(), "/T", "/F"]).creation_flags(0x08000000);
-        _ = kill.output().await;
-    }
+}
+
+/// Ends the launcher along with what it's running, whose windows are asked to close first.
+#[cfg(windows)]
+async fn stop(child: &mut Child) {
+    let Some(id) = child.id() else { return };
+    let id = id.to_string();
+    let mut close = Command::new("taskkill");
+    close.args(["/PID", &id, "/T"]).creation_flags(0x08000000);
+    _ = close.output().await;
     if tokio::time::timeout(STOP_TIMEOUT, child.wait()).await.is_err() {
+        let mut kill = Command::new("taskkill");
+        kill.args(["/PID", &id, "/T", "/F"]).creation_flags(0x08000000);
+        _ = kill.output().await;
         _ = child.kill().await;
     }
 }
@@ -781,6 +805,36 @@ esac
         let error = horizon.play(&play_args(), Some(PLAYER), &context).await.unwrap_err();
         assert_eq!(error, "Horizon closed unexpectedly. The graphics card was lost.");
         assert!(horizon.action.get_finished_at().is_some(), "it had started");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The game's first process only waits for the second one, which is the one with the window.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stopping_reaches_the_game_behind_the_process_the_launcher_started() {
+        const GAME: &str = r#"
+case "$*" in
+"--json account list") echo '{"accounts":[{"uuid":"00000000-0000-0000-0000-000000000007","name":"Player"}]}';;
+"window") trap 'sleep 0.3; touch saved; exit 0' TERM; touch open; while :; do sleep 0.05; done;;
+"game") "$0" window & wait;;
+play*)
+    echo "Horizon: Play: reading the sign-in: done in 1ms" >&2
+    "$0" game & game=$!
+    trap 'kill -TERM $game' TERM
+    wait $game; wait $game;;
+esac
+"#;
+        let (dir, horizon, context) = fake(GAME);
+        let action = horizon.action.clone();
+        let open = dir.join("open");
+        tokio::spawn(async move {
+            while !open.exists() || action.get_finished_at().is_none() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            action.request_cancel.cancel();
+        });
+        horizon.play(&play_args(), Some(PLAYER), &context).await.unwrap();
+        assert!(dir.join("saved").exists(), "it isn't over before the game has closed itself");
         std::fs::remove_dir_all(dir).unwrap();
     }
 

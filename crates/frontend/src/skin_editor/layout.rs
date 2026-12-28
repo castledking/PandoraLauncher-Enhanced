@@ -1,10 +1,13 @@
-//! How a skin or a cape wraps around the player: which body part and face each pixel is on.
+//! How a skin, a cape or ears wrap around the player: which body part and face each pixel is on.
 
 use std::sync::LazyLock;
 
 use schema::minecraft_profile::SkinVariant;
 
-use crate::skin_renderer::{BodyPartType, CAPE_BOXES, SkinBox, skin_boxes};
+use crate::{
+    ears,
+    skin_renderer::{BodyPartType, CAPE_BOXES, EAR_BOX, SkinBox, skin_boxes},
+};
 
 /// The width and height of a skin, and the width of an ordinary cape.
 const SIZE: i32 = 64;
@@ -13,6 +16,7 @@ const SIZE: i32 = 64;
 pub enum Kind {
     Skin,
     Cape,
+    Ears,
 }
 
 /// What's drawn on, which decides how large that is and how it goes around the player.
@@ -24,6 +28,11 @@ pub enum Canvas {
         /// How many times as wide it is as an ordinary one: one of [`Canvas::SCALES`].
         scale: i32,
     },
+    /// Ears, which are both the same drawing.
+    Ears {
+        /// How many times as wide it is as an ordinary one, up to [`ears::MAX_SCALE`].
+        scale: i32,
+    },
 }
 
 impl Canvas {
@@ -33,6 +42,7 @@ impl Canvas {
         match self {
             Self::Skin(_) => Kind::Skin,
             Self::Cape { .. } => Kind::Cape,
+            Self::Ears { .. } => Kind::Ears,
         }
     }
 
@@ -40,11 +50,11 @@ impl Canvas {
         self == Self::Skin(SkinVariant::Slim)
     }
 
-    /// How many pixels there are where an ordinary skin or cape has one, in either direction.
+    /// How many pixels there are where an ordinary skin, cape or ear has one, in either direction.
     pub fn scale(self) -> i32 {
         match self {
             Self::Skin(_) => 1,
-            Self::Cape { scale } => scale,
+            Self::Cape { scale } | Self::Ears { scale } => scale,
         }
     }
 
@@ -52,6 +62,16 @@ impl Canvas {
         match self {
             Self::Skin(_) => (SIZE, SIZE),
             Self::Cape { scale } => (SIZE * scale, SIZE / 2 * scale),
+            Self::Ears { scale } => (ears::WIDTH as i32 * scale, ears::HEIGHT as i32 * scale),
+        }
+    }
+
+    /// The same kind of thing with more or fewer pixels. Skins only come in one size.
+    pub fn with_scale(self, scale: i32) -> Self {
+        match self {
+            Self::Skin(_) => self,
+            Self::Cape { .. } => Self::Cape { scale },
+            Self::Ears { .. } => Self::Ears { scale },
         }
     }
 
@@ -141,6 +161,22 @@ pub struct Face {
     pub rect: PixelRect,
 }
 
+impl Face {
+    /// The same face on a picture with this many times as many pixels, in either direction.
+    fn scaled(self, scale: i32) -> Self {
+        let PixelRect { x, y, width, height } = self.rect;
+        Self {
+            rect: PixelRect {
+                x: x * scale,
+                y: y * scale,
+                width: width * scale,
+                height: height * scale,
+            },
+            ..self
+        }
+    }
+}
+
 /// The six sides of a part's box, unfolded the way the game does.
 pub fn box_faces(skin_box: SkinBox) -> [Face; 6] {
     let SkinBox { part, x, y, .. } = skin_box;
@@ -175,6 +211,7 @@ impl Layout {
         let faces: Vec<_> = match canvas {
             Canvas::Skin(_) => skin_boxes(canvas.is_slim()).flat_map(box_faces).collect(),
             Canvas::Cape { scale } => CAPE_BOXES.into_iter().flat_map(|cape| cape_faces(cape, scale)).collect(),
+            Canvas::Ears { scale } => box_faces(EAR_BOX).into_iter().map(|face| face.scaled(scale)).collect(),
         };
         let (width, height) = canvas.size();
         let mut by_pixel = vec![None; (width * height) as usize];
@@ -206,6 +243,14 @@ impl Layout {
             LazyLock::new(|| Layout::new(Canvas::Cape { scale: 4 })),
             LazyLock::new(|| Layout::new(Canvas::Cape { scale: 8 })),
         ];
+        // They're small enough for all of them to be there once one is
+        static EARS: LazyLock<[Layout; ears::MAX_SCALE as usize]> = LazyLock::new(|| {
+            std::array::from_fn(|index| {
+                Layout::new(Canvas::Ears {
+                    scale: index as i32 + 1,
+                })
+            })
+        });
         match canvas {
             Canvas::Skin(SkinVariant::Slim) => &SLIM,
             Canvas::Skin(_) => &CLASSIC,
@@ -213,6 +258,7 @@ impl Layout {
                 let index = Canvas::SCALES.iter().position(|known| *known == scale);
                 &CAPES[index.expect("only capes of these sizes are drawn")]
             },
+            Canvas::Ears { scale } => &EARS[scale as usize - 1],
         }
     }
 
@@ -257,23 +303,13 @@ impl Layout {
 /// makes its front the outside and its right the player's left.
 fn cape_faces(cape: SkinBox, scale: i32) -> impl Iterator<Item = Face> {
     box_faces(cape).into_iter().map(move |face| {
-        let PixelRect { x, y, width, height } = face.rect;
         let side = match (face.part, face.side) {
             (BodyPartType::Cape, Side::Front) => Side::Back,
             (BodyPartType::Cape, Side::Back) => Side::Front,
             (BodyPartType::Cape, side) => side.mirrored(),
             (_, side) => side,
         };
-        Face {
-            side,
-            rect: PixelRect {
-                x: x * scale,
-                y: y * scale,
-                width: width * scale,
-                height: height * scale,
-            },
-            ..face
-        }
+        Face { side, ..face }.scaled(scale)
     })
 }
 
@@ -325,7 +361,8 @@ mod tests {
     fn faces_never_overlap_and_match_known_places() {
         let skins = [SkinVariant::Classic, SkinVariant::Slim].map(Canvas::Skin);
         let capes = Canvas::SCALES.map(|scale| Canvas::Cape { scale });
-        for canvas in skins.into_iter().chain(capes) {
+        let ears = [1, 3, 16].map(|scale| Canvas::Ears { scale });
+        for canvas in skins.into_iter().chain(capes).chain(ears) {
             let layout = Layout::of(canvas);
             assert_eq!(layout.canvas(), canvas);
             let (width, height) = canvas.size();
@@ -382,6 +419,26 @@ mod tests {
         assert_eq!(layout.mirrored(2, 5), Some((21, 5)));
         assert_eq!(layout.mirrored(0, 5), Some((23, 5)));
         assert_eq!(layout.mirrored(80, 9), Some((80, 9)), "wings mirror each other");
+        for (x, y) in layout.faces().iter().flat_map(|face| face.rect.pixels()) {
+            let (mx, my) = layout.mirrored(x, y).unwrap();
+            assert_eq!(layout.mirrored(mx, my), Some((x, y)));
+        }
+    }
+
+    #[test]
+    fn ears_have_a_front_and_a_back_with_edges_around_them() {
+        let layout = Layout::of(Canvas::Ears { scale: 2 });
+        assert_eq!(layout.canvas().size(), (28, 14));
+        let at = |x, y| layout.face_at(x, y).map(|face| face.side);
+        assert_eq!([at(2, 2), at(13, 13)], [Some(Side::Front); 2]);
+        assert_eq!([at(16, 2), at(27, 13)], [Some(Side::Back); 2]);
+        assert_eq!([at(0, 2), at(14, 2)], [Some(Side::Right), Some(Side::Left)]);
+        assert_eq!([at(2, 0), at(14, 0)], [Some(Side::Top), Some(Side::Bottom)]);
+        assert_eq!([at(0, 0), at(27, 1)], [None; 2], "the corners aren't on anything");
+
+        // Both ears are the same, so each half of one is the other's mirror image
+        assert_eq!(layout.mirrored(2, 5), Some((13, 5)));
+        assert_eq!(layout.mirrored(0, 5), Some((15, 5)));
         for (x, y) in layout.faces().iter().flat_map(|face| face.rect.pixels()) {
             let (mx, my) = layout.mirrored(x, y).unwrap();
             assert_eq!(layout.mirrored(mx, my), Some((x, y)));

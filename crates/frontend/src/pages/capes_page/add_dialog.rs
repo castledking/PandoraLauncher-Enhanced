@@ -36,6 +36,26 @@ struct AddDialog {
     on_add: OnAdd,
 }
 
+/// A player in a frame, with what it shows below.
+pub(super) fn view(model: &Entity<PlayerModelState>, zoom: f64, label: &'static str, cx: &App) -> Div {
+    let theme = cx.theme();
+    v_flex()
+        .flex_1()
+        .gap_1()
+        .items_center()
+        .child(
+            div()
+                .w_full()
+                .h(MODEL_SIZE.height)
+                .min_w(MODEL_SIZE.width)
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.muted)
+                .child(PlayerModel::new(model).fill().zoom(zoom).hidden_parts(Vec::new())),
+        )
+        .child(div().text_xs().text_color(theme.muted_foreground).child(label))
+}
+
 /// Shows what was found in a file, and adds it under the name it's given once that's confirmed.
 pub fn show_found(
     found: FoundCape,
@@ -109,10 +129,7 @@ impl AddDialog {
 
 impl Render for AddDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (muted, border, background) = {
-            let theme = cx.theme();
-            (theme.muted_foreground, theme.border, theme.muted)
-        };
+        let muted = cx.theme().muted_foreground;
         let FoundCape { size, frames, .. } = self.found;
         let (width, height) = (size.0 as usize, size.1 as usize);
         let found = if frames > 1 {
@@ -121,23 +138,8 @@ impl Render for AddDialog {
             t::capes::add::found(width, height)
         };
         let labels = [t::capes::editor::parts::cape(), t::capes::editor::parts::elytra()];
-        let models = self.models.iter().zip(labels).map(|(model, label)| {
-            v_flex()
-                .flex_1()
-                .gap_1()
-                .items_center()
-                .child(
-                    div()
-                        .w_full()
-                        .h(MODEL_SIZE.height)
-                        .min_w(MODEL_SIZE.width)
-                        .border_1()
-                        .border_color(border)
-                        .bg(background)
-                        .child(PlayerModel::new(model).fill().zoom(0.92).hidden_parts(Vec::new())),
-                )
-                .child(div().text_xs().text_color(muted).child(label))
-        });
+        let models = self.models.iter().zip(labels).map(|(model, label)| view(model, 0.92, label, cx));
+        let models = h_flex().gap_3().children(models);
         let better_wings = self.found.better_wings.as_ref().map(|(problem, _)| {
             let label = if *problem == Problem::BoxWings {
                 t::capes::add::shape_wings()
@@ -171,7 +173,7 @@ impl Render for AddDialog {
         v_flex()
             .gap_3()
             .text_sm()
-            .child(h_flex().gap_3().children(models))
+            .child(models)
             .child(div().text_color(muted).child(found))
             .children(better_wings)
             .child(Input::new(&self.name))

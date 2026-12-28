@@ -2141,6 +2141,12 @@ impl BackendState {
                 let this = self.clone();
                 tokio::task::spawn_blocking(move || channel.send(this.hytale_installs()));
             },
+            MessageToBackend::IsHytaleOpen { channel } => {
+                tokio::task::spawn_blocking(move || channel.send(crate::hytale::open::is_open()));
+            },
+            MessageToBackend::CloseHytale { channel } => {
+                tokio::spawn(async move { channel.send(crate::hytale::open::close().await) });
+            },
             MessageToBackend::ImportHytaleServer {
                 name,
                 source,

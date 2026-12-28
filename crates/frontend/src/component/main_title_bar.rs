@@ -1,20 +1,19 @@
-use gpui::*;
+use gpui::{prelude::*, *};
 use gpui_component::{
     Sizable,
     button::{Button, ButtonVariants},
 };
 
 use crate::{
-    component::{generic_title_bar::TitleBar, page_path::PagePath},
-    entity::DataEntities,
-    icon::PandoraIcon,
+    component::generic_title_bar::TitleBar, entity::DataEntities, icon::PandoraIcon,
     modals::update_prompt::PendingUpdate,
 };
 
 #[derive(IntoElement)]
 pub struct MainTitleBar {
-    pub page_path: PagePath,
-    pub controls: AnyElement,
+    pub content: Vec<AnyElement>,
+    /// Whether there's little room, so that what's next to the window's buttons should be small.
+    pub compact: bool,
     pub update: Option<PendingUpdate>,
     pub data: DataEntities,
 }
@@ -31,7 +30,13 @@ impl RenderOnce for MainTitleBar {
                 .compact()
                 .small()
                 .ml_2()
-                .label(label)
+                .map(|button| {
+                    if self.compact {
+                        button.tooltip(label)
+                    } else {
+                        button.label(label)
+                    }
+                })
                 .icon(PandoraIcon::Download)
                 .on_click({
                     let data = self.data.clone();
@@ -43,10 +48,7 @@ impl RenderOnce for MainTitleBar {
         });
 
         TitleBar {
-            left_content: vec![
-                div().overflow_hidden().pr_8().child(self.page_path).into_any_element(),
-                self.controls,
-            ],
+            left_content: self.content,
             right_content: update_button.into_iter().collect(),
             content_only: !crate::root::should_render_custom_titlebar(),
         }

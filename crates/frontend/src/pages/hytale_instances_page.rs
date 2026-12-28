@@ -18,10 +18,9 @@ use gpui_component::{
 use schema::game::GameId;
 
 use crate::{
-    component::{instance_identity::card_size, responsive_grid::ResponsiveGrid, welcome::Welcome},
+    component::{glass::glass_card, instance_identity::card_size, responsive_grid::ResponsiveGrid, welcome::Welcome},
     entity::DataEntities,
     icon::PandoraIcon,
-    interface_config::InterfaceConfig,
     pages::{
         hytale_servers_page::default_server_icon,
         page::Page,
@@ -117,14 +116,15 @@ fn render_card(index: usize, install: &HytaleInstall, cx: &App) -> impl IntoElem
     let version = install.version.as_ref().map(|version| line(t::hytale::server::version(version).into()));
     let folder: PathBuf = install.folder.clone();
     v_flex()
+        .relative()
         .p_2()
         .gap_2()
         .w_full()
         .min_w_0()
         .border_1()
         .border_color(theme.border)
-        .bg(theme.group_box.opacity(InterfaceConfig::get(cx).bg_opacity() * 0.4))
         .rounded(theme.radius_lg)
+        .child(glass_card(cx))
         .child(
             h_flex().w_full().gap_2().child(default_server_icon(px(56.), cx)).child(
                 v_flex()
@@ -162,16 +162,14 @@ fn render_card(index: usize, install: &HytaleInstall, cx: &App) -> impl IntoElem
 }
 
 impl Page for HytaleInstancesPage {
-    fn controls(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&mut self, _: &mut Window, _: &mut Context<Self>) -> Option<AnyElement> {
         // Without an install, the page itself has the way to the launcher
-        h_flex().when(self.installs.as_ref().is_some_and(|installs| !installs.is_empty()), |controls| {
-            controls.child(
-                Button::new("hytale-launcher")
-                    .icon(PandoraIcon::ExternalLink)
-                    .label(t::hytale::client::open_launcher())
-                    .on_click(|_, _, cx| open_hytale_launcher(cx)),
-            )
-        })
+        self.installs.as_ref().filter(|installs| !installs.is_empty())?;
+        let open = Button::new("hytale-launcher")
+            .icon(PandoraIcon::ExternalLink)
+            .label(t::hytale::client::open_launcher())
+            .on_click(|_, _, cx| open_hytale_launcher(cx));
+        Some(h_flex().child(open).into_any_element())
     }
 
     fn scrollable(&self, _: &App) -> bool {

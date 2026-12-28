@@ -261,7 +261,7 @@ impl SkinEditorPage {
     /// before this one.
     pub(super) fn under_texture(&self, cx: &App) -> Option<Arc<RgbaImage>> {
         let (document, views) = (self.document(cx), self.frame_views.read(cx));
-        if self.kind == Kind::Skin || self.comparing {
+        if self.kind != Kind::Cape || self.comparing {
             return None;
         }
         if document.sheet() == OVERLAY {

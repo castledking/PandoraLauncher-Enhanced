@@ -60,7 +60,7 @@ impl InstancePage {
 }
 
 impl Page for InstancePage {
-    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let instance = self.instance.read(cx);
         let id = instance.id;
         let name = instance.name.clone();
@@ -168,7 +168,7 @@ impl Page for InstancePage {
                 }
             });
 
-        h_flex().gap_3().child(button).child(open_dot_minecraft_button)
+        Some(h_flex().gap_3().child(button).child(open_dot_minecraft_button).into_any_element())
     }
 
     fn scrollable(&self, _cx: &App) -> bool {

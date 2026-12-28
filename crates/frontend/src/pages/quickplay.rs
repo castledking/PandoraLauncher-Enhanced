@@ -1,3 +1,5 @@
+mod running;
+
 use std::{f64::consts::TAU, path::Path, sync::Arc, time::Duration};
 
 use bridge::{
@@ -18,6 +20,7 @@ use crate::{
     component::{
         background_effect::{self, AnimationClock, EffectPalette, FrameTicker},
         background_media::{BackgroundSlot, background_media, launcher_background_again},
+        glass::{instead_of_background, layers},
         hytale_model::{HytaleModel, HytaleModelState},
         player_model::{PlayerModel, PlayerModelState},
     },
@@ -38,6 +41,8 @@ use crate::{
     ui::PageType,
     workspace::WorkspacePage,
 };
+
+use running::RunningGames;
 
 /// The skin's resting angles. Dragging turns it, but only around its vertical axis.
 const DEFAULT_YAW: f64 = 18.0;
@@ -82,6 +87,7 @@ pub struct QuickplayPage {
     skin_clock: AnimationClock,
     ticker: FrameTicker,
     last_drag_x: Option<Pixels>,
+    running: Entity<RunningGames>,
     _activation_subscription: Subscription,
     _hytale_account_subscription: Subscription,
     _horizon_subscription: Subscription,
@@ -139,6 +145,7 @@ impl QuickplayPage {
             skin_clock: AnimationClock::default(),
             ticker: FrameTicker::default(),
             last_drag_x: None,
+            running: cx.new(|cx| RunningGames::new(data, cx)),
             _activation_subscription,
             _hytale_account_subscription,
             _horizon_subscription,
@@ -598,10 +605,6 @@ fn render_launch_button(
 }
 
 impl Page for QuickplayPage {
-    fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-
     fn scrollable(&self, _cx: &App) -> bool {
         false
     }
@@ -667,20 +670,22 @@ impl Render for QuickplayPage {
         let custom_background = background_media(BackgroundSlot::Quickplay, custom_background.as_deref(), cx)
             .or_else(|| launcher_background.map(|path| launcher_background_again(&path, cx)));
         let has_custom_background = custom_background.is_some();
-        let background = div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
+        let solidity = InterfaceConfig::get(cx).background_solidity();
+        let layer = || div().absolute().top_0().left_0().size_full();
+        let background = layer()
+            .child(instead_of_background())
             .when_some(custom_background, |this, media| {
-                this.child(media)
-                    // Darkened so the nameplate and button stay readable on any picture
-                    .child(div().absolute().size_full().bg(gpui::black().opacity(0.3)))
+                // Darkened so the nameplate and button stay readable on any picture
+                let (picture, shade) = layers(0.7, solidity);
+                this.child(layer().opacity(picture).child(media))
+                    .child(layer().bg(gpui::black().opacity(shade)))
             })
             .child(
-                background_effect::effect_canvas(effect, background_time, quality, palette, !has_custom_background)
-                    .absolute()
-                    .size_full(),
+                layer().when(!has_custom_background, |this| this.opacity(solidity)).child(
+                    background_effect::effect_canvas(effect, background_time, quality, palette, !has_custom_background)
+                        .absolute()
+                        .size_full(),
+                ),
             );
 
         // The name floats over the head as part of the model, so it turns as the skin is dragged
@@ -772,9 +777,7 @@ impl Render for QuickplayPage {
                 .child(switch)
         };
         let skin_toggles = v_flex()
-            .absolute()
-            .top_3()
-            .right_3()
+            .ml_auto()
             .gap_1p5()
             .child(toggle(
                 t::quickplay::skin_animation(),
@@ -813,7 +816,19 @@ impl Render for QuickplayPage {
                     .child(div().mt(px(-launch_overlap)).child(launch_button))
                     .when_some(game_switcher, |this, switcher| this.child(div().mt_4().child(switcher))),
             )
-            .child(skin_toggles)
+            // In opposite corners, or below each other where the page is too narrow for both
+            .child(
+                h_flex()
+                    .absolute()
+                    .top_3()
+                    .left_3()
+                    .right_3()
+                    .flex_wrap()
+                    .items_start()
+                    .gap_2()
+                    .child(self.running.clone())
+                    .child(skin_toggles),
+            )
     }
 }
 

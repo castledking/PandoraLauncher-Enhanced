@@ -152,8 +152,11 @@ impl Document {
         self.state.sheets.get(sheet).map_or(0, |sheet| sheet.current)
     }
 
-    /// How many more frames fit in the cape.
+    /// How many more frames fit in the cape. There's only the one of anything else.
     pub fn room_for_frames(&self) -> usize {
+        if self.kind() != Kind::Cape {
+            return 0;
+        }
         let used: usize = self.state.sheets.iter().map(|sheet| sheet.frames.len()).sum();
         most_frames(self.canvas()).saturating_sub(used)
     }
@@ -308,12 +311,13 @@ impl Document {
         });
     }
 
-    /// Makes the cape larger or smaller, along with what's on it. Frames there's then no room for
-    /// have to go first.
+    /// Makes a cape or ears larger or smaller, along with what's on them. Frames there's then no room
+    /// for have to go first.
     pub fn set_scale(&mut self, scale: i32) {
-        let canvas = Canvas::Cape { scale };
+        let canvas = self.canvas().with_scale(scale);
         let frames: usize = self.state.sheets.iter().map(|sheet| sheet.frames.len()).sum();
-        if self.kind() != Kind::Cape || self.canvas() == canvas || frames > most_frames(canvas) {
+        let fits = self.kind() != Kind::Cape || frames <= most_frames(canvas);
+        if self.canvas() == canvas || !fits {
             return;
         }
         self.change(|this| this.resize(canvas));

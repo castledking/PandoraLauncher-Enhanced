@@ -46,6 +46,15 @@ impl InstanceEntries {
         names.into_iter().map(SharedString::from).collect()
     }
 
+    pub fn group_members(&self, kind: InstanceKind, group: &str, cx: &App) -> Vec<InstanceID> {
+        let entries = self.entries.values().map(|entry| entry.read(cx));
+        entries
+            .filter(|entry| entry.configuration.is_for(GameId::Minecraft, kind))
+            .filter(|entry| entry.configuration.group.as_deref() == Some(group))
+            .map(|entry| entry.id)
+            .collect()
+    }
+
     pub fn add(
         entity: &Entity<Self>,
         id: InstanceID,

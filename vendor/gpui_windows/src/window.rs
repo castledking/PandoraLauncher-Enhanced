@@ -872,6 +872,14 @@ impl PlatformWindow for WindowsWindow {
             .ok();
     }
 
+    fn set_opacity(&self, opacity: f32) {
+        self.state
+            .renderer
+            .borrow_mut()
+            .set_opacity(opacity)
+            .log_err();
+    }
+
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
         self.state.background_appearance.set(background_appearance);
         let hwnd = self.0.hwnd;

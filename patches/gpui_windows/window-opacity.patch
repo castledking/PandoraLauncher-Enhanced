@@ -1,0 +1,81 @@
+diff --git a/src/directx_renderer.rs b/src/directx_renderer.rs
+index 8590407e6..72388a034 100644
+--- a/src/directx_renderer.rs
++++ b/src/directx_renderer.rs
+@@ -44,6 +44,8 @@ pub(crate) struct DirectXRenderer {
+     globals: DirectXGlobalElements,
+     pipelines: DirectXRenderPipelines,
+     direct_composition: Option<DirectComposition>,
++    /// Of the window as a whole.
++    opacity: f32,
+     font_info: &'static FontInfo,
+ 
+     width: u32,
+@@ -190,6 +192,7 @@ impl DirectXRenderer {
+             globals,
+             pipelines,
+             direct_composition,
++            opacity: 1.0,
+             font_info: Self::get_font_info(),
+             width: 1,
+             height: 1,
+@@ -197,6 +200,15 @@ impl DirectXRenderer {
+         })
+     }
+ 
++    /// Fades the window as a whole. It has to be transparent for this.
++    pub(crate) fn set_opacity(&mut self, opacity: f32) -> Result<()> {
++        self.opacity = opacity;
++        match &self.direct_composition {
++            Some(composition) => composition.set_opacity(opacity),
++            None => Ok(()),
++        }
++    }
++
+     pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+         self.atlas.clone()
+     }
+@@ -307,6 +319,7 @@ impl DirectXRenderer {
+             let composition =
+                 DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), self.hwnd)?;
+             composition.set_swap_chain(&resources.swap_chain)?;
++            composition.set_opacity(self.opacity)?;
+             Some(composition)
+         };
+ 
+@@ -1026,6 +1039,16 @@ impl DirectComposition {
+         }
+         Ok(())
+     }
++
++    fn set_opacity(&self, opacity: f32) -> Result<()> {
++        unsafe {
++            let effects = self.comp_device.CreateEffectGroup()?;
++            effects.SetOpacity2(opacity)?;
++            self.comp_visual.SetEffect(&effects)?;
++            self.comp_device.Commit()?;
++        }
++        Ok(())
++    }
+ }
+ 
+ impl DirectXGlobalElements {
+diff --git a/src/window.rs b/src/window.rs
+index 37e9d9a17..5c307ff39 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -872,6 +872,14 @@ impl PlatformWindow for WindowsWindow {
+             .ok();
+     }
+ 
++    fn set_opacity(&self, opacity: f32) {
++        self.state
++            .renderer
++            .borrow_mut()
++            .set_opacity(opacity)
++            .log_err();
++    }
++
+     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
+         self.state.background_appearance.set(background_appearance);
+         let hwnd = self.0.hwnd;

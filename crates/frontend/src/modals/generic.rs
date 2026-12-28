@@ -1,6 +1,10 @@
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    cell::Cell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use bridge::modal_action::{ModalAction, ProgressTrackerFinishType};
@@ -80,6 +84,11 @@ pub fn show_notification_with_note(
     window.push_notification(notification, cx);
 }
 
+/// How wide the window is for its text, which only wraps inside a known width.
+const PROGRESS_WIDTH: Pixels = px(480.0);
+const ERROR_WIDTH: Pixels = px(596.0);
+const MIN_HEIGHT: Pixels = px(96.0);
+
 #[derive(Clone)]
 struct ModalRoot {
     focus: FocusHandle,
@@ -87,6 +96,8 @@ struct ModalRoot {
     modal_action: ModalAction,
     title: SharedString,
     error_title: SharedString,
+    /// The size the window was last asked to be.
+    fitted: Rc<Cell<Option<Size<Pixels>>>>,
     _notify_task: Arc<Task<()>>,
 }
 
@@ -97,14 +108,28 @@ impl Focusable for ModalRoot {
 }
 
 impl ModalRoot {
-    fn render_modal(&self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn width(&self) -> Pixels {
+        if self.modal_action.get_error_message().is_some() {
+            ERROR_WIDTH
+        } else {
+            PROGRESS_WIDTH
+        }
+    }
+
+    /// Lays the dialog out for a window that's at least this large, and tells how large it became.
+    fn lay_out(&self, at_least: Size<Pixels>, window: &mut Window, cx: &mut App) -> (AnyElement, Size<Pixels>) {
+        let dialog = self.render_modal(window, cx).w(at_least.width).min_h(at_least.height);
+        let mut dialog = dialog.into_any_element();
+        let size = dialog.layout_as_root(Size::new(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
+        (dialog, size)
+    }
+
+    fn render_modal(&self, window: &mut Window, cx: &mut App) -> Stateful<Div> {
         let theme = cx.theme();
 
         let (content, footer, confirm_to_dismiss, opacity) =
             if let Some(error) = self.modal_action.get_error_message() {
-                // The window grows to fit its content, and text only wraps inside a known width, so
-                // without one a long error becomes a single line that runs off the screen
-                let error_widget = ErrorAlert::new(self.error_title.clone(), error.clone().into()).w(px(560.0).into());
+                let error_widget = ErrorAlert::new(self.error_title.clone(), error.clone().into());
                 let dismiss = Button::new("ok").label(t::common::ok()).on_click(|_, window, _| window.remove_window());
 
                 (error_widget.into_any_element(), dismiss.into_any_element(), true, 1.0)
@@ -183,13 +208,12 @@ impl ModalRoot {
         v_flex()
             .id("root")
             .role(accesskit::Role::Dialog)
-            .rounded(theme.radius_lg)
             .bg(theme.tokens.background)
-            .border_1()
-            .border_color(theme.border)
+            // Hyprland has borders and corners of its own, which ours would leave gaps to
+            .when(!crate::is_on_hyprland(), |this| {
+                this.rounded(theme.radius_lg).border_1().border_color(theme.border)
+            })
             .opacity(opacity)
-            .min_w(px(448.0))
-            .min_h_24()
             .p_4()
             .gap_3()
             .track_focus(&self.focus)
@@ -233,9 +257,16 @@ impl ModalRoot {
                 }
             })
             .child(DialogTitle::new().child(self.title.clone()))
-            .child(content)
+            .child(div().w_full().flex_grow(1.0).child(content))
             .child(footer)
     }
+}
+
+/// The size the window should become to fit its content, if it isn't right as it is. Hyprland never
+/// makes a window smaller by itself, which would leave the desktop to be seen next to the dialog.
+fn fitted_size(shown: Size<Pixels>, fitting: Size<Pixels>, only_grows: bool) -> Option<Size<Pixels>> {
+    let size = if only_grows { fitting.max(&shown) } else { fitting };
+    (size != shown).then_some(size)
 }
 
 fn render_progress_trackers(modal_action: &ModalAction, elapsed_modal: f32) -> (Vec<Div>, bool) {
@@ -356,17 +387,21 @@ impl Element for ModalRoot {
                 ..Default::default()
             }),
             |window| {
-                let dialog = self.render_modal(window, cx);
-                let mut any = dialog.into_any_element();
-
-                let size =
-                    any.layout_as_root(Size::new(AvailableSpace::MinContent, AvailableSpace::MinContent), window, cx);
-                if size != window.viewport_size() {
+                let (mut dialog, fitting) = self.lay_out(size(self.width(), MIN_HEIGHT), window, cx);
+                let shown = window.viewport_size();
+                // It's only asked for once, as the size may be up to whoever's using it
+                if self.fitted.replace(Some(fitting)) != Some(fitting)
+                    && let Some(size) = fitted_size(shown, fitting, crate::is_on_hyprland())
+                {
                     window.resize(size);
                 }
+                // Nothing is behind the dialog, so it has to fill a larger window
+                if shown.width > fitting.width || shown.height > fitting.height {
+                    dialog = self.lay_out(shown.max(&size(self.width(), MIN_HEIGHT)), window, cx).0;
+                }
 
-                any.prepaint_at(Point::default(), window, cx);
-                any
+                dialog.prepaint_at(Point::default(), window, cx);
+                dialog
             },
         )
     }
@@ -414,7 +449,7 @@ fn open_progress(
     modal_action: ModalAction,
     cancel_on_close: bool,
 ) {
-    let min_size = Size::new(px(448.0), px(96.0));
+    let min_size = size(PROGRESS_WIDTH, MIN_HEIGHT);
     let (bounds, display_id) = if let Some(display) = window.display(cx) {
         (display.bounds(), Some(display.id()))
     } else {
@@ -487,6 +522,7 @@ fn open_progress(
                     modal_action,
                     title,
                     error_title,
+                    fitted: Rc::default(),
                     _notify_task: Arc::new(task),
                 }
             })
@@ -494,5 +530,28 @@ fn open_progress(
     );
     if opened.is_err() && cancel_on_close {
         cancel.cancel();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{px, size};
+
+    use super::fitted_size;
+
+    #[test]
+    fn the_window_fits_its_content_or_stays_larger_on_hyprland() {
+        let shown = size(px(480.0), px(200.0));
+        for only_grows in [false, true] {
+            assert_eq!(fitted_size(shown, shown, only_grows), None);
+            let taller = size(px(480.0), px(230.0));
+            assert_eq!(fitted_size(shown, taller, only_grows), Some(taller));
+        }
+        let shorter = size(px(480.0), px(170.0));
+        assert_eq!(fitted_size(shown, shorter, false), Some(shorter));
+        assert_eq!(fitted_size(shown, shorter, true), None);
+        // An error is wider, and may be shorter
+        let wider = size(px(596.0), px(170.0));
+        assert_eq!(fitted_size(shown, wider, true), Some(size(px(596.0), px(200.0))));
     }
 }

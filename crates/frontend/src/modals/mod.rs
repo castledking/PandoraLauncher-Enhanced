@@ -19,6 +19,7 @@ pub mod install_compat;
 pub mod manual_curseforge_downloads;
 pub mod modrinth_install;
 pub mod move_instance_to_group;
+pub mod rename_group;
 pub mod rename_instance;
 pub mod select_icon;
 pub mod server_sync;

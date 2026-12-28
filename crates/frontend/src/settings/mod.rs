@@ -24,6 +24,7 @@ use schema::{
 use crate::{
     component::{
         generic_title_bar::TitleBar,
+        glass::WindowLook,
         resize_panel::{ResizePanel, ResizePanelState},
         setting_component::SettingComponent,
     },
@@ -55,6 +56,8 @@ pub struct SettingsRoot {
     descriptions_visible: bool,
     use_custom_titlebar: bool,
     embedded: bool,
+    /// That of the window the settings are in, unless it's the launcher's.
+    window_look: WindowLook,
     /// Whether `settings` has the pages of the new layout or those of the old one.
     redesigned: bool,
     sidebar_state: ResizePanelState,
@@ -108,6 +111,7 @@ impl SettingsRoot {
             search_state,
             use_custom_titlebar: crate::root::should_render_custom_titlebar(),
             embedded,
+            window_look: WindowLook::default(),
             redesigned: !InterfaceConfig::get(cx).workspace.classic_look,
             sidebar_state: sidebar_state(175.0, 150.0..=225.0, cx),
             redesign_sidebar_state: sidebar_state(210.0, 180.0..=280.0, cx),
@@ -332,7 +336,14 @@ impl Render for SettingsRoot {
             layers.extend(Root::render_dialog_layer(window, cx).map(IntoElement::into_any_element));
             layers.extend(Root::render_notification_layer(window, cx).map(IntoElement::into_any_element));
         }
-        div().size_full().child(content).children(layers)
+        div()
+            .size_full()
+            .when(!self.embedded, |this| {
+                self.window_look.follow_settings(window, cx);
+                this.bg(cx.theme().background.opacity(InterfaceConfig::get(cx).background_solidity()))
+            })
+            .child(content)
+            .children(layers)
     }
 }
 
@@ -1088,11 +1099,17 @@ pub fn open_settings_window(main_window: &Window, data: &DataEntities, cx: &mut 
         }),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(display_id, size(px(960.0), px(540.0)), cx))),
         window_min_size: Some(size(px(480.0), px(270.0))),
+        kind: if InterfaceConfig::get(cx).settings_hyprland_popout && crate::is_on_hyprland() {
+            WindowKind::Floating
+        } else {
+            WindowKind::Normal
+        },
         ..Default::default()
     };
     _ = cx.open_window(options, |window, cx| {
         let settings_root = cx.new(|cx| SettingsRoot::new(data, false, window, cx));
-        cx.new(|cx| Root::new(settings_root, window, cx))
+        // They have a background of their own, which can be see-through
+        cx.new(|cx| Root::new(settings_root, window, cx).bg(gpui::transparent_black()))
     });
 }
 

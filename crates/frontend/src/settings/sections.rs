@@ -29,6 +29,7 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
         font,
         font_size,
     ] = appearance::theme_items(window, cx);
+    let [translucency, blur, launcher_opacity, panels, frosted_panels] = appearance::transparency_items(cx);
     let [
         descriptions,
         separate_window,
@@ -71,6 +72,16 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
                 SettingGroup::new(
                     Some(t::settings::appearance::background),
                     [image, image_opacity.shown_if(has_image), random_image, image_folder],
+                ),
+                SettingGroup::new(
+                    Some(t::settings::appearance::transparency),
+                    [
+                        panels.shown_if(has_image),
+                        frosted_panels.shown_if(has_image),
+                        translucency,
+                        blur.shown_if(|_, interface| interface.launcher_translucency > 0),
+                        launcher_opacity,
+                    ],
                 ),
             ],
         )
@@ -115,13 +126,11 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
                 ),
                 SettingGroup::new(
                     Some(t::settings::appearance::window),
-                    [
-                        classic_look,
-                        os_titlebar,
-                        quit_with_main_window,
-                        separate_window,
-                        descriptions,
-                    ],
+                    [classic_look, os_titlebar, quit_with_main_window, separate_window]
+                        .into_iter()
+                        .chain(appearance::hyprland_popout_item())
+                        .chain([descriptions])
+                        .collect::<Vec<_>>(),
                 ),
             ],
         )

@@ -132,6 +132,7 @@ struct WgpuPipelines {
     poly_sprites: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
+    fade: wgpu::RenderPipeline,
 }
 
 /// One frame allocation of instance data, ready to bind.
@@ -203,6 +204,19 @@ impl WgpuResources {
     }
 }
 
+/// One triangle that's large enough to cover everything.
+const FADE_SHADERS: &str = "
+@vertex
+fn vs_fade(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fs_fade() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+";
+
 pub struct WgpuRenderer {
     /// Shared GPU context for device recovery coordination (unused on WASM).
     #[allow(dead_code)]
@@ -231,6 +245,8 @@ pub struct WgpuRenderer {
     device_lost: std::sync::Arc<std::sync::atomic::AtomicBool>,
     surface_configured: bool,
     needs_redraw: bool,
+    /// Of the window as a whole.
+    opacity: f32,
 }
 
 impl WgpuRenderer {
@@ -604,6 +620,7 @@ impl WgpuRenderer {
             device_lost: context.device_lost_flag(),
             surface_configured: true,
             needs_redraw: false,
+            opacity: 1.0,
         })
     }
 
@@ -1064,7 +1081,68 @@ impl WgpuRenderer {
             subpixel_sprites,
             poly_sprites,
             surfaces,
+            fade: Self::create_fade_pipeline(device, surface_format, alpha_mode),
         }
+    }
+
+    /// Covers all of the surface to multiply what's been drawn there by the blend constant.
+    fn create_fade_pipeline(
+        device: &wgpu::Device,
+        surface_format: wgpu::TextureFormat,
+        alpha_mode: wgpu::CompositeAlphaMode,
+    ) -> wgpu::RenderPipeline {
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gpui_fade_shaders"),
+            source: wgpu::ShaderSource::Wgsl(FADE_SHADERS.into()),
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("fade_layout"),
+            bind_group_layouts: &[],
+            immediate_size: 0,
+        });
+        let fade = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::Constant,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let keep = wgpu::BlendComponent {
+            dst_factor: wgpu::BlendFactor::One,
+            ..fade
+        };
+        let blend = wgpu::BlendState {
+            // The compositor does it to colors that aren't premultiplied
+            color: if alpha_mode == wgpu::CompositeAlphaMode::PostMultiplied {
+                keep
+            } else {
+                fade
+            },
+            alpha: fade,
+        };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("fade"),
+            layout: Some(&layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_fade"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_fade"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: surface_format,
+                    blend: Some(blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     fn create_path_intermediate(
@@ -1200,6 +1278,11 @@ impl WgpuRenderer {
 
     pub fn set_subpixel_layout(&mut self, is_bgr: bool) {
         self.is_bgr = is_bgr;
+    }
+
+    /// Fades the window as a whole. It has to be transparent for this.
+    pub fn set_opacity(&mut self, opacity: f32) {
+        self.opacity = opacity;
     }
 
     pub fn update_transparency(&mut self, transparent: bool) {
@@ -1530,6 +1613,18 @@ impl WgpuRenderer {
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
                 }
+            }
+
+            if self.opacity < 1.0 {
+                let opacity = f64::from(self.opacity.max(0.0));
+                pass.set_pipeline(&self.resources().pipelines.fade);
+                pass.set_blend_constant(wgpu::Color {
+                    r: opacity,
+                    g: opacity,
+                    b: opacity,
+                    a: opacity,
+                });
+                pass.draw(0..3, 0..1);
             }
         }
 

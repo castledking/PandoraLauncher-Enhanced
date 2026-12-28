@@ -9,7 +9,6 @@ use gpui_component::{
     ActiveTheme, Icon, IndexPath, Sizable, StyledExt,
     button::{Button, ButtonVariants},
     h_flex,
-    menu::{DropdownMenu, PopupMenuItem},
     select::{Select, SelectEvent, SelectState},
     table::TableState,
     v_flex,
@@ -20,8 +19,9 @@ use strum::IntoEnumIterator;
 
 use crate::{
     component::{
-        instance_identity::{editable_icon, editable_name, select_icon},
-        instance_list::InstanceList,
+        glass::glass_card,
+        instance_identity::{editable_icon, editable_name},
+        instance_list::{InstanceList, card_corner},
         named_dropdown::{NamedDropdown, NamedDropdownItem},
         welcome::Welcome,
     },
@@ -73,18 +73,20 @@ impl ServersPage {
 }
 
 impl Page for ServersPage {
-    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let create_server = Button::new("create_server")
             .success()
             .icon(PandoraIcon::Plus)
             .label(t::server::create::title())
             .on_click(cx.listener(|this, _, window, cx| this.open_create(window, cx)));
 
-        // wrapping in div makes it not take up the full space of the titlebar
-        let select_view =
-            div().child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
+        let (total, running) = self.server_table.read(cx).delegate().summary();
+        let summary = (total > 0).then(|| t::server::list::summary(total, running));
+        Some(list_controls([create_server.into_any_element()], &self.view_dropdown, summary, cx).into_any_element())
+    }
 
-        h_flex().gap_3().child(create_server).child(select_view)
+    fn on_glass(&self, cx: &App) -> bool {
+        !self.scrollable(cx) && !self.server_table.read(cx).delegate().show_empty_state(cx)
     }
 
     fn scrollable(&self, cx: &App) -> bool {
@@ -99,7 +101,7 @@ impl Render for ServersPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = InterfaceConfig::get(cx).servers_view_mode;
         let background = || InstanceList::creation_background(&self.server_table, px(0.));
-        if self.server_table.read(cx).delegate().show_empty_state(view, cx) {
+        if self.server_table.read(cx).delegate().show_empty_state(cx) {
             return div()
                 .relative()
                 .size_full()
@@ -110,13 +112,6 @@ impl Render for ServersPage {
 
         match view {
             ViewMode::Cards => {
-                let (total, running) = self.server_table.read(cx).delegate().summary();
-                let header = h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t::server::list::summary(total, running));
-
                 let cards = self.server_table.update(cx, |table, cx| table.delegate().render_cards(cx));
 
                 v_flex()
@@ -125,9 +120,7 @@ impl Render for ServersPage {
                     .min_h_full()
                     .flex_shrink_0()
                     .p_4()
-                    .gap_3()
                     .child(background())
-                    .child(header)
                     .child(cards)
                     .into_any_element()
             },
@@ -136,83 +129,30 @@ impl Render for ServersPage {
     }
 }
 
-/// Additional actions for a server card.
-fn server_menu(server: &InstanceEntry, data: &DataEntities, index: usize) -> impl IntoElement {
-    let id = server.id;
-    let name = server.name.clone();
-    let folder = server
-        .configuration
-        .server
-        .as_ref()
-        .map(|config| config.platform)
-        .unwrap_or_default()
-        .working_directory(&server.dot_minecraft_folder);
-    let backend_handle = data.backend_handle.clone();
-    let instances = data.instances.clone();
-
-    Button::new(("server-menu", index))
-        .ghost()
-        .small()
-        .icon(PandoraIcon::Menu)
-        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-            menu.item(PopupMenuItem::new(t::server::action::open_folder()).on_click({
-                let folder = folder.clone();
-                move |_, window, cx| crate::open_folder(&folder, window, cx)
-            }))
-            .item(PopupMenuItem::new("Move to Group").on_click({
-                let instance_id = id;
-                let instance_name = name.clone();
-                let instances = instances.clone();
-                let backend_handle = backend_handle.clone();
-                move |_, window, cx| {
-                    crate::modals::move_instance_to_group::open_move_instance_to_group_modal(
-                        instance_id,
-                        instance_name.clone(),
-                        instances.clone(),
-                        backend_handle.clone(),
-                        window,
-                        cx,
-                    );
-                }
-            }))
-            // A server is an instance underneath, so it renames and takes an icon
-            // exactly the way one does. The instance card offers the same two, in
-            // the same order, so the two menus read the same.
-            .item(PopupMenuItem::new(t::common::rename()).on_click({
-                let name = name.clone();
-                let backend_handle = backend_handle.clone();
-                move |_, window, cx| {
-                    crate::modals::rename_instance::open_rename_instance(
-                        id,
-                        name.clone(),
-                        backend_handle.clone(),
-                        window,
-                        cx,
-                    );
-                }
-            }))
-            .item(PopupMenuItem::new(t::instance::select_icon()).on_click({
-                let backend_handle = backend_handle.clone();
-                move |_, window, cx| select_icon(id, &backend_handle, window, cx)
-            }))
-            .separator()
-            .item(
-                crate::component::instance_list::delete_menu_item(t::server::action::delete()).on_click({
-                    let name = name.clone();
-                    let backend_handle = backend_handle.clone();
-                    move |_, window, cx| {
-                        crate::component::instance_list::delete_instance(
-                            id,
-                            &name,
-                            &backend_handle,
-                            window.modifiers().shift,
-                            window,
-                            cx,
-                        );
-                    }
-                }),
-            )
-        })
+/// The buttons of a page with cards or a list, with the choice between those, and what's in it.
+pub(crate) fn list_controls(
+    buttons: impl IntoIterator<Item = AnyElement>,
+    view: &Entity<SelectState<NamedDropdown<ViewMode>>>,
+    summary: Option<String>,
+    cx: &App,
+) -> impl IntoElement {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_3()
+        .children(buttons)
+        // On its own it would take all of the space that's left
+        .child(div().child(Select::new(view).title_prefix(format!("{}: ", t::instance::view_mode()))))
+        .children(summary.map(|summary| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_right()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(summary)
+        }))
 }
 
 fn render_empty_state(cx: &mut Context<ServersPage>) -> impl IntoElement {
@@ -354,8 +294,6 @@ pub(crate) fn render_server_card(server: &InstanceEntry, data: &DataEntities, cx
     let icon = editable_icon(server, &data.backend_handle, ViewMode::Cards, cx);
     let subtitle = server_details(config, &server.configuration.minecraft_version);
 
-    let menu = server_menu(server, data, index);
-
     let warning = (!config.eula_accepted).then(|| {
         h_flex()
             .gap_1p5()
@@ -389,7 +327,8 @@ pub(crate) fn render_server_card(server: &InstanceEntry, data: &DataEntities, cx
             theme.border
         })
         .rounded(theme.radius_lg)
-        .child(div().absolute().right_2().top_2().child(menu))
+        .child(glass_card(cx))
+        .child(card_corner(server, data))
         .child(
             h_flex().w_full().gap_2().child(icon).child(
                 v_flex()

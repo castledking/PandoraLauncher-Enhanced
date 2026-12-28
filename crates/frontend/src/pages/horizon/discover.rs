@@ -520,10 +520,6 @@ impl HorizonDiscoverPage {
 }
 
 impl Page for HorizonDiscoverPage {
-    fn controls(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-
     fn scrollable(&self, _: &App) -> bool {
         false
     }

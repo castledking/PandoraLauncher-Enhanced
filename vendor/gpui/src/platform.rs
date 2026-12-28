@@ -847,6 +847,9 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn background_appearance(&self) -> WindowBackgroundAppearance;
     fn set_title(&mut self, title: &str);
     fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance);
+    /// Fades all that's in the window, including its background. Does nothing where that isn't
+    /// implemented.
+    fn set_opacity(&self, _opacity: f32) {}
     fn minimize(&self);
     fn zoom(&self);
     fn toggle_fullscreen(&self);

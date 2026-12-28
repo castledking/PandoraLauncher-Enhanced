@@ -16,7 +16,7 @@ use crate::{
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     png_render_cache,
-    workspace::{SidebarLayout, WorkspacePage},
+    workspace::{SidebarLayout, WorkspaceNavigation, WorkspacePage},
 };
 
 pub(super) fn game_icon(game: GameId) -> AnyElement {
@@ -314,31 +314,96 @@ impl LauncherUI {
     }
 }
 
-pub(super) fn workspace_tabs(route: &PageType, cx: &App) -> Option<AnyElement> {
-    let (game, page) = route.workspace()?;
-    let config = InterfaceConfig::get(cx);
-    let navigation = &config.workspace;
-    let tabs = navigation.pages(game, config.show_quickplay_page, !config.hide_skins).map(|tab| {
-        let dest = navigation.target(game, Some(tab), config.show_quickplay_page, !config.hide_skins);
-        Button::new(tab.title())
-            .small()
-            .ghost()
-            .icon(tab.icon())
-            .label(tab.title())
-            .selected(tab == page)
-            .on_click(move |_, window, cx| crate::root::switch_page(dest.clone(), &[], window, cx))
-    });
-    Some(
-        h_flex()
-            .w_full()
-            .px_3()
-            .py_1()
+/// The game a page is for, which switches to another, and tabs with that game's pages. They lose their
+/// names where they don't fit in `width`, which `Navigation::compact` says. In the smallest of windows
+/// that isn't enough, and there's only the one that's open. The sidebar has the others.
+pub(super) struct Navigation {
+    pub tabs: AnyElement,
+    pub compact: bool,
+}
+
+impl Navigation {
+    pub fn new(route: &PageType, width: Pixels, window: &Window, cx: &App) -> Option<Self> {
+        let (game, page) = route.workspace()?;
+        let config = InterfaceConfig::get(cx);
+        let navigation = config.workspace.clone();
+        let (show_quickplay, show_skins) = (config.show_quickplay_page, !config.hide_skins);
+        let mut pages: Vec<_> = navigation.pages(game, show_quickplay, show_skins).collect();
+        let compact = Self::width_with_names(&pages, window, cx) > width;
+        if window.rem_size() * (3.5 + 1.75 * pages.len() as f32) > width {
+            pages.retain(|tab| *tab == page);
+        }
+
+        let tabs = pages.into_iter().map(|tab| {
+            let target = navigation.target(game, Some(tab), show_quickplay, show_skins);
+            Button::new(tab.title())
+                .small()
+                .ghost()
+                .icon(tab.icon())
+                .map(|button| {
+                    if compact {
+                        button.tooltip(tab.title())
+                    } else {
+                        button.label(tab.title())
+                    }
+                })
+                .selected(tab == page)
+                .on_click(move |_, window, cx| crate::root::switch_page(target.clone(), &[], window, cx))
+        });
+        let tabs = h_flex()
+            .flex_shrink_0()
             .gap_1()
-            .flex_wrap()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(game_icon(game))
+            .child(game_switcher(game, page, navigation.clone(), show_quickplay, show_skins))
             .children(tabs)
-            .into_any_element(),
-    )
+            .into_any_element();
+        Some(Self { tabs, compact })
+    }
+
+    fn width_with_names(pages: &[WorkspacePage], window: &Window, cx: &App) -> Pixels {
+        // As the tabs are drawn: small text next to an icon, between the paddings and gaps
+        let rem = window.rem_size();
+        let mut style = window.text_style();
+        style.font_family = cx.theme().font_family.clone();
+        let names = pages.iter().map(|page| {
+            let title = SharedString::from(page.title());
+            let run = style.to_run(title.len());
+            window.text_system().shape_line(title, rem * 0.875, &[run], None).width
+        });
+        names.fold(rem * 3.5, |width, name| width + name + rem * 2.5)
+    }
+}
+
+/// The icon of a game, with a menu to go to the same page of another one.
+fn game_switcher(
+    game: GameId,
+    page: WorkspacePage,
+    navigation: WorkspaceNavigation,
+    show_quickplay: bool,
+    show_skins: bool,
+) -> AnyElement {
+    if navigation.games().count() < 2 {
+        return div().px_2().child(game_icon(game)).into_any_element();
+    }
+    Button::new("switch-game")
+        .ghost()
+        .small()
+        .child(game_icon(game))
+        .dropdown_caret(true)
+        .tooltip(t::workspace::switch_game())
+        .dropdown_menu(move |menu, _, _| {
+            navigation.games().fold(menu, |menu, choice| {
+                let target = navigation.counterpart(choice, page, show_quickplay, show_skins);
+                let title = target.workspace().map_or(page, |(_, page)| page).title();
+                let item = PopupMenuItem::element(move |_, _| {
+                    let name = format!("{} {title}", choice.name());
+                    h_flex().gap_2().child(game_icon(choice)).child(name)
+                });
+                menu.item(item.checked(choice == game).on_click(move |_, window, cx| {
+                    if choice != game {
+                        crate::root::switch_page(target.clone(), &[], window, cx);
+                    }
+                }))
+            })
+        })
+        .into_any_element()
 }

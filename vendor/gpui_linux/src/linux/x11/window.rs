@@ -1602,6 +1602,10 @@ impl PlatformWindow for X11Window {
         state.renderer.update_transparency(transparent);
     }
 
+    fn set_opacity(&self, opacity: f32) {
+        self.0.state.borrow_mut().renderer.set_opacity(opacity);
+    }
+
     fn background_appearance(&self) -> WindowBackgroundAppearance {
         self.0.state.borrow().background_appearance
     }

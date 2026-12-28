@@ -1,4 +1,4 @@
-//! The skin or cape being drawn: its layers, the drawing done on them, and the steps to undo.
+//! The skin, cape or ears being drawn: its layers, the drawing done on them, and the steps to undo.
 
 use std::sync::Arc;
 
@@ -13,7 +13,7 @@ use super::{
     picture::Picture,
     wings,
 };
-use crate::skin_renderer::BodyPartType;
+use crate::{ears, skin_renderer::BodyPartType};
 
 const MAX_UNDO: usize = 200;
 /// How much the undo steps can add up to for the largest capes, where each may have to hold a whole
@@ -131,7 +131,7 @@ impl Snapshot {
 pub(super) fn base_layer(kind: Kind) -> &'static str {
     match kind {
         Kind::Skin => t::skins::editor::base_layer(),
-        Kind::Cape => t::capes::editor::base_layer(),
+        Kind::Cape | Kind::Ears => t::capes::editor::base_layer(),
     }
 }
 
@@ -317,7 +317,7 @@ impl Document {
     pub fn variant(&self) -> SkinVariant {
         match self.state.canvas {
             Canvas::Skin(variant) => variant,
-            Canvas::Cape { .. } => SkinVariant::Classic,
+            Canvas::Cape { .. } | Canvas::Ears { .. } => SkinVariant::Classic,
         }
     }
 
@@ -445,7 +445,7 @@ impl Document {
 
     // Drawing, all of it on the active layer and between `begin` and `commit`
 
-    fn set(&mut self, x: i32, y: i32, color: Rgba) {
+    pub(super) fn set(&mut self, x: i32, y: i32, color: Rgba) {
         if !self.state.canvas.contains(x, y) {
             return;
         }
@@ -459,7 +459,7 @@ impl Document {
     }
 
     /// What the active layer had here before the change being made.
-    fn original(&self, x: i32, y: i32) -> Rgba {
+    pub(super) fn original(&self, x: i32, y: i32) -> Rgba {
         let frame = self.before.as_ref().unwrap_or(&self.state).frame();
         frame.layers[frame.active].pixels[(x, y)]
     }
@@ -722,7 +722,7 @@ impl Document {
         match self.state.canvas {
             Canvas::Skin(SkinVariant::Slim) => drawn.next().is_some(),
             Canvas::Skin(_) => drawn.next().is_none(),
-            Canvas::Cape { .. } => false,
+            Canvas::Cape { .. } | Canvas::Ears { .. } => false,
         }
     }
 
@@ -862,20 +862,24 @@ impl Document {
         self.frame().flattened()
     }
 
-    /// The skin, or the frame of a cape, as the game reads it.
+    /// The skin, the frame of a cape or the ears as the game reads them.
     pub fn finished(&self) -> Picture {
         finished(self.frame(), self.state.canvas)
     }
 
     pub fn to_png(&self) -> Vec<u8> {
         match self.kind() {
-            Kind::Skin => self.finished().to_png(),
+            Kind::Skin | Kind::Ears => self.finished().to_png(),
             Kind::Cape => self.to_cape().to_png(),
         }
     }
 
     /// What's likely not meant to be the way it is.
     pub fn problems(&self, flattened: &Picture) -> Vec<Problem> {
+        if self.kind() == Kind::Ears {
+            // Whatever's on them is how someone wanted them to look
+            return Vec::new();
+        }
         if self.kind() == Kind::Cape {
             // Those of the overlay are only worn over the cape's
             let canvas = self.state.canvas;
@@ -1045,9 +1049,14 @@ pub(super) fn blank(canvas: Canvas, on: impl Fn(BodyPartType) -> bool) -> Pictur
 
 /// The game never sees through a skin's body itself, so what's empty there is black, and the
 /// columns slim arms don't have are left empty, which is how a slim skin is told from a classic
-/// one. Capes are as they're drawn.
+/// one. Ears are solid or not there, and capes as they're drawn.
 fn finished(frame: &Frame, canvas: Canvas) -> Picture {
     let mut pixels = frame.flattened();
+    if canvas.kind() == Kind::Ears {
+        for pixel in pixels.pixels_mut() {
+            *pixel = ears::seen(*pixel);
+        }
+    }
     let layout = Layout::of(canvas);
     for face in layout.faces().iter().filter(|face| face.part.is_base()) {
         for at in face.rect.pixels() {

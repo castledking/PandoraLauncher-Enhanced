@@ -637,10 +637,6 @@ impl HytaleBrowsePage {
 }
 
 impl Page for HytaleBrowsePage {
-    fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-
     fn scrollable(&self, _cx: &App) -> bool {
         false
     }

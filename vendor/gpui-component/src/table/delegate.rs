@@ -97,6 +97,12 @@ pub trait TableDelegate: Sized + 'static {
         div().id(("row", row_ix))
     }
 
+    /// Whether the row is divided into columns, rather than being one whole such as the header of
+    /// the rows below it.
+    fn has_columns(&self, row_ix: usize, cx: &App) -> bool {
+        true
+    }
+
     /// Render the context menu for the row at the given row index.
     fn context_menu(
         &mut self,

@@ -1,9 +1,10 @@
-use std::{sync::Arc, time::Instant};
+use std::{ops::RangeInclusive, sync::Arc, time::Instant};
 
 use gpui::{
-    App, AppContext, AvailableSpace, Bounds, Context, Element, Entity, IntoElement, RenderImage, SharedString, Size,
-    Style, Task, px, size,
+    App, AppContext, AvailableSpace, Bounds, Context, Element, Entity, IntoElement, RenderImage, ScrollDelta,
+    ScrollWheelEvent, SharedString, Size, Style, Task, px, size,
 };
+use image::RgbaImage;
 use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
 
 use crate::{
@@ -16,12 +17,30 @@ pub const DEFAULT_YAW: f64 = 22.5;
 pub const DEFAULT_PITCH: f64 = 10.5;
 pub const DEFAULT_ANIMATION: f64 = 1.0 / 16.0;
 
+/// How close the player can be, in percent.
+const ZOOM_PERCENT: RangeInclusive<i32> = 50..=400;
+
+pub fn zoom_from_percent(percent: i32) -> f64 {
+    percent.clamp(*ZOOM_PERCENT.start(), *ZOOM_PERCENT.end()) as f64 / 100.0
+}
+
+/// How close the player is after the wheel's been turned over them, in percent.
+pub fn scroll_zoom(percent: i32, event: &ScrollWheelEvent) -> i32 {
+    let up = match event.delta {
+        ScrollDelta::Pixels(pixels) => pixels.y.as_f32(),
+        ScrollDelta::Lines(lines) => lines.y,
+    };
+    let steps = if up == 0.0 { 0 } else { up.signum() as i32 };
+    (percent + steps * 5).clamp(*ZOOM_PERCENT.start(), *ZOOM_PERCENT.end())
+}
+
 struct RenderedPlayerModel {
     image: Arc<RenderImage>,
     skin: UniqueBytes,
     cape: Option<UniqueBytes>,
     textures: Option<CapeTextures>,
     wings: bool,
+    ears: Option<Arc<RgbaImage>>,
     variant: SkinVariant,
     yaw: f64,
     pitch: f64,
@@ -43,6 +62,8 @@ pub struct PlayerModelState {
     pub drawn_cape: Option<CapeTextures>,
     /// Shows the cape's wings rather than the cape itself.
     pub wings: bool,
+    /// The picture of the ears on the head, if there are any.
+    pub ears: Option<Arc<RgbaImage>>,
     pub variant: SkinVariant,
     pub yaw: f64,
     pub pitch: f64,
@@ -69,6 +90,7 @@ impl PlayerModelState {
             cape: None,
             drawn_cape: None,
             wings: false,
+            ears: None,
             variant,
             yaw: DEFAULT_YAW,
             pitch: DEFAULT_PITCH,
@@ -148,6 +170,7 @@ impl PlayerModelState {
             || rendered.cape != self.cape
             || rendered.textures != *textures
             || rendered.wings != self.wings
+            || rendered.ears.as_ref().map(Arc::as_ptr) != self.ears.as_ref().map(Arc::as_ptr)
             || rendered.zoom != zoom
             || &rendered.disabled_layers != disabled_layers;
     }
@@ -278,9 +301,7 @@ impl Element for PlayerModel {
         let window_scale = window.scale_factor();
         let image_height = (element_height * window_scale) as u32;
         let image_width = (element_width * window_scale) as u32;
-        let zoom = self
-            .zoom
-            .unwrap_or_else(|| InterfaceConfig::get(cx).player_model_zoom.clamp(50, 400) as f64 / 100.0);
+        let zoom = self.zoom.unwrap_or_else(|| zoom_from_percent(InterfaceConfig::get(cx).player_model_zoom));
         let disabled_layers = self
             .hidden_parts
             .take()
@@ -296,6 +317,7 @@ impl Element for PlayerModel {
                     || cape.is_none()
                     || state.read_cape.as_ref().map(|(bytes, _)| bytes) == cape.as_ref();
                 let wings = state.wings;
+                let ears = state.ears.clone();
                 let yaw = state.yaw;
                 let pitch = state.pitch;
                 let animation = state.animation;
@@ -309,6 +331,7 @@ impl Element for PlayerModel {
                 let (send, recv) = tokio::sync::oneshot::channel();
 
                 let render_nameplate = nameplate.clone();
+                let render_ears = ears.clone();
                 cx.background_executor()
                     .spawn(async move {
                         let nameplate = render_nameplate;
@@ -324,6 +347,7 @@ impl Element for PlayerModel {
                             &skin,
                             textures.as_ref(),
                             wings,
+                            render_ears.as_deref(),
                             variant,
                             image_width,
                             image_height,
@@ -369,6 +393,7 @@ impl Element for PlayerModel {
                             cape,
                             textures,
                             wings,
+                            ears,
                             variant,
                             yaw,
                             pitch,

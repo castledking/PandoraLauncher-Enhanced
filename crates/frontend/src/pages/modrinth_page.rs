@@ -1283,10 +1283,6 @@ impl PrimaryAction {
 }
 
 impl Page for ModrinthSearchPage {
-    fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-
     fn scrollable(&self, _cx: &App) -> bool {
         false
     }

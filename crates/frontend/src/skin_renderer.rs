@@ -1,7 +1,7 @@
 use image::{GenericImageView, ImageFormat, Pixel, RgbaImage};
 use schema::minecraft_profile::SkinVariant;
 
-use crate::cape::CapeTextures;
+use crate::{cape::CapeTextures, ears};
 
 #[derive(Clone, Copy, Debug)]
 struct V3 {
@@ -100,6 +100,8 @@ pub enum BodyPartType {
     /// The wings, which are on the cape's picture as well and worn instead of it.
     Elytra,
     ElytraOverlay,
+    /// The two on top of the head, which have a picture of their own.
+    Ears,
     /// The name floating over the head. Flat, and drawn from both sides, so it turns with the
     /// player and reads backwards from behind.
     Nameplate,
@@ -155,8 +157,9 @@ impl BodyPartType {
         }
     }
 
-    pub const fn inflate(self) -> f64 {
-        match self {
+    /// How much larger than its picture this is drawn, on every side.
+    const fn inflate(self) -> V3 {
+        let evenly = match self {
             Self::HeadOverlay
             | Self::RightArmOverlay
             | Self::LeftArmOverlay
@@ -166,8 +169,10 @@ impl BodyPartType {
             Self::BodyOverlay => 0.24,
             Self::Elytra => 1.0,
             Self::ElytraOverlay => 1.25,
+            Self::Ears => return V3::new(1.0, 1.0, 0.2),
             _ => 0.0,
-        }
+        };
+        V3::new(evenly, evenly, evenly)
     }
 
     pub const fn allow_transparency(self) -> bool {
@@ -181,6 +186,7 @@ impl BodyPartType {
             | Self::CapeOverlay
             | Self::Elytra
             | Self::ElytraOverlay
+            | Self::Ears
             | Self::Nameplate => true,
             _ => false,
         }
@@ -242,7 +248,7 @@ impl IdlePose {
     fn part_transform(&self, part: BodyPartType) -> PartTransform {
         use BodyPartType::*;
         match part {
-            Head | HeadOverlay => {
+            Head | HeadOverlay | Ears => {
                 // Pitch in the head's own frame, then turn it, so looking up stays looking up
                 // whichever way the head is facing
                 let rotation = Mat3::rotation_y(self.head_yaw.to_radians())
@@ -310,12 +316,12 @@ impl BodyPartDef {
         let w = self.max.x - self.min.x;
         let h = self.max.y - self.min.y;
         let d = self.max.z - self.min.z;
-        let x0 = self.min.x - inflate;
-        let y0 = self.min.y - inflate;
-        let z0 = self.min.z - inflate;
-        let x1 = self.max.x + inflate;
-        let y1 = self.max.y + inflate;
-        let z1 = self.max.z + inflate;
+        let x0 = self.min.x - inflate.x;
+        let y0 = self.min.y - inflate.y;
+        let z0 = self.min.z - inflate.z;
+        let x1 = self.max.x + inflate.x;
+        let y1 = self.max.y + inflate.y;
+        let z1 = self.max.z + inflate.z;
         let tx = self.tx;
         let ty = self.ty;
         let flip_x = self.flip_x;
@@ -370,7 +376,8 @@ impl BodyPartDef {
                 uvs: [(tx + d, ty + d), (tx, ty + d), (tx, ty + d + h), (tx + d, ty + d + h)],
                 normal: V3::new(-1.0, 0.0, 0.0),
                 allow_transparency,
-            },
+            }
+            .flip_uv_horz(flip_x),
             // Left face (+X, player's left) – texture at (tx+d+w, ty+d) size d×h
             Quad {
                 verts: [
@@ -387,7 +394,8 @@ impl BodyPartDef {
                 ],
                 normal: V3::new(1.0, 0.0, 0.0),
                 allow_transparency,
-            },
+            }
+            .flip_uv_horz(flip_x),
             // Top face (+Y) – texture at (tx+d, ty) size w×d
             Quad {
                 verts: [
@@ -423,7 +431,8 @@ impl BodyPartDef {
             .flip_uv_vert(flip_z),
         ];
 
-        if flip_x || flip_z {
+        // Mirroring and turning around both have the sides trade places, so together they don't
+        if flip_x != flip_z {
             unsafe {
                 std::ptr::swap(&raw mut quads[2].uvs, &raw mut quads[3].uvs);
             }
@@ -922,6 +931,7 @@ pub enum PixelGrid {
     Overlay,
     Cape,
     CapeOverlay,
+    Ears,
 }
 
 /// How the player is drawn, besides what's on it.
@@ -940,6 +950,7 @@ impl PixelGrid {
             Self::Overlay => part.is_overlay(),
             Self::Cape => part.is_cape() && !part.is_cape_overlay(),
             Self::CapeOverlay => part.is_cape_overlay(),
+            Self::Ears => part == BodyPartType::Ears,
         }
     }
 }
@@ -1054,9 +1065,11 @@ fn rasterize_triangle(
 impl ProjectedQuad {
     fn rasterize(&self, skin: &RgbaImage, output: &mut RgbaImage, zbuf: &mut [f64], grid: PixelGrid) {
         let grid = grid.is_on(self.part_type);
-        // Larger capes have more pixels in the same place
+        // Larger capes and ears have more pixels in the same place
         let (scale_x, scale_y) = if self.part_type.is_cape() {
             (skin.width() as f64 / 64.0, skin.height() as f64 / 32.0)
+        } else if self.part_type == BodyPartType::Ears {
+            (skin.width() as f64 / ears::WIDTH as f64, skin.height() as f64 / ears::HEIGHT as f64)
         } else {
             (1.0, 1.0)
         };
@@ -1129,10 +1142,27 @@ impl WornCape {
     }
 }
 
+/// Both ears, which are the same drawing and aren't mirrored.
+static EARS: [BodyPartDef; 2] = [ear(-6.0), ear(6.0)];
+
+/// Where MinecraftCapes puts an ear: around the top corner of the head on that side.
+const fn ear(x: f64) -> BodyPartDef {
+    BodyPartDef {
+        min: V3::new(x - 3.0, 14.0, 0.0),
+        max: V3::new(x + 3.0, 20.0, 1.0),
+        pivot: None,
+        tx: 0.0,
+        ty: 0.0,
+        flip_x: false,
+        part_type: BodyPartType::Ears,
+    }
+}
+
 fn collect_quads(
     is_legacy: bool,
     is_slim: bool,
     cape: Option<WornCape>,
+    has_ears: bool,
     yaw_deg: f64,
     pitch_deg: f64,
     sway_progress: f64,
@@ -1167,6 +1197,11 @@ fn collect_quads(
         }
     }
 
+    let has_ears = has_ears && !disabled_layers.contains(&BodyPartType::Ears);
+    for ear in EARS.iter().filter(|_| has_ears) {
+        ear.add_projected_quads(&mut projected_quads, &rot, light0, light1, sway_progress, pose, true);
+    }
+
     projected_quads
 }
 
@@ -1189,6 +1224,7 @@ pub fn render_skin_3d(
     skin_png_bytes: &[u8],
     cape: Option<&CapeTextures>,
     wings: bool,
+    ears: Option<&RgbaImage>,
     variant: SkinVariant,
     out_width: u32,
     out_height: u32,
@@ -1223,15 +1259,29 @@ pub fn render_skin_3d(
         SkinVariant::Other => !is_legacy && skin.get_pixel(54, 20)[3] < 20,
     };
 
-    let mut projected_quads =
-        collect_quads(is_legacy, is_slim, worn, yaw_deg, pitch_deg, sway_progress, pose, &disabled_layers);
+    let mut projected_quads = collect_quads(
+        is_legacy,
+        is_slim,
+        worn,
+        ears.is_some(),
+        yaw_deg,
+        pitch_deg,
+        sway_progress,
+        pose,
+        &disabled_layers,
+    );
     let skin = skin.into_rgba8();
 
     let nameplate = nameplate.filter(|text| !text.is_empty()).map(crate::pixel_font::render_nameplate);
     let (x_offset, mut y_offset) = offset;
     if let Some(texture) = &nameplate {
         let rot = Mat3::rotation_yx(yaw_deg.to_radians(), pitch_deg.to_radians());
-        projected_quads.push(nameplate_quad(texture, &rot, pose));
+        let bottom = if ears.is_some() {
+            NAMEPLATE_OVER_EARS
+        } else {
+            NAMEPLATE_BOTTOM
+        };
+        projected_quads.push(nameplate_quad(texture, bottom, &rot, pose));
         y_offset += NAMEPLATE_CENTERING;
     }
 
@@ -1257,6 +1307,7 @@ pub fn render_skin_3d(
         let texture = match projected_quad.part_type {
             part if part.is_cape_overlay() => cape.and_then(|cape| cape.overlay.as_deref()),
             part if part.is_cape() => cape.map(|cape| &*cape.cape),
+            BodyPartType::Ears => ears,
             BodyPartType::Nameplate => nameplate.as_ref(),
             _ => Some(&skin),
         };
@@ -1317,13 +1368,24 @@ pub const CAPE_BOXES: [SkinBox; 2] = [
     },
 ];
 
+/// Where an ear is unfolded on an ordinary picture of them.
+pub const EAR_BOX: SkinBox = SkinBox {
+    part: BodyPartType::Ears,
+    x: 0,
+    y: 0,
+    width: 6,
+    height: 6,
+    depth: 1,
+};
+
 /// The model as [`render_skin_3d`] would draw it, for telling what's under the mouse.
 pub struct SkinProjection {
     quads: Vec<ProjectedQuad>,
     cape_scale: f64,
+    ears_scale: f64,
 }
 
-/// A pixel of the skin or the cape somewhere on the model.
+/// A pixel of the skin, the cape or the ears somewhere on the model.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SkinHit {
     pub part: BodyPartType,
@@ -1345,10 +1407,13 @@ impl SkinHit {
 }
 
 impl SkinProjection {
+    /// `ears` is how many times as wide as an ordinary one the picture of the ears is, if any are
+    /// worn.
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         variant: SkinVariant,
         cape: Option<WornCape>,
+        ears: Option<u32>,
         width: f64,
         height: f64,
         yaw_deg: f64,
@@ -1360,7 +1425,8 @@ impl SkinProjection {
         hidden: &[BodyPartType],
     ) -> Self {
         let is_slim = variant == SkinVariant::Slim;
-        let mut quads = collect_quads(false, is_slim, cape, yaw_deg, pitch_deg, sway_progress, pose, hidden);
+        let has_ears = ears.is_some();
+        let mut quads = collect_quads(false, is_slim, cape, has_ears, yaw_deg, pitch_deg, sway_progress, pose, hidden);
         sort_back_to_front(&mut quads);
         let scale = model_scale(width, height, zoom);
         for quad in &mut quads {
@@ -1375,6 +1441,7 @@ impl SkinProjection {
         Self {
             quads,
             cape_scale: cape.map_or(1.0, |cape| cape.scale as f64),
+            ears_scale: ears.unwrap_or(1) as f64,
         }
     }
 
@@ -1401,7 +1468,11 @@ impl SkinProjection {
                 continue;
             }
 
-            let scale = if quad.part_type.is_cape() { self.cape_scale } else { 1.0 };
+            let scale = match quad.part_type {
+                part if part.is_cape() => self.cape_scale,
+                BodyPartType::Ears => self.ears_scale,
+                _ => 1.0,
+            };
             let uvs = quad.uvs.map(|(u, v)| (u * scale, v * scale));
             let (u0, v0) = uvs[0];
             let (width, height) = (uvs[1].0 - u0, uvs[3].1 - v0);
@@ -1430,19 +1501,21 @@ impl SkinProjection {
 const NAMEPLATE_SCALE: f64 = 0.22;
 /// Where the plate's bottom edge sits: clear of the head even while it's tilted back looking up.
 const NAMEPLATE_BOTTOM: f64 = 18.5;
+/// As far above the ears, which stick out over the head.
+const NAMEPLATE_OVER_EARS: f64 = 22.5;
 /// How far the model moves down to stay centred with a plate on top of it.
 pub const NAMEPLATE_CENTERING: f64 = 2.2;
 
-/// The nameplate as a single upright quad over the head, facing the way the player does.
-fn nameplate_quad(texture: &RgbaImage, rot: &Mat3, pose: &IdlePose) -> ProjectedQuad {
+/// The nameplate as a single upright quad over the head, which can be read from behind too.
+fn nameplate_quad(texture: &RgbaImage, bottom: f64, rot: &Mat3, pose: &IdlePose) -> ProjectedQuad {
     let (texels_wide, texels_high) = (texture.width() as f64, texture.height() as f64);
     let half_width = texels_wide * NAMEPLATE_SCALE / 2.0;
-    let top = NAMEPLATE_BOTTOM + texels_high * NAMEPLATE_SCALE;
+    let top = bottom + texels_high * NAMEPLATE_SCALE;
     let corners = [
         V3::new(-half_width, top, 0.0),
         V3::new(half_width, top, 0.0),
-        V3::new(half_width, NAMEPLATE_BOTTOM, 0.0),
-        V3::new(-half_width, NAMEPLATE_BOTTOM, 0.0),
+        V3::new(half_width, bottom, 0.0),
+        V3::new(-half_width, bottom, 0.0),
     ];
 
     let mut verts = [V3::new(0.0, 0.0, 0.0); 4];
@@ -1453,15 +1526,15 @@ fn nameplate_quad(texture: &RgbaImage, rot: &Mat3, pose: &IdlePose) -> Projected
         avg_z += projected.z / 4.0;
         *vert = projected;
     }
+    let (left, right) = if verts[0].x <= verts[1].x {
+        (0.0, texels_wide)
+    } else {
+        (texels_wide, 0.0)
+    };
 
     ProjectedQuad {
         verts,
-        uvs: [
-            (0.0, 0.0),
-            (texels_wide, 0.0),
-            (texels_wide, texels_high),
-            (0.0, texels_high),
-        ],
+        uvs: [(left, 0.0), (right, 0.0), (right, texels_high), (left, texels_high)],
         avg_z,
         allow_transparency: true,
         // Unlit, as in game, so it stays legible whichever way it's turned
@@ -1506,6 +1579,7 @@ pub fn brute_force_bounds() {
                         see_through: false,
                         scale: 1,
                     }),
+                    false,
                     yaw,
                     pitch,
                     MAX_CAPE_ANGLE_SWAY_PROGRESS,
@@ -1572,6 +1646,7 @@ pub fn brute_force_bounds() {
                         see_through: false,
                         scale: 1,
                     }),
+                    false,
                     yaw,
                     pitch,
                     MAX_CAPE_ANGLE_SWAY_PROGRESS,
@@ -1619,9 +1694,12 @@ pub fn brute_force_bounds() {
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use super::{BodyPartType, IdlePose, ModelStyle, PixelGrid, SkinProjection, WornCape, render_skin_3d, skin_boxes};
+    use super::{
+        BodyPartDef, BodyPartType, IdlePose, LEGACY_PLAYER_MODEL, ModelStyle, SkinProjection, V3, WornCape,
+        model_scale, render_skin_3d, skin_boxes,
+    };
     use crate::cape::{Cape, CapeTextures};
-    use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder, RgbaImage, codecs::png::PngEncoder};
     use schema::minecraft_profile::SkinVariant;
 
     fn encode(pixels: &[u8]) -> Vec<u8> {
@@ -1656,6 +1734,7 @@ mod tests {
                 &png,
                 None,
                 false,
+                None,
                 variant,
                 400,
                 500,
@@ -1670,8 +1749,20 @@ mod tests {
                 ModelStyle::default(),
             )
             .unwrap();
-            let projection =
-                SkinProjection::new(variant, None, 400.0, 500.0, yaw, pitch, 0.0, &pose, (1.0, -2.0), 1.2, &hidden);
+            let projection = SkinProjection::new(
+                variant,
+                None,
+                None,
+                400.0,
+                500.0,
+                yaw,
+                pitch,
+                0.0,
+                &pose,
+                (1.0, -2.0),
+                1.2,
+                &hidden,
+            );
             let mut hits = 0;
             for y in (0..500).step_by(3) {
                 for x in (0..400).step_by(3) {
@@ -1696,6 +1787,70 @@ mod tests {
     }
 
     #[test]
+    fn ears_are_on_the_corners_of_the_head() {
+        // They're higher than what fits otherwise
+        const ZOOM: f64 = 0.7;
+        let skin = encode(&[90; 64 * 64 * 4]);
+        // Another color on every side: the front, the back, and what's around them
+        let (front, back, edge) = ([255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]);
+        for scale in [1, 2] {
+            let ears = RgbaImage::from_fn(14 * scale, 7 * scale, |x, y| {
+                image::Rgba(match (x / scale, y / scale) {
+                    (1..=6, 1..) => front,
+                    (8.., 1..) => back,
+                    _ => edge,
+                })
+            });
+            let render = |yaw: f64, ears: Option<&RgbaImage>| {
+                let style = ModelStyle {
+                    unlit: true,
+                    ..ModelStyle::default()
+                };
+                let (size, pose) = ((200, 200), IdlePose::default());
+                let variant = SkinVariant::Classic;
+                render_skin_3d(
+                    &skin,
+                    None,
+                    false,
+                    ears,
+                    variant,
+                    size.0,
+                    size.1,
+                    yaw,
+                    0.0,
+                    0.0,
+                    &pose,
+                    None,
+                    (0.0, 0.0),
+                    ZOOM,
+                    Vec::new(),
+                    style,
+                )
+                .unwrap()
+            };
+            // A place on the model, in the picture of it from the front
+            let pixel = model_scale(200.0, 200.0, ZOOM);
+            let at = |image: &RgbaImage, x: f64, y: f64| {
+                image.get_pixel((100.0 + x * pixel) as u32, (100.0 - y * pixel) as u32).0
+            };
+            let bare = render(0.0, None);
+            let (seen, behind) = (render(0.0, Some(&ears)), render(180.0, Some(&ears)));
+            for side in [-1.0, 1.0] {
+                for (x, y) in [(2.5, 20.5), (9.5, 20.5), (9.5, 13.5), (6.0, 17.0)] {
+                    assert_eq!(at(&seen, side * x, y), front);
+                    assert_eq!(at(&behind, side * x, y), back);
+                    assert_eq!(at(&bare, side * x, y)[3], 0);
+                }
+                // The head is in front of the rest
+                assert_eq!(at(&seen, side * 3.0, 15.0), at(&bare, side * 3.0, 15.0));
+            }
+            for (x, y) in [(0.0, 18.0), (6.0, 21.5), (10.5, 17.0), (6.0, 12.5)] {
+                assert_eq!(at(&seen, x, y)[3], 0, "nothing's at {x}, {y}");
+            }
+        }
+    }
+
+    #[test]
     fn capes_made_with_pandora_have_an_overlay() {
         let skin = encode(&[90; 64 * 64 * 4]);
         let schema = r#"{"version":1,"frames":1,"overlay_frames":1}"#;
@@ -1712,6 +1867,7 @@ mod tests {
                 &skin,
                 Some(&cape),
                 false,
+                None,
                 SkinVariant::Classic,
                 200,
                 200,
@@ -1767,6 +1923,7 @@ mod tests {
                 &skin,
                 Some(&cape),
                 wings,
+                None,
                 SkinVariant::Classic,
                 400,
                 500,
@@ -1790,6 +1947,7 @@ mod tests {
             let projection = SkinProjection::new(
                 SkinVariant::Classic,
                 Some(worn),
+                None,
                 400.0,
                 500.0,
                 yaw,
@@ -1819,6 +1977,86 @@ mod tests {
         }
     }
 
+    /// And for ears, whose head is in front of some of them.
+    #[test]
+    fn picks_the_pixel_that_was_drawn_on_the_ears() {
+        let skin = encode(&[0; 64 * 64 * 4]);
+        let all: Vec<_> = BodyPartType::LIMBS.iter().flat_map(|limb| [limb.0, limb.1]).collect();
+        let pose = IdlePose::default();
+        let (view, zoom) = ((0.5, 14.0), 0.9);
+        for scale in [1, 3] {
+            let ears =
+                RgbaImage::from_fn(14 * scale, 7 * scale, |x, y| image::Rgba([x as u8 * 5, y as u8 * 10, 128, 255]));
+            for (yaw, pitch) in [(0.0, 0.0), (22.5, 10.5), (-150.0, 30.0), (80.0, -25.0)] {
+                let render = |hidden: Vec<BodyPartType>| {
+                    let (variant, style) = (SkinVariant::Classic, ModelStyle::default());
+                    render_skin_3d(
+                        &skin,
+                        None,
+                        false,
+                        Some(&ears),
+                        variant,
+                        300,
+                        300,
+                        yaw,
+                        pitch,
+                        0.0,
+                        &pose,
+                        None,
+                        view,
+                        zoom,
+                        hidden,
+                        style,
+                    )
+                    .unwrap()
+                };
+                let project = |hidden: &[BodyPartType]| {
+                    let variant = SkinVariant::Classic;
+                    SkinProjection::new(
+                        variant,
+                        None,
+                        Some(scale),
+                        300.0,
+                        300.0,
+                        yaw,
+                        pitch,
+                        0.0,
+                        &pose,
+                        view,
+                        zoom,
+                        hidden,
+                    )
+                };
+                let (image, projection) = (render(all.clone()), project(&all));
+                let with_head = project(&[]);
+                let (mut hits, mut behind) = (0, 0);
+                for (x, y) in (0..300).step_by(3).flat_map(|y| (0..300).step_by(3).map(move |x| (x, y))) {
+                    let drawn = image.get_pixel(x, y);
+                    let at = (x as f64 + 0.5, y as f64 + 0.5);
+                    let hit = projection.pick(at.0, at.1);
+                    assert_eq!(hit.is_some(), drawn[3] > 0, "{x}, {y}");
+                    let Some(hit) = hit else { continue };
+                    hits += 1;
+                    let shade = drawn[2] as f64 / 128.0;
+                    let expected = (hit.pixel.0 as f64 * 5.0 * shade, hit.pixel.1 as f64 * 10.0 * shade);
+                    assert!(
+                        (drawn[0] as f64 - expected.0).abs() < 3.5 && (drawn[1] as f64 - expected.1).abs() < 3.5,
+                        "{x}, {y}: {drawn:?} isn't {:?}",
+                        hit.pixel
+                    );
+                    behind += (with_head.pick(at.0, at.1).unwrap().part != BodyPartType::Ears) as usize;
+                }
+                assert!(hits > 200, "the ears are in the picture");
+                assert!(behind > 0 && behind < hits, "the head is in front of some of them");
+                assert!(
+                    render([all.as_slice(), &[BodyPartType::Ears]].concat())
+                        .pixels()
+                        .all(|pixel| pixel[3] == 0)
+                );
+            }
+        }
+    }
+
     /// The picture is unfolded so that what's beside each other on it is on the cape as well.
     #[test]
     fn the_edges_of_a_cape_meet() {
@@ -1832,9 +2070,22 @@ mod tests {
         let pick = |yaw: f64, pitch: f64, x: f64, y: f64| {
             let pose = IdlePose::default();
             let variant = SkinVariant::Classic;
-            SkinProjection::new(variant, Some(worn), 800.0, 800.0, yaw, pitch, 0.0, &pose, (0.0, 0.0), 1.0, &hidden)
-                .pick(x, y)
-                .map(|hit| hit.pixel)
+            SkinProjection::new(
+                variant,
+                Some(worn),
+                None,
+                800.0,
+                800.0,
+                yaw,
+                pitch,
+                0.0,
+                &pose,
+                (0.0, 0.0),
+                1.0,
+                &hidden,
+            )
+            .pick(x, y)
+            .map(|hit| hit.pixel)
         };
         // Seen from behind, the outside starts at the player's left, where the strip before it is
         let outside = pick(180.0, 0.0, 400.0 - 4.5 * 23.0, 400.0);
@@ -1854,13 +2105,69 @@ mod tests {
         assert_eq!(row(140.0), (1..=11).collect::<Vec<_>>(), "the outside, and then the player's right");
     }
 
+    /// Where each corner of a part is, and what's drawn there. `mirrored` tells it for the part
+    /// as it'd be on the player's other side.
+    fn corners(part: &BodyPartDef, mirrored: bool) -> Vec<Vec<[i64; 5]>> {
+        let whole = |value: f64| (value * 1000.0).round() as i64;
+        let mut faces: Vec<_> = (part.to_quads(true).iter())
+            .map(|quad| {
+                let side = if mirrored { -1.0 } else { 1.0 };
+                let corner = |(at, uv): (&V3, &(f64, f64))| [at.x * side, at.y, at.z, uv.0, uv.1].map(whole);
+                let mut corners: Vec<_> = quad.verts.iter().zip(&quad.uvs).map(corner).collect();
+                corners.sort_unstable();
+                corners
+            })
+            .collect();
+        faces.sort_unstable();
+        faces
+    }
+
+    /// The game flips the whole box over, with the narrow sides of it.
+    #[test]
+    fn mirrored_parts_are_mirrored_on_every_side() {
+        let worn = WornCape {
+            wings: true,
+            overlay: false,
+            see_through: true,
+            scale: 1,
+        };
+        let wings: Vec<_> = worn.parts().collect();
+        let [left, right] = wings.as_slice() else {
+            panic!("there are two wings")
+        };
+        assert!(right.flip_x && !left.flip_x);
+        assert_eq!(corners(right, false), corners(left, true));
+
+        // Skins from before the left limbs had a place of their own
+        let limb = |part_type| LEGACY_PLAYER_MODEL.iter().find(|part| part.part_type == part_type).unwrap();
+        for (right, left) in [
+            (BodyPartType::RightArm, BodyPartType::LeftArm),
+            (BodyPartType::RightLeg, BodyPartType::LeftLeg),
+        ] {
+            assert_eq!(corners(limb(left), false), corners(limb(right), true), "{left:?}");
+        }
+    }
+
     #[test]
     fn hidden_parts_are_left_out() {
         let hidden = [BodyPartType::Head, BodyPartType::HeadOverlay];
         let pose = IdlePose::default();
         let pick = |hidden: &[BodyPartType]| {
-            SkinProjection::new(SkinVariant::Classic, None, 400.0, 600.0, 0.0, 0.0, 0.0, &pose, (0.0, 0.0), 1.0, hidden)
-                .pick(200.0, 80.0)
+            SkinProjection::new(
+                SkinVariant::Classic,
+                None,
+                None,
+                400.0,
+                600.0,
+                0.0,
+                0.0,
+                0.0,
+                &pose,
+                (0.0, 0.0),
+                1.0,
+                hidden,
+            )
+            .pick(200.0, 80.0)
         };
         assert_eq!(pick(&[]).map(|hit| hit.part), Some(BodyPartType::HeadOverlay));
         assert_eq!(pick(&hidden[1..]).map(|hit| hit.part), Some(BodyPartType::Head));

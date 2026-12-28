@@ -66,11 +66,7 @@ impl PandoraProcess {
 
         #[cfg(windows)]
         unsafe {
-            use windows::Win32::{
-                Foundation::LPARAM, System::Threading::GetProcessId, UI::WindowsAndMessaging::EnumWindows,
-            };
-
-            let process = GetProcessId(self.process_handle);
+            let process = windows::Win32::System::Threading::GetProcessId(self.process_handle);
 
             if process == 0 {
                 return Err(std::io::Error::new(
@@ -79,14 +75,7 @@ impl PandoraProcess {
                 ));
             }
 
-            let mut data = CloseWindowData {
-                match_process: process,
-                found: false,
-            };
-
-            EnumWindows(Some(close_window_matching), LPARAM(&mut data as *mut _ as isize))?;
-
-            if !data.found {
+            if !crate::programs::close_windows(process)? {
                 // Unable to find a window to send WM_CLOSE, send TerminateProcess instead
                 self.terminate_state = ProcessTerminateState::Killed;
                 windows::Win32::System::Threading::TerminateProcess(self.process_handle, 1)?;
@@ -185,35 +174,4 @@ impl PandoraProcess {
             return Ok(self.exit_status);
         }
     }
-}
-
-#[cfg(windows)]
-struct CloseWindowData {
-    match_process: u32,
-    found: bool,
-}
-
-#[cfg(windows)]
-extern "system" fn close_window_matching(
-    hwnd: windows::Win32::Foundation::HWND,
-    lparam: windows::Win32::Foundation::LPARAM,
-) -> windows::core::BOOL {
-    use windows::Win32::{
-        Foundation::{LPARAM, TRUE, WPARAM},
-        UI::WindowsAndMessaging::{GetWindowThreadProcessId, PostMessageW, WM_CLOSE},
-    };
-
-    let data = unsafe { (lparam.0 as *mut CloseWindowData).as_mut().unwrap() };
-
-    let mut process_id = 0;
-    unsafe {
-        GetWindowThreadProcessId(hwnd, Some(&mut process_id));
-    }
-
-    if process_id != 0 && process_id == data.match_process {
-        _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM::default(), LPARAM::default()) };
-        data.found = true;
-    }
-
-    TRUE
 }

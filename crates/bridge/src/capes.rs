@@ -78,6 +78,8 @@ pub enum CapeSource {
     SkinMc(u64),
     /// What a player wears on MinecraftCapes, by their name or UUID.
     MinecraftCapes(Arc<str>),
+    /// The ears a player wears there, by their name or UUID as well.
+    MinecraftCapesEars(Arc<str>),
     /// Any picture, by its address.
     Picture(Arc<str>),
 }
@@ -90,6 +92,14 @@ pub enum NoCapeSource {
 }
 
 impl CapeSource {
+    /// Where to get ears instead of a cape, if someone wears both.
+    pub fn ears(self) -> Self {
+        match self {
+            Self::MinecraftCapes(player) => Self::MinecraftCapesEars(player),
+            other => other,
+        }
+    }
+
     /// Makes out what someone has pasted or typed.
     pub fn parse(text: &str) -> Result<Self, NoCapeSource> {
         let text = text.trim();
@@ -131,11 +141,11 @@ fn player(text: &str) -> Option<CapeSource> {
     Some(CapeSource::MinecraftCapes(id))
 }
 
-/// A file from the web, which may be a cape or something to make one of.
+/// A file from the web, which may be a cape, ears, or something to make a cape of.
 #[derive(Clone, Debug)]
 pub struct CapeFile {
-    /// What to call it.
-    pub name: Arc<str>,
+    /// What to call it, if that's known.
+    pub name: Option<Arc<str>>,
     pub contents: UniqueBytes,
 }
 

@@ -282,7 +282,7 @@ impl ServerPage {
 }
 
 impl Page for ServerPage {
-    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let entry = self.instance.read(cx);
         let id = entry.id;
         let status = entry.status;
@@ -310,13 +310,13 @@ impl Page for ServerPage {
                 })
         });
 
-        h_flex().gap_3().child(power_button(id, status, &backend_handle)).children(restart).child(
-            Button::new("open-server-folder")
-                .info()
-                .icon(PandoraIcon::FolderOpen)
-                .label(t::server::action::open_folder())
-                .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx)),
-        )
+        let open_folder = Button::new("open-server-folder")
+            .info()
+            .icon(PandoraIcon::FolderOpen)
+            .label(t::server::action::open_folder())
+            .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx));
+        let power = power_button(id, status, &backend_handle);
+        Some(h_flex().gap_3().child(power).children(restart).child(open_folder).into_any_element())
     }
 
     fn scrollable(&self, _cx: &App) -> bool {

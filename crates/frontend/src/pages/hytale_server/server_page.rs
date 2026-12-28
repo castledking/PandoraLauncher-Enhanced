@@ -191,10 +191,8 @@ impl HytaleServerPage {
 }
 
 impl Page for HytaleServerPage {
-    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(server) = self.server(cx) else {
-            return h_flex();
-        };
+    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let server = self.server(cx)?;
         let id = server.id;
         let backend = self.data.backend_handle.clone();
         let folder = server.server_dir.clone();
@@ -208,13 +206,13 @@ impl Page for HytaleServerPage {
                 .on_click(move |_, window, cx| restart_server(id, &backend, window, cx))
         });
 
-        h_flex().gap_3().child(power_button(&server, &backend)).children(restart).child(
-            Button::new("hytale-open-folder")
-                .info()
-                .icon(PandoraIcon::FolderOpen)
-                .label(t::server::action::open_folder())
-                .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx)),
-        )
+        let open_folder = Button::new("hytale-open-folder")
+            .info()
+            .icon(PandoraIcon::FolderOpen)
+            .label(t::server::action::open_folder())
+            .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx));
+        let power = power_button(&server, &backend);
+        Some(h_flex().gap_3().child(power).children(restart).child(open_folder).into_any_element())
     }
 
     fn scrollable(&self, _cx: &App) -> bool {

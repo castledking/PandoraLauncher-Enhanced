@@ -15,6 +15,7 @@ mod downloader;
 mod icon;
 mod java;
 mod mods;
+pub(crate) mod open;
 mod package;
 mod properties;
 mod recovery;

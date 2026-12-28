@@ -36,6 +36,7 @@ pub mod component;
 pub mod data_asset_loader;
 #[cfg(test)]
 mod descender_tests;
+pub mod ears;
 pub mod entity;
 pub mod game_output;
 pub mod hytale_renderer;
@@ -89,6 +90,7 @@ pub fn init_launcher_dir(cx: &mut App, launcher_dir: Arc<Path>) {
     let theme_folder: Arc<Path> = canonical.join("themes").into();
     let background_folder: Arc<Path> = canonical.join("backgrounds").into();
     let cape_folder: Arc<Path> = canonical.join("capes").into();
+    let ears_folder: Arc<Path> = canonical.join("ears").into();
 
     cx.set_global(FrontendDirectories {
         root_folder: launcher_dir,
@@ -96,6 +98,7 @@ pub fn init_launcher_dir(cx: &mut App, launcher_dir: Arc<Path>) {
         theme_folder: theme_folder.clone(),
         background_folder,
         cape_folder,
+        ears_folder,
     });
     themes::LauncherThemes::init(theme_folder, cx);
     backgrounds::find_again(cx);
@@ -107,6 +110,7 @@ pub struct FrontendDirectories {
     pub theme_folder: Arc<Path>,
     pub background_folder: Arc<Path>,
     pub cape_folder: Arc<Path>,
+    pub ears_folder: Arc<Path>,
 }
 
 impl gpui::Global for FrontendDirectories {}
@@ -453,7 +457,8 @@ pub fn open_main_window(data: &DataEntities, cx: &mut App) -> AnyWindowHandle {
                 cx.set_global(LauncherRootGlobal {
                     root: launcher_root.clone(),
                 });
-                cx.new(|cx| Root::new(launcher_root, window, cx))
+                // The launcher has a background of its own, which can be see-through
+                cx.new(|cx| Root::new(launcher_root, window, cx).bg(gpui::transparent_black()))
             },
         )
         .unwrap();
@@ -512,6 +517,11 @@ pub(crate) fn labelled(label: impl Into<SharedString>, element: impl IntoElement
 /// app ID, and the window has to match it for the dock to show the right name and icon.
 pub(crate) fn window_app_id() -> &'static str {
     bridge::launcher::flatpak_id().unwrap_or("PandoraLauncher")
+}
+
+/// Hyprland tiles windows, and puts borders of its own around all of them.
+pub(crate) fn is_on_hyprland() -> bool {
+    cfg!(target_os = "linux") && std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
 }
 
 pub(crate) fn open_folder(path: &Path, window: &mut Window, cx: &mut App) {

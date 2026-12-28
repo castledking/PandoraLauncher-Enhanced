@@ -1,4 +1,5 @@
-//! The capes that were made or saved here: a folder of pictures, each a cape of its own.
+//! The capes that were made or saved here: a folder of pictures, each a cape of its own. Ears have
+//! a folder like it.
 
 use std::{
     borrow::Cow,
@@ -11,12 +12,13 @@ use std::{
 
 use bridge::message::SkinDestination;
 use gpui::{App, Global};
-use image::codecs::png::PngDecoder;
+use image::{RgbaImage, codecs::png::PngDecoder};
 use schema::unique_bytes::UniqueBytes;
 
 use crate::{
     FrontendDirectories,
     cape::{self, Cape, CapePreview},
+    ears,
     interface_config::InterfaceConfig,
     minecraft_capes::MOD_NAME,
     skin_editor::{
@@ -35,28 +37,55 @@ const DEFAULTS: &[(&str, &[u8])] = &[
     ("Tideline Signal.png", include_bytes!("../../../assets/capes/tideline-signal.png")),
 ];
 
-/// When the default capes say they were made: in 2000, so that all others come before them.
+/// The same for the folder of ears.
+const DEFAULT_EARS: &[(&str, &[u8])] = &[
+    ("Bear.png", include_bytes!("../../../assets/ears/bear.png")),
+    ("Cat.png", include_bytes!("../../../assets/ears/cat.png")),
+    ("Fox.png", include_bytes!("../../../assets/ears/fox.png")),
+];
+
+/// When the defaults say they were made: in 2000, so that all others come before them.
 const DEFAULTS_MODIFIED: Duration = Duration::from_secs(946_684_800);
 
-/// A cape in the folder.
-#[derive(Clone)]
-pub struct SavedCape {
+/// A picture in one of the folders, and what's shown of it in a list.
+pub struct Saved<T> {
     /// The name of its file.
     pub file: Arc<str>,
     pub png: UniqueBytes,
-    pub preview: Arc<CapePreview>,
+    pub preview: Arc<T>,
     pub modified: SystemTime,
 }
 
-impl SavedCape {
+pub type SavedCape = Saved<CapePreview>;
+/// Their picture is so small that all of it is kept.
+pub type SavedEars = Saved<RgbaImage>;
+
+impl<T> Clone for Saved<T> {
+    fn clone(&self) -> Self {
+        Self {
+            file: self.file.clone(),
+            png: self.png.clone(),
+            preview: self.preview.clone(),
+            modified: self.modified,
+        }
+    }
+}
+
+impl<T> Saved<T> {
     pub fn name(&self) -> &str {
         self.file.strip_suffix(".png").unwrap_or(&self.file)
     }
 }
 
-/// The cape that was last saved from elsewhere than the page that shows them, by its file.
+/// What was last saved from elsewhere than the page that shows it, by its file.
 #[derive(Default)]
-pub struct LastSaved(pub Option<Arc<str>>);
+pub struct LastSaved(pub Option<Kept>);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Cape(Arc<str>),
+    Ears(Arc<str>),
+}
 
 impl Global for LastSaved {}
 
@@ -64,7 +93,11 @@ pub fn folder(cx: &App) -> Arc<Path> {
     cx.global::<FrontendDirectories>().cape_folder.clone()
 }
 
-/// Puts the default capes in the folder. Each is only ever added once, so that deleting one gets rid
+pub fn ears_folder(cx: &App) -> Arc<Path> {
+    cx.global::<FrontendDirectories>().ears_folder.clone()
+}
+
+/// Puts the default capes and ears in their folders. Each is only ever added once, so that deleting one gets rid
 /// of it. Those from an earlier version are brought up to date.
 pub fn add_defaults(cx: &mut App) {
     let folder = folder(cx);
@@ -78,6 +111,16 @@ pub fn add_defaults(cx: &mut App) {
         match add_default(&folder, file, png) {
             Ok(()) => InterfaceConfig::get_mut(cx).added_default_capes.push(file.to_string()),
             Err(error) => log::warn!("Couldn't add {file} to the capes: {error}"),
+        }
+    }
+    let folder = ears_folder(cx);
+    for (file, png) in DEFAULT_EARS {
+        if InterfaceConfig::get(cx).added_default_ears.iter().any(|added| added == file) {
+            continue;
+        }
+        match add_default(&folder, file, png) {
+            Ok(()) => InterfaceConfig::get_mut(cx).added_default_ears.push(file.to_string()),
+            Err(error) => log::warn!("Couldn't add {file} to the ears: {error}"),
         }
     }
 }
@@ -114,14 +157,23 @@ fn write_default(path: &Path, png: &[u8]) -> io::Result<()> {
 /// Every cape in the folder, the newest first. Those in `known` that haven't changed since aren't
 /// read again.
 pub fn read(folder: &Path, known: &[SavedCape]) -> Vec<SavedCape> {
-    // It isn't there until the first cape is saved
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let mut capes: Vec<_> = entries.filter_map(|entry| read_one(&entry.path(), known)).collect();
-    capes.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.file.cmp(&b.file)));
-    capes
+    read_all(folder, known, |png| Cape::read(png).map(|cape| CapePreview::new(&cape)))
 }
 
-fn read_one(path: &Path, known: &[SavedCape]) -> Option<SavedCape> {
+/// The same for the folder of ears.
+pub fn read_ears(folder: &Path, known: &[SavedEars]) -> Vec<SavedEars> {
+    read_all(folder, known, ears::read)
+}
+
+fn read_all<T>(folder: &Path, known: &[Saved<T>], preview: impl Fn(&[u8]) -> Option<T>) -> Vec<Saved<T>> {
+    // It isn't there until the first one is saved
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut saved: Vec<_> = entries.filter_map(|entry| read_one(&entry.path(), known, &preview)).collect();
+    saved.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.file.cmp(&b.file)));
+    saved
+}
+
+fn read_one<T>(path: &Path, known: &[Saved<T>], preview: impl Fn(&[u8]) -> Option<T>) -> Option<Saved<T>> {
     let file: Arc<str> = path.file_name()?.to_str()?.into();
     if !file.ends_with(".png") || file.starts_with('.') {
         return None;
@@ -130,14 +182,15 @@ fn read_one(path: &Path, known: &[SavedCape]) -> Option<SavedCape> {
         .ok()
         .filter(|metadata| metadata.is_file() && metadata.len() <= MAX_FILE_SIZE)?;
     let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let same =
-        |cape: &&SavedCape| cape.file == file && cape.modified == modified && cape.png.len() as u64 == metadata.len();
+    let same = |saved: &&Saved<T>| {
+        saved.file == file && saved.modified == modified && saved.png.len() as u64 == metadata.len()
+    };
     if let Some(known) = known.iter().find(same) {
         return Some(known.clone());
     }
     let png = fs::read(path).ok()?;
-    Some(SavedCape {
-        preview: Arc::new(CapePreview::new(&Cape::read(&png)?)),
+    Some(Saved {
+        preview: Arc::new(preview(&png)?),
         png: UniqueBytes::new(&png),
         file,
         modified,
@@ -170,7 +223,8 @@ pub struct FoundCape {
 
 impl FoundCape {
     /// Looks for a cape in a file, and gives that back if it's something else.
-    pub fn read(name: String, file: Vec<u8>) -> Result<Self, (String, Vec<u8>)> {
+    pub fn read(name: Option<String>, file: Vec<u8>) -> Result<Self, (String, Vec<u8>)> {
+        let name = name.unwrap_or_else(|| t::capes::library::unnamed().into());
         let png = from_file(&file).map(|png| UniqueBytes::new(&png));
         let Some((png, cape)) = png.and_then(|png| Cape::read(&png).map(|cape| (png, cape))) else {
             return Err((name, file));
@@ -192,10 +246,36 @@ impl FoundCape {
     }
 }
 
+/// Ears that are in a file from elsewhere.
+pub struct FoundEars {
+    pub name: String,
+    pub png: UniqueBytes,
+    pub picture: Arc<RgbaImage>,
+}
+
+impl FoundEars {
+    pub fn read(name: Option<String>, file: &[u8]) -> Option<Self> {
+        Some(Self {
+            picture: Arc::new(ears::read(file)?),
+            png: UniqueBytes::new(file),
+            name: name.unwrap_or_else(|| t::capes::ears::title().into()),
+        })
+    }
+}
+
+/// What to call what's in a file, going by its own name. Those from MinecraftCapes are only called
+/// by a hash, which says nothing.
+pub fn name_from(path: &Path) -> Option<String> {
+    let name = path.file_stem()?.to_string_lossy().into_owned();
+    let is_hash = name.len() >= 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (!is_hash).then_some(name)
+}
+
 /// A file that can be added on the skins page.
 pub enum SkinOrCape {
     Skin(UniqueBytes),
     Cape(FoundCape),
+    Ears(FoundEars),
 }
 
 impl SkinOrCape {
@@ -207,7 +287,10 @@ impl SkinOrCape {
         if cape::is_skin(&file) {
             return Some(Self::Skin(UniqueBytes::new(&file)));
         }
-        let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let name = name_from(path);
+        if ears::read(&file).is_some() {
+            return FoundEars::read(name, &file).map(Self::Ears);
+        }
         FoundCape::read(name, file).ok().map(Self::Cape)
     }
 }
@@ -296,7 +379,10 @@ mod tests {
 
     use bridge::message::SkinDestination;
 
-    use super::{DEFAULTS, FoundCape, add_default, delete, file_name, read, rename, renew_default, save};
+    use super::{
+        DEFAULT_EARS, DEFAULTS, FoundCape, FoundEars, SkinOrCape, add_default, delete, file_name, name_from, read,
+        read_ears, rename, renew_default, save,
+    };
     use crate::{
         cape::{Cape, tests::cape},
         skin_editor::document::{Document, Problem},
@@ -394,7 +480,7 @@ mod tests {
 
     #[test]
     fn found_capes_say_what_could_be_better() {
-        let found = |png: Vec<u8>| FoundCape::read("Banner".into(), png).ok();
+        let found = |png: Vec<u8>| FoundCape::read(Some("Banner".into()), png).ok();
         let red = cape(None, 64, &[[255, 0, 0, 255]]);
         let boxes = found(red.clone()).unwrap();
         assert_eq!((boxes.size, boxes.frames, boxes.is_certain), ((64, 32), 1, false));
@@ -404,8 +490,49 @@ mod tests {
         let better = found(better.to_vec()).unwrap();
         assert!(better.is_certain && better.better_wings.is_none());
 
-        let (name, file) = FoundCape::read("Photo".into(), cape(None, 128, &[[255, 0, 0, 255]])).err().unwrap();
+        let (name, file) = FoundCape::read(Some("Photo".into()), cape(None, 128, &[[255, 0, 0, 255]])).err().unwrap();
         assert!(name == "Photo" && !file.is_empty());
+    }
+
+    #[test]
+    fn ears_have_a_folder_like_capes() {
+        let test = TestFolder(std::env::temp_dir().join(format!("pandora-ears-{}", std::process::id())));
+        let folder = test.0.join("ears");
+        for (file, png) in DEFAULT_EARS {
+            assert_eq!(file_name(file), *file);
+            add_default(&folder, file, png).unwrap();
+        }
+        let own = SkinDestination::New { name: "Mine".into() };
+        assert_eq!(&*save(&folder, DEFAULT_EARS[0].1, &own).unwrap(), "Mine.png");
+        let (_, a_cape) = DEFAULTS[0];
+        fs::write(folder.join("a cape.png"), a_cape).unwrap();
+        let names =
+            |folder: &PathBuf| -> Vec<_> { read_ears(folder, &[]).iter().map(|ears| ears.name().to_owned()).collect() };
+        assert_eq!(names(&folder), ["Mine", "Bear", "Cat", "Fox"], "the defaults come last");
+        rename(&folder, "Mine.png", "Panda").unwrap();
+        delete(&folder, "Cat.png").unwrap();
+        assert_eq!(names(&folder), ["Panda", "Bear", "Fox"]);
+
+        // The skins page takes them as well, and tells them apart
+        assert!(
+            matches!(SkinOrCape::read(&folder.join("Fox.png")), Some(SkinOrCape::Ears(ears)) if ears.name == "Fox")
+        );
+        assert!(matches!(SkinOrCape::read(&folder.join("a cape.png")), Some(SkinOrCape::Cape(_))));
+        assert!(FoundEars::read(None, a_cape).is_none());
+    }
+
+    #[test]
+    fn hashes_are_no_names() {
+        let hash = "79394dafdae1339389eb9e489f3042577121031c1df0126d1437dfde55e7dc0e";
+        for (file, name) in [
+            ("/home/a/Fluffy ears.v2.png", Some("Fluffy ears.v2")),
+            (hash, None),
+            ("deadbeef.png", Some("deadbeef")),
+        ] {
+            assert_eq!(name_from(file.as_ref()).as_deref(), name);
+        }
+        assert_eq!(name_from(format!("{hash}.png").as_ref()), None);
+        assert_eq!(FoundEars::read(None, DEFAULT_EARS[0].1).unwrap().name, "Ears");
     }
 
     #[test]

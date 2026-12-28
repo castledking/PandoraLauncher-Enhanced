@@ -222,10 +222,6 @@ impl ChangelogPage {
 }
 
 impl Page for ChangelogPage {
-    fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-
     fn scrollable(&self, _cx: &App) -> bool {
         false
     }

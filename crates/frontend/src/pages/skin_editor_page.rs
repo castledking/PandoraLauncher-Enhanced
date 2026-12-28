@@ -1,4 +1,4 @@
-//! Drawing a skin or a cape, laid out flat or straight on the player.
+//! Drawing a skin, a cape or ears, laid out flat or straight on the player.
 
 use std::{
     cell::Cell,
@@ -23,11 +23,12 @@ use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
 
 use crate::{
     cape::Cape,
-    cape_library,
+    cape_library::{self, Kept, LastSaved},
     component::{
         file_drop::take_pictures,
         player_model::{DEFAULT_PITCH, DEFAULT_YAW, PlayerModel, PlayerModelState},
     },
+    ears,
     entity::DataEntities,
     interface_config::InterfaceConfig,
     pages::page::Page,
@@ -62,6 +63,11 @@ const CAPE_ZOOM: f64 = 1.4;
 const ARMS_OUT: f64 = 40.0;
 /// Looks at the player from behind, as far to the side as skins are looked at from the front.
 const CAPE_YAW: f64 = DEFAULT_YAW - 180.0;
+/// What has to fit in the view while ears are being drawn, in skin pixels: the head with both of
+/// them on, whichever way it's turned.
+const EARS_VIEW: (f64, f64) = (23.0, 18.0);
+/// How far that is above the middle of the player.
+const EARS_UP: f64 = 14.5;
 
 type SharedBounds = Rc<Cell<Bounds<Pixels>>>;
 
@@ -187,13 +193,15 @@ pub struct SkinEditorPage {
     model: Entity<PlayerModelState>,
     model_bounds: SharedBounds,
     model_zoom: f64,
+    /// Whether that's still up to the size of the view, as it is until it's zoomed or moved.
+    fits_view: bool,
     /// Whether drawing on the player goes on what's worn over the body, rather than the body.
     paint_overlay: bool,
     show_body: bool,
     show_overlay: bool,
     /// Parts of the body that are out of the way, along with what's worn over them.
     hidden_limbs: Vec<BodyPartType>,
-    /// Whether the player's there at all behind the cape.
+    /// Whether the player's there at all behind the cape, or between the ears.
     show_player: bool,
 
     /// Every frame of a cape as it looks now.
@@ -354,14 +362,12 @@ impl SkinEditorPage {
                 let document = &session.read(cx).document;
                 (UniqueBytes::new(&document.to_png()), document.variant())
             },
-            Kind::Cape => skin_editor::wearer(cx),
+            Kind::Cape | Kind::Ears => skin_editor::wearer(cx),
         };
         let model = PlayerModelState::new(cx, skin, variant);
         model.update(cx, |model, _| {
             model.animation = 0.0;
-            if kind == Kind::Cape {
-                model.yaw = CAPE_YAW;
-            }
+            (model.yaw, model.offset) = first_view(kind);
         });
 
         if let Some(picture) = session.update(cx, |session, _| session.to_import.take()) {
@@ -382,6 +388,7 @@ impl SkinEditorPage {
             model,
             model_bounds: Default::default(),
             model_zoom: if kind == Kind::Cape { CAPE_ZOOM } else { 1.0 },
+            fits_view: kind == Kind::Ears,
             paint_overlay: false,
             show_body: true,
             show_overlay: true,
@@ -421,8 +428,10 @@ impl SkinEditorPage {
             prefs,
             _subscriptions: subscriptions,
         };
-        if kind == Kind::Cape {
-            page.refresh_frames(window, cx);
+        match kind {
+            Kind::Skin => {},
+            Kind::Cape => page.refresh_frames(window, cx),
+            Kind::Ears => page.wear_ears(cx),
         }
         page
     }
@@ -468,7 +477,7 @@ impl SkinEditorPage {
             });
             match self.kind {
                 Kind::Skin => {
-                    let skin = UniqueBytes::new(&self.shown.skin(self.document(cx)).to_png());
+                    let skin = UniqueBytes::new(&self.shown.finished(self.document(cx)).to_png());
                     let variant = self.document(cx).variant();
                     self.model.update(cx, |model, cx| {
                         model.skin = skin;
@@ -477,11 +486,23 @@ impl SkinEditorPage {
                     });
                 },
                 Kind::Cape => self.refresh_frames(window, cx),
+                Kind::Ears => self.wear_ears(cx),
             }
         }
         if self.kind == Kind::Cape {
             self.wear_cape(cx);
         }
+        if self.fits_view {
+            self.model_zoom = ears_zoom(self.model_bounds.get().size);
+        }
+    }
+
+    fn wear_ears(&mut self, cx: &mut Context<Self>) {
+        let worn = Arc::new(self.shown.finished(self.document(cx)).to_image());
+        self.model.update(cx, |model, cx| {
+            model.ears = Some(worn);
+            cx.notify();
+        });
     }
 
     // Colours
@@ -908,10 +929,13 @@ impl SkinEditorPage {
     /// The parts that aren't drawn on the player.
     fn unseen_parts(&self) -> Vec<BodyPartType> {
         let mut parts = Vec::new();
+        if self.kind != Kind::Skin && !self.show_player {
+            parts.extend(BodyPartType::LIMBS.iter().flat_map(|(base, overlay)| [*base, *overlay]));
+        }
+        if self.kind == Kind::Ears {
+            return parts;
+        }
         if self.kind == Kind::Cape {
-            if !self.show_player {
-                parts.extend(BodyPartType::LIMBS.iter().flat_map(|(base, overlay)| [*base, *overlay]));
-            }
             if !self.show_body {
                 parts.extend([BodyPartType::Cape, BodyPartType::Elytra]);
             }
@@ -948,6 +972,10 @@ impl SkinEditorPage {
     }
 
     fn paint_on(&mut self, overlay: bool, cx: &mut Context<Self>) {
+        if self.kind == Kind::Ears {
+            // Nothing is worn over them
+            return;
+        }
         self.paint_overlay = overlay;
         if self.kind == Kind::Cape {
             self.act(cx, |document| document.select_sheet(if overlay { OVERLAY } else { CAPE }));
@@ -987,9 +1015,11 @@ impl SkinEditorPage {
             see_through: cape.see_through,
             scale: self.document(cx).canvas().scale() as u32,
         });
+        let ears = model.ears.as_ref().map(|ears| ears.width() / ears::WIDTH);
         SkinProjection::new(
             model.variant,
             worn,
+            ears,
             bounds.size.width.as_f32() as f64,
             bounds.size.height.as_f32() as f64,
             model.yaw,
@@ -1004,7 +1034,7 @@ impl SkinEditorPage {
     }
 
     /// What drawing here on the player would draw on. The overlay isn't in the way of what it's
-    /// worn over, but the player is in the way of the cape.
+    /// worn over, but the player is in the way of the cape and the ears.
     fn paintable_at(&self, position: Point<Pixels>, cx: &App) -> Option<SkinHit> {
         let mut hidden = self.unseen_parts();
         match self.kind {
@@ -1014,9 +1044,19 @@ impl SkinEditorPage {
             },
             Kind::Cape if self.paint_overlay => hidden.extend([BodyPartType::Cape, BodyPartType::Elytra]),
             Kind::Cape => hidden.extend([BodyPartType::CapeOverlay, BodyPartType::ElytraOverlay]),
+            // There's hardly ever anything on the hat where it reaches past the head
+            Kind::Ears => hidden.push(BodyPartType::HeadOverlay),
         }
-        self.hit_on_model(position, &hidden, cx)
-            .filter(|hit| hit.part.is_cape() == (self.kind == Kind::Cape))
+        self.hit_on_model(position, &hidden, cx).filter(|hit| self.is_drawn(hit.part))
+    }
+
+    /// Whether this is on the picture that's being drawn, rather than something it's worn with.
+    fn is_drawn(&self, part: BodyPartType) -> bool {
+        match self.kind {
+            Kind::Skin => part.is_base() || part.is_overlay(),
+            Kind::Cape => part.is_cape(),
+            Kind::Ears => part == BodyPartType::Ears,
+        }
     }
 
     fn hover_on_model(&self, position: Point<Pixels>, cx: &App) -> Option<Hover> {
@@ -1031,7 +1071,7 @@ impl SkinEditorPage {
     /// The colour the player has there.
     fn color_of(&self, hit: &SkinHit, cx: &App) -> Rgba {
         let (x, y) = hit.pixel;
-        if self.kind == Kind::Skin {
+        if self.kind == Kind::Skin || hit.part == BodyPartType::Ears {
             return self.shown.pixels.get(x as i32, y as i32).unwrap_or(TRANSPARENT);
         }
         let cape = self.model.read(cx).drawn_cape.as_ref();
@@ -1055,7 +1095,7 @@ impl SkinEditorPage {
         let mut hidden = self.unseen_parts();
         let mut nearest = None;
         while let Some(hit) = self.hit_on_model(position, &hidden, cx) {
-            let is_drawn = hit.part.is_cape() == (self.kind == Kind::Cape);
+            let is_drawn = self.is_drawn(hit.part);
             let color = self.color_of(&hit, cx);
             if !is_drawn || color[3] > 0 || hit.part.is_base() {
                 nearest = Some(color).filter(|_| is_drawn).or(nearest);
@@ -1170,12 +1210,10 @@ impl SkinEditorPage {
     }
 
     fn reset_model_view(&mut self, cx: &mut Context<Self>) {
-        let (zoom, yaw) = match self.kind {
-            Kind::Skin => (1.0, DEFAULT_YAW),
-            Kind::Cape => (CAPE_ZOOM, CAPE_YAW),
-        };
-        self.model_zoom = zoom;
-        self.model.update(cx, |model, _| model.offset = (0.0, 0.0));
+        let (yaw, offset) = first_view(self.kind);
+        self.fits_view = self.kind == Kind::Ears;
+        self.model_zoom = if self.kind == Kind::Cape { CAPE_ZOOM } else { 1.0 };
+        self.model.update(cx, |model, _| model.offset = offset);
         self.turn_model(yaw, DEFAULT_PITCH, cx);
         cx.notify();
     }
@@ -1192,6 +1230,7 @@ impl SkinEditorPage {
             cx.notify();
         });
         self.model_zoom = next;
+        self.fits_view = false;
         self.hover = None;
         cx.notify();
     }
@@ -1296,6 +1335,7 @@ impl SkinEditorPage {
             },
             Panel::Reference => self.reference.pan += moved,
             Panel::Model => {
+                self.fits_view = false;
                 let size = self.model_bounds.get().size;
                 let scale = model_scale(size.width.as_f32() as f64, size.height.as_f32() as f64, self.model_zoom);
                 self.model.update(cx, |model, cx| {
@@ -1521,6 +1561,7 @@ impl SkinEditorPage {
                 bytes = cape.into_owned();
                 Cape::read(&bytes).map(|cape| Document::from_cape(&cape))
             },
+            Kind::Ears => ears::read(&bytes).map(|ears| Document::from_ears(&ears)),
         };
         match document {
             Some(document) => {
@@ -1528,7 +1569,12 @@ impl SkinEditorPage {
                 self.load(Session::new(document, name.into(), Some(UniqueBytes::new(&bytes))), window, cx);
             },
             None => {
-                window.push_notification(Notification::error(t::skins::editor::not_a_skin()).autohide(false), cx);
+                let message = match self.kind {
+                    Kind::Skin => t::skins::editor::not_a_skin(),
+                    Kind::Cape => t::capes::editor::not_a_cape(),
+                    Kind::Ears => t::capes::ears::none_selected(),
+                };
+                window.push_notification(Notification::error(message).autohide(false), cx);
             },
         }
     }
@@ -1542,6 +1588,7 @@ impl SkinEditorPage {
                 match self.kind {
                     Kind::Skin => t::skins::select_skin(),
                     Kind::Cape => t::capes::editor::select_cape(),
+                    Kind::Ears => t::capes::ears::select(),
                 }
                 .into(),
             ),
@@ -1643,6 +1690,12 @@ impl SkinEditorPage {
                     UniqueBytes::new(&png)
                 })
             },
+            Kind::Ears => {
+                let png = document.to_png();
+                let saved = cape_library::save(&cape_library::ears_folder(cx), &png, &destination);
+                _ = result.send(saved.map_err(|error| error.to_string().into()));
+                Task::ready(UniqueBytes::new(&png))
+            },
         };
         cx.notify();
 
@@ -1666,13 +1719,14 @@ impl SkinEditorPage {
             });
             _ = cx.update(|window, cx| match saved {
                 Ok(file) => {
-                    let message = match kind {
-                        Kind::Skin => t::skins::editor::saved(&file),
-                        Kind::Cape => t::capes::editor::saved(&file),
+                    let (message, kept) = match kind {
+                        Kind::Skin => (t::skins::editor::saved(&file), None),
+                        Kind::Cape => (t::capes::editor::saved(&file), Some(Kept::Cape(file.clone()))),
+                        Kind::Ears => (t::capes::ears::editor::saved(&file), Some(Kept::Ears(file.clone()))),
                     };
                     window.push_notification(Notification::success(message), cx);
-                    if kind == Kind::Cape {
-                        cx.set_global(cape_library::LastSaved(Some(file.clone())));
+                    if kept.is_some() {
+                        cx.set_global(LastSaved(kept));
                     }
                     session.update(cx, |session, cx| {
                         session.document.mark_saved(state);
@@ -1767,6 +1821,7 @@ impl SkinEditorPage {
                 (Kind::Skin, false) => BodyPartType::is_base,
                 (Kind::Skin, true) => BodyPartType::is_overlay,
                 (Kind::Cape, _) => BodyPartType::is_cape,
+                (Kind::Ears, _) => |_| true,
             },
         };
         let bounds = self.texture_bounds.clone();
@@ -1803,12 +1858,13 @@ impl SkinEditorPage {
     fn render_model(&self, cx: &mut Context<Self>) -> AnyElement {
         let outline = self.brush_on_model(cx);
         let style = ModelStyle {
-            grid: match (self.prefs.grid, self.paint_overlay) {
-                (false, _) => PixelGrid::None,
-                (true, false) if self.kind == Kind::Cape => PixelGrid::Cape,
-                (true, true) if self.kind == Kind::Cape => PixelGrid::CapeOverlay,
-                (true, false) => PixelGrid::Body,
-                (true, true) => PixelGrid::Overlay,
+            grid: match (self.kind, self.paint_overlay) {
+                _ if !self.prefs.grid => PixelGrid::None,
+                (Kind::Skin, false) => PixelGrid::Body,
+                (Kind::Skin, true) => PixelGrid::Overlay,
+                (Kind::Cape, false) => PixelGrid::Cape,
+                (Kind::Cape, true) => PixelGrid::CapeOverlay,
+                (Kind::Ears, _) => PixelGrid::Ears,
             },
             unlit: !self.prefs.lighting,
         };
@@ -1816,6 +1872,7 @@ impl SkinEditorPage {
             self.model.update(cx, |model, _| model.style = style);
         }
         let bounds = self.model_bounds.clone();
+        let page = cx.entity().downgrade();
         let cursor = match &self.drag {
             Some(Drag::Rotate { .. } | Drag::Pan { .. }) => CursorStyle::ClosedHand,
             _ if self.space_held || outline.is_empty() => CursorStyle::OpenHand,
@@ -1837,7 +1894,12 @@ impl SkinEditorPage {
             )
             .child(
                 canvas(
-                    move |area, _, _| bounds.set(area),
+                    move |area, window, _| {
+                        if bounds.replace(area).size != area.size {
+                            // How close the player is may depend on it
+                            window.on_next_frame(move |_, cx| _ = page.update(cx, |_, cx| cx.notify()));
+                        }
+                    },
                     move |area, _, window, _| {
                         for (width, color) in [(3.0, black()), (1.5, white())] {
                             let mut path = PathBuilder::stroke(px(width));
@@ -1897,6 +1959,22 @@ impl SkinEditorPage {
     }
 }
 
+/// Which way the player is turned at first, and how far from the middle they are.
+fn first_view(kind: Kind) -> (f64, (f64, f64)) {
+    match kind {
+        Kind::Skin => (DEFAULT_YAW, (0.0, 0.0)),
+        Kind::Cape => (CAPE_YAW, (0.0, 0.0)),
+        Kind::Ears => (DEFAULT_YAW, (0.0, EARS_UP)),
+    }
+}
+
+/// How close the player is for the head and both ears to fill a view of this size.
+fn ears_zoom(view: Size<Pixels>) -> f64 {
+    let [width, height] = [view.width, view.height].map(|length| length.as_f32().max(1.0) as f64);
+    let fitting = (width / EARS_VIEW.0).min(height / EARS_VIEW.1);
+    (fitting / model_scale(width, height, 1.0)).clamp(*MODEL_ZOOM.start(), *MODEL_ZOOM.end())
+}
+
 /// Which way the wheel was turned, positive for up.
 fn scrolled(event: &ScrollWheelEvent) -> f64 {
     match event.delta {
@@ -1923,8 +2001,8 @@ impl Shown {
         }
     }
 
-    /// The skin as the game reads it.
-    fn skin(&self, document: &Document) -> Picture {
+    /// The skin or the ears as the game reads them.
+    fn finished(&self, document: &Document) -> Picture {
         if self.comparing {
             Picture::clone(&self.pixels)
         } else {
@@ -1934,8 +2012,8 @@ impl Shown {
 }
 
 impl Page for SkinEditorPage {
-    fn controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_file_controls(window, cx)
+    fn controls(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        Some(self.render_file_controls(window, cx).into_any_element())
     }
 
     fn scrollable(&self, _cx: &App) -> bool {
@@ -2067,6 +2145,41 @@ const NEW_CAPE_SCALE: i32 = 2;
 
 fn blank_cape() -> Session {
     Session::new(Document::blank_cape(NEW_CAPE_SCALE), skin_editor::default_name(Kind::Cape).into(), None)
+}
+
+/// Opens ears from the library in the editor and goes there. They're saved over their `file`.
+pub fn open_ears_in_editor(file: Arc<str>, name: SharedString, window: &mut Window, cx: &mut App) {
+    let png = std::fs::read(cape_library::ears_folder(cx).join(&*file)).unwrap_or_default();
+    let source = UniqueBytes::new(&png);
+    if let Some(session) = skin_editor::session(Kind::Ears, cx)
+        && session.read(cx).source.as_ref() == Some(&source)
+    {
+        show_editor(Kind::Ears, window, cx);
+        return;
+    }
+    let Some(ears) = ears::read(&png) else {
+        window.push_notification(Notification::error(t::capes::ears::none_selected()).autohide(false), cx);
+        return;
+    };
+    let mut session = Session::new(Document::from_ears(&ears), name, Some(source));
+    session.file = Some(file);
+    start_session(session, window, cx);
+}
+
+/// Starts on new ears, unless there still are some that nothing's on.
+pub fn new_ears_in_editor(window: &mut Window, cx: &mut App) {
+    if let Some(session) = skin_editor::session(Kind::Ears, cx) {
+        let session = session.read(cx);
+        if session.source.is_none() && !session.document.has_unsaved_changes() {
+            show_editor(Kind::Ears, window, cx);
+            return;
+        }
+    }
+    start_session(blank_ears(), window, cx);
+}
+
+fn blank_ears() -> Session {
+    Session::new(Document::blank_ears(), skin_editor::default_name(Kind::Ears).into(), None)
 }
 
 fn show_editor(kind: Kind, window: &mut Window, cx: &mut App) {

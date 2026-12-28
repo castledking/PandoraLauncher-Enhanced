@@ -13,7 +13,7 @@ use bridge::{
     modal_action::ModalAction,
 };
 use gpui::{prelude::*, *};
-use gpui_component::{ActiveTheme, Root, Theme, WindowExt, scroll::ScrollableElement, v_flex};
+use gpui_component::{Root, Theme, WindowExt, scroll::ScrollableElement, v_flex};
 use rustc_hash::FxHashSet;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -22,7 +22,7 @@ use crate::{
     component::{
         background_media::{BackgroundSlot, background_media},
         file_drop::set_pending_reveal,
-        glass::behind_glass,
+        glass::{WindowLook, launcher_background},
     },
     entity::{DataEntities, instance::InstanceEntries},
     game_output::{GameOutput, GameOutputRoot, GameOutputTarget},
@@ -57,6 +57,7 @@ pub struct LauncherRoot {
     pub ui: Entity<LauncherUI>,
     data: DataEntities,
     focus_handle: FocusHandle,
+    window_look: WindowLook,
 }
 
 impl LauncherRoot {
@@ -70,6 +71,7 @@ impl LauncherRoot {
             ui: launcher_ui,
             data: data.clone(),
             focus_handle,
+            window_look: WindowLook::default(),
         }
     }
 }
@@ -126,7 +128,6 @@ impl Render for LauncherRoot {
         let dialog_layer = Root::render_dialog_layer(window, cx);
         let notification_layer = Root::render_notification_layer(window, cx);
 
-        let config = InterfaceConfig::get(cx);
         let content = v_flex()
             .size_full()
             .child(self.ui.clone())
@@ -177,27 +178,16 @@ impl Render for LauncherRoot {
             })
             .into_any_element();
 
-        let opacity = config.background_opacity as f32 / 100.0;
-        let background_image = config.background_image.clone();
-        if let Some(background) =
-            background_media(BackgroundSlot::Launcher, background_image.as_deref().map(Path::new), cx)
-        {
-            v_flex()
-                .relative()
-                .size_full()
-                .child(background)
-                .child(behind_glass())
-                .child(
-                    v_flex()
-                        .size_full()
-                        .absolute()
-                        .bg(cx.theme().background.opacity(1.0 - opacity))
-                        .child(content),
-                )
-                .into_any_element()
-        } else {
-            content
-        }
+        let picture = InterfaceConfig::get(cx).background_image.clone();
+        let picture = picture.as_deref().map(Path::new);
+        let media = background_media(BackgroundSlot::Launcher, picture, cx);
+        self.window_look.follow_settings(window, cx);
+        v_flex()
+            .relative()
+            .size_full()
+            .child(launcher_background(picture, media, window, cx))
+            .child(v_flex().size_full().absolute().child(content))
+            .into_any_element()
     }
 }
 

@@ -301,6 +301,16 @@ impl WorkspaceNavigation {
         }
     }
 
+    /// The same page of another game, or its Quickplay for a page that it doesn't have.
+    pub fn counterpart(&self, game: GameId, page: WorkspacePage, show_quickplay: bool, show_skins: bool) -> PageType {
+        let page = if page.supported(game) {
+            page
+        } else {
+            WorkspacePage::Quickplay
+        };
+        self.target(game, Some(page), show_quickplay, show_skins)
+    }
+
     /// Where the sidebar's Quickplay button goes: Quickplay for the game it last showed.
     pub fn quickplay_target(&self, show_skins: bool) -> PageType {
         let game = if self.visible(self.quickplay_game) && WorkspacePage::Quickplay.supported(self.quickplay_game) {
@@ -349,7 +359,7 @@ impl PageType {
             Self::Instances | Self::InstancePage { .. } => WorkspacePage::Instances,
             Self::Servers | Self::ServerPage { .. } => WorkspacePage::Servers,
             Self::Skins | Self::SkinEditor => WorkspacePage::Skins,
-            Self::Capes | Self::CapeEditor => WorkspacePage::Capes,
+            Self::Capes | Self::CapeEditor | Self::EarsEditor => WorkspacePage::Capes,
             Self::Modrinth { .. }
             | Self::ModrinthProject { .. }
             | Self::Curseforge { .. }
@@ -468,6 +478,26 @@ mod tests {
                 page: WorkspacePage::Servers
             }),
             GameId::Minecraft
+        );
+    }
+
+    #[test]
+    fn switching_games_keeps_the_page_or_goes_to_quickplay() {
+        let nav = WorkspaceNavigation::default();
+        let hytale = |page| PageType::Hytale { page };
+        let switch = |page| nav.counterpart(GameId::Hytale, page, true, true);
+        assert_eq!(switch(WorkspacePage::Servers), hytale(WorkspacePage::Servers));
+        for page in [WorkspacePage::Skins, WorkspacePage::Capes] {
+            assert_eq!(switch(page), hytale(WorkspacePage::Quickplay));
+        }
+        // Unless that's turned off
+        assert_eq!(
+            nav.counterpart(GameId::Hytale, WorkspacePage::Capes, false, true),
+            hytale(WorkspacePage::Instances)
+        );
+        assert_eq!(
+            nav.counterpart(GameId::Minecraft, WorkspacePage::Quickplay, true, true),
+            PageType::Quickplay
         );
     }
 

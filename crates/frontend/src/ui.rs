@@ -20,7 +20,7 @@ use crate::{
     component::{
         background_effect::SnowOverlay,
         generic_title_bar::TitleBarState,
-        glass::{glass, has_background},
+        glass::glass,
         main_title_bar::MainTitleBar,
         page_path::PagePath,
         resize_panel::{ResizePanel, ResizePanelState},
@@ -85,6 +85,8 @@ pub enum PageType {
     Capes,
     /// Drawing the cape that was last opened for it.
     CapeEditor,
+    /// Drawing the ears that were last opened for it.
+    EarsEditor,
     Modrinth {
         installing_for: Option<SharedString>,
     },
@@ -159,6 +161,7 @@ impl PageType {
             PageType::SkinEditor => t::skins::editor::title().into(),
             PageType::Capes => t::capes::title().into(),
             PageType::CapeEditor => t::capes::editor::title().into(),
+            PageType::EarsEditor => t::capes::ears::editor::title().into(),
             PageType::Modrinth { installing_for } => {
                 if installing_for.is_some() {
                     t::instance::content::install::from_modrinth().into()
@@ -225,17 +228,28 @@ impl LauncherPage {
         if let Self::Settings(entity) = &self {
             return entity.clone().into_any_element();
         }
-        fn process(entity: Entity<impl Page>, window: &mut Window, cx: &mut App) -> (bool, AnyElement, AnyElement) {
-            entity.update(cx, |page, cx| {
-                (
-                    page.scrollable(cx),
-                    page.controls(window, cx).into_any_element(),
-                    page.render(window, cx).into_any_element(),
-                )
+        struct Shown {
+            page: AnyElement,
+            controls: Option<AnyElement>,
+            scrollable: bool,
+            on_glass: bool,
+        }
+
+        fn process(entity: Entity<impl Page>, window: &mut Window, cx: &mut App) -> Shown {
+            entity.update(cx, |page, cx| Shown {
+                scrollable: page.scrollable(cx),
+                on_glass: page.on_glass(cx),
+                controls: page.controls(window, cx),
+                page: page.render(window, cx).into_any_element(),
             })
         }
 
-        let (scrollable, controls, page) = match self {
+        let Shown {
+            page,
+            controls,
+            scrollable,
+            on_glass,
+        } = match self {
             LauncherPage::Quickplay(entity) => process(entity, window, cx),
             LauncherPage::Instances(entity) => process(entity, window, cx),
             LauncherPage::Skins(entity) => process(entity, window, cx),
@@ -261,26 +275,44 @@ impl LauncherPage {
         };
 
         let config = InterfaceConfig::get(cx);
-        let page_path = PagePath::new(ui.data.clone(), config.main_page.clone(), config.page_path.clone());
+        let route = config.main_page.clone();
+        let path = PagePath::new(ui.data.clone(), route.clone(), config.page_path.clone());
+        let has_path = !config.page_path.is_empty();
+        // The new look has the pages of a game in the title bar, and what's on one of them below that.
+        // In the classic one, the sidebar has the pages.
+        let navigation = (!config.workspace.classic_look).then(|| {
+            let sidebar = SidebarLayout::restored_width(config.sidebar_width);
+            // The window's buttons are to the right of it, and maybe one to update
+            let buttons = if ui.update.is_some() { 260.0 } else { 140.0 };
+            let width = window.viewport_size().width - px(sidebar + buttons);
+            sidebar::Navigation::new(&route, width, window, cx)
+        });
+        let (content, compact, toolbar) = match navigation.flatten() {
+            Some(sidebar::Navigation { tabs, compact }) => {
+                let path = has_path.then(|| path.into_any_element());
+                let parts = [path, controls, discover_selector(&route, cx)];
+                let parts: Vec<_> = parts.into_iter().flatten().collect();
+                let toolbar = (!parts.is_empty()).then(|| toolbar(parts, on_glass, cx));
+                (vec![tabs], compact, toolbar)
+            },
+            None => {
+                let path = div().overflow_hidden().pr_8().child(path).into_any_element();
+                let controls =
+                    controls.map(|controls| div().flex_1().min_w_0().pr_2().child(controls).into_any_element());
+                (std::iter::once(path).chain(controls).collect(), false, None)
+            },
+        };
         let title_bar = MainTitleBar {
-            page_path,
-            controls,
+            content,
+            compact,
             update: ui.update.clone(),
             data: ui.data.clone(),
         };
 
-        // Tabs over a game's pages and the choice of site to discover from are the new look's; in the
-        // classic one, the sidebar has the pages and the sites
-        let route = &config.main_page;
-        let classic_look = config.workspace.classic_look;
-        let tabs = (!classic_look).then(|| sidebar::workspace_tabs(route, cx)).flatten();
-        let providers = (!classic_look).then(|| discover_selector(route, cx)).flatten();
-
         v_flex()
             .size_full()
             .child(title_bar)
-            .when_some(tabs, ParentElement::child)
-            .when_some(providers, ParentElement::child)
+            .children(toolbar)
             .child(v_flex().flex_1().min_h_0().w_full().overflow_hidden().child(if scrollable {
                 v_flex().size_full().overflow_y_scrollbar().child(page).into_any_element()
             } else {
@@ -514,11 +546,11 @@ impl LauncherUI {
             PageType::Instances => Ok(LauncherPage::Instances(cx.new(|cx| InstancesPage::new(data, window, cx)))),
             PageType::Skins => Ok(LauncherPage::Skins(cx.new(|cx| SkinsPage::new(data, window, cx)))),
             PageType::Capes => Ok(LauncherPage::Capes(cx.new(|cx| CapesPage::new(data, window, cx)))),
-            PageType::SkinEditor | PageType::CapeEditor => {
-                let kind = if page == PageType::SkinEditor {
-                    Kind::Skin
-                } else {
-                    Kind::Cape
+            PageType::SkinEditor | PageType::CapeEditor | PageType::EarsEditor => {
+                let kind = match page {
+                    PageType::SkinEditor => Kind::Skin,
+                    PageType::CapeEditor => Kind::Cape,
+                    _ => Kind::Ears,
                 };
                 // Nothing's open after a restart
                 let Some(session) = crate::skin_editor::session(kind, cx) else {
@@ -1027,13 +1059,7 @@ impl Render for LauncherUI {
             .min_size_full()
             .max_size_full()
             .relative()
-            .map(|this| {
-                if has_background(cx) {
-                    this.child(glass(cx.theme().sidebar))
-                } else {
-                    this.bg(cx.theme().sidebar)
-                }
-            })
+            .child(glass(cx.theme().sidebar))
             .text_color(cx.theme().sidebar_foreground)
             .child(header)
             .child(sidebar_pages)
@@ -1126,6 +1152,27 @@ fn quickplay_game(route: &PageType) -> Option<GameId> {
 }
 
 /// Which site Minecraft's Discover looks on. Other games' pages have their own choice of site.
+/// What there is to do on a page, between the title bar and the page. Either is part of the glass
+/// that the page is on, or like the page right on the background.
+fn toolbar(parts: Vec<AnyElement>, on_glass: bool, cx: &App) -> impl IntoElement {
+    h_flex()
+        .relative()
+        .w_full()
+        .flex_shrink_0()
+        .px_4()
+        .gap_4()
+        .overflow_hidden()
+        .map(|this| {
+            if on_glass {
+                this.py_2().child(glass(cx.theme().background))
+            } else {
+                this.pt_3()
+            }
+        })
+        .children(parts)
+}
+
+/// Where to discover content for Minecraft.
 fn discover_selector(route: &PageType, cx: &App) -> Option<AnyElement> {
     let provider = match route {
         PageType::Modrinth { installing_for: None } => DiscoverProvider::Modrinth,
@@ -1146,17 +1193,8 @@ fn discover_selector(route: &PageType, cx: &App) -> Option<AnyElement> {
                     ))
                 })
             });
-    Some(
-        h_flex()
-            .px_3()
-            .py_1()
-            .gap_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::workspace::provider()))
-            .child(button)
-            .into_any_element(),
-    )
+    let title = div().text_sm().text_color(cx.theme().muted_foreground).child(t::workspace::provider());
+    Some(h_flex().gap_2().child(title).child(button).into_any_element())
 }
 
 /// Asks the backend for the Vanilla, Performance and Expanded instances the first time the

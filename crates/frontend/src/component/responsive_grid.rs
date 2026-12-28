@@ -7,6 +7,7 @@ pub struct ResponsiveGrid {
     interactivity: Interactivity,
     min_element_size: Size<AvailableSpace>,
     children: Vec<AnyElement>,
+    in_columns: bool,
 }
 
 impl ResponsiveGrid {
@@ -15,7 +16,15 @@ impl ResponsiveGrid {
             interactivity: Interactivity::default(),
             min_element_size,
             children: Vec::new(),
+            in_columns: false,
         }
+    }
+
+    /// Has the elements be as wide as in any other grid of this width, also when there aren't enough of
+    /// them to fill a row.
+    pub fn in_columns(mut self) -> Self {
+        self.in_columns = true;
+        self
     }
 }
 
@@ -168,7 +177,7 @@ impl Element for ResponsiveGrid {
                 let horizontal_count =
                     (bounds_width_plus_padding / min_element_width_plus_padding).floor().max(1.0) as usize;
 
-                let (width, horizontal_count) = if horizontal_count >= children_count {
+                let (width, horizontal_count) = if horizontal_count >= children_count && !self.in_columns {
                     (element_size.width, children_count)
                 } else {
                     let padding_width = gap_width * (horizontal_count - 1);

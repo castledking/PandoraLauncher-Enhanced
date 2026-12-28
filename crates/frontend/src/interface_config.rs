@@ -81,11 +81,29 @@ pub struct InterfaceConfig {
     #[serde(default = "default_background_opacity", deserialize_with = "schema::try_deserialize")]
     pub background_opacity: i32,
 
+    // Transparency, all in percent
+    /// How much of what's behind the window is seen through the launcher's backgrounds.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub launcher_translucency: i32,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub blur_behind_launcher: bool,
+    /// Of the window as a whole.
+    #[serde(default = "default_launcher_opacity", deserialize_with = "schema::try_deserialize")]
+    pub launcher_opacity: i32,
+    /// From solid to about as clear as the window, for all that's on glass.
+    #[serde(default = "default_panel_transparency", deserialize_with = "schema::try_deserialize")]
+    pub panel_transparency: i32,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub frosted_panels: bool,
+
     // Window state
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub main_window_bounds: WindowBounds,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub settings_separate_window: bool,
+    /// On Hyprland, whether that window floats over the others rather than being tiled.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub settings_hyprland_popout: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub game_output_window_bounds: WindowBounds,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -262,11 +280,18 @@ pub struct InterfaceConfig {
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub collapse_capes_in_skins_page: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub collapse_capes_in_capes_page: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub collapse_ears_in_capes_page: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub skin_list_sort_desc: bool,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub skin_list_show_3d: bool,
     #[serde(default = "default_zoom", deserialize_with = "schema::try_deserialize")]
     pub player_model_zoom: i32,
+    /// The same for the player on the capes page.
+    #[serde(default = "default_zoom", deserialize_with = "schema::try_deserialize")]
+    pub cape_model_zoom: i32,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub player_model_animate: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -323,6 +348,12 @@ pub struct InterfaceConfig {
         deserialize_with = "schema::try_deserialize"
     )]
     pub added_default_capes: Vec<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub added_default_ears: Vec<String>,
     /// Whether the quickplay page shows `background_image` in place of `custom_background`, when there is one.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub quickplay_matches_launcher: bool,
@@ -447,6 +478,11 @@ impl InterfaceConfig {
                 ..Theme::default()
             };
             theme.apply_config(&theme_config);
+            // What a table is on shows through it, which is glass for the lists
+            theme.tokens.table = theme.transparent.into();
+            theme.tokens.table_head = theme.transparent.into();
+            // So does what's next to a scrollbar, instead of a strip that's darker than anything else
+            theme.scrollbar = theme.transparent;
 
             theme.font_family = holder.config.font_family.clone().unwrap_or(SharedString::new_static(DEFAULT_FONT));
             theme.font_size = gpui::px(holder.config.font_size.unwrap_or(DEFAULT_FONT_SIZE).clamp(8, 32) as f32);
@@ -792,8 +828,14 @@ impl Default for InterfaceConfig {
             show_settings_descriptions: true,
             background_image: None,
             background_opacity: default_background_opacity(),
+            launcher_translucency: 0,
+            blur_behind_launcher: true,
+            launcher_opacity: default_launcher_opacity(),
+            panel_transparency: default_panel_transparency(),
+            frosted_panels: true,
             main_window_bounds: Default::default(),
             settings_separate_window: true,
+            settings_hyprland_popout: false,
             game_output_window_bounds: Default::default(),
             main_page: Default::default(),
             page_path: Default::default(),
@@ -858,12 +900,15 @@ impl Default for InterfaceConfig {
             column_widths: Default::default(),
             instance_subpage: Default::default(),
             collapse_capes_in_skins_page: false,
+            collapse_capes_in_capes_page: false,
+            collapse_ears_in_capes_page: false,
             skin_list_sort_desc: false,
             skin_list_show_3d: true,
             instance_groups: Default::default(),
             migrated_instance_group_order: false,
             instance_group_assignments: Default::default(),
             player_model_zoom: default_zoom(),
+            cape_model_zoom: default_zoom(),
             player_model_animate: true,
             disabled_layers: vec![],
             skins_show_nameplate: true,
@@ -879,6 +924,7 @@ impl Default for InterfaceConfig {
             random_background: false,
             added_default_backgrounds: Vec::new(),
             added_default_capes: Vec::new(),
+            added_default_ears: Vec::new(),
             quickplay_matches_launcher: false,
             show_quickplay_skin: true,
             skin_animation: true,
@@ -890,6 +936,17 @@ impl Default for InterfaceConfig {
 fn default_background_opacity() -> i32 {
     15
 }
+
+fn default_launcher_opacity() -> i32 {
+    100
+}
+
+fn default_panel_transparency() -> i32 {
+    50
+}
+
+/// Any less, and the setting for it couldn't be found again.
+pub const LEAST_LAUNCHER_OPACITY: i32 = 30;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -987,6 +1044,63 @@ impl InterfaceConfig {
         closed.remove(name);
     }
 
+    /// Gives a group another name, in the same place among the others.
+    pub fn rename_group(&mut self, kind: InstanceKind, name: &SharedString, new: SharedString) {
+        let (groups, order, closed) = match kind {
+            InstanceKind::Client => (
+                &mut self.saved_instance_groups,
+                &mut self.instance_group_order,
+                &mut self.instance_groups_closed,
+            ),
+            InstanceKind::DedicatedServer => (
+                &mut self.saved_server_groups,
+                &mut self.server_group_order,
+                &mut self.server_groups_closed,
+            ),
+        };
+        let new_name: Arc<str> = new.clone().into();
+        // The new name may be that of a group there once was
+        for names in [groups, order] {
+            names.retain(|group| **group != *new_name);
+            if let Some(group) = names.iter_mut().find(|group| ***group == **name) {
+                *group = new_name.clone();
+            }
+        }
+        if closed.remove(name) {
+            closed.insert(new);
+        } else {
+            closed.remove(&new);
+        }
+    }
+
+    pub fn group_order(&self, kind: InstanceKind) -> &[Arc<str>] {
+        match kind {
+            InstanceKind::Client => &self.instance_group_order,
+            InstanceKind::DedicatedServer => &self.server_group_order,
+        }
+    }
+
+    pub fn group_order_mut(&mut self, kind: InstanceKind) -> &mut Vec<Arc<str>> {
+        match kind {
+            InstanceKind::Client => &mut self.instance_group_order,
+            InstanceKind::DedicatedServer => &mut self.server_group_order,
+        }
+    }
+
+    pub fn groups_closed(&self, kind: InstanceKind) -> &FxHashSet<SharedString> {
+        match kind {
+            InstanceKind::Client => &self.instance_groups_closed,
+            InstanceKind::DedicatedServer => &self.server_groups_closed,
+        }
+    }
+
+    pub fn groups_closed_mut(&mut self, kind: InstanceKind) -> &mut FxHashSet<SharedString> {
+        match kind {
+            InstanceKind::Client => &mut self.instance_groups_closed,
+            InstanceKind::DedicatedServer => &mut self.server_groups_closed,
+        }
+    }
+
     pub fn manual_order(&self, kind: InstanceKind) -> &[SharedString] {
         match kind {
             InstanceKind::Client => &self.instance_card_order,
@@ -1040,6 +1154,20 @@ impl InterfaceConfig {
             .as_deref()
             .filter(|_| self.quickplay_matches_launcher)
             .map(Path::new)
+    }
+
+    /// How much the launcher's backgrounds cover of what's behind the window.
+    pub fn background_solidity(&self) -> f32 {
+        1.0 - self.launcher_translucency.clamp(0, 100) as f32 / 100.0
+    }
+
+    /// The opacity of the window as a whole.
+    pub fn window_opacity(&self) -> f32 {
+        self.launcher_opacity.clamp(LEAST_LAUNCHER_OPACITY, 100) as f32 / 100.0
+    }
+
+    pub fn panel_transparency(&self) -> f32 {
+        self.panel_transparency.clamp(0, 100) as f32 / 100.0
     }
 
     pub fn bg_opacity(&self) -> f32 {
@@ -1171,6 +1299,26 @@ mod tests {
         assert!(restored.instance_groups_closed.is_empty());
         assert_eq!(restored.saved_groups(DedicatedServer), &[Arc::<str>::from("Friends")]);
         assert_eq!(restored.server_group_order, restored.saved_groups(DedicatedServer));
+    }
+
+    #[test]
+    fn a_renamed_group_stays_where_it_is() {
+        use InstanceKind::*;
+        let mut config: InterfaceConfig =
+            serde_json::from_str(r#"{"instance_group_order":["Friends","SMP","Old"]}"#).unwrap();
+        config.save_group(DedicatedServer, "SMP".into());
+        config.instance_groups_closed.insert("SMP".into());
+        config.instance_groups_closed.insert("Friends".into());
+        config.rename_group(Client, &"SMP".into(), "Old".into());
+        assert_eq!(config.group_order(Client), &["Friends".into(), "Old".into()]);
+        assert!(config.saved_groups(Client).is_empty(), "it wasn't made on its own");
+        assert_eq!(config.groups_closed(Client).len(), 2);
+        assert!(config.groups_closed(Client).contains("Old"));
+        assert_eq!(config.group_order(DedicatedServer), &["SMP".into()]);
+
+        config.rename_group(DedicatedServer, &"SMP".into(), "Family".into());
+        assert_eq!(config.saved_groups(DedicatedServer), &["Family".into()]);
+        assert_eq!(config.group_order(DedicatedServer), &["Family".into()]);
     }
 
     #[test]

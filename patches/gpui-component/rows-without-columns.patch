@@ -1,0 +1,37 @@
+--- a/src/table/delegate.rs
++++ b/src/table/delegate.rs
+@@ -97,6 +97,12 @@
+         div().id(("row", row_ix))
+     }
+ 
++    /// Whether the row is divided into columns, rather than being one whole such as the header of
++    /// the rows below it.
++    fn has_columns(&self, row_ix: usize, cx: &App) -> bool {
++        true
++    }
++
+     /// Render the context menu for the row at the given row index.
+     fn context_menu(
+         &mut self,
+--- a/src/table/state.rs
++++ b/src/table/state.rs
+@@ -1929,7 +1929,7 @@
+ 
+                                 items
+                             })
+-                            .child(
++                            .children(self.delegate.has_columns(row_ix, cx).then(|| {
+                                 // Fixed columns border
+                                 div()
+                                     .absolute()
+@@ -1939,8 +1939,8 @@
+                                     .w_0()
+                                     .flex_shrink_0()
+                                     .border_r_1()
+-                                    .border_color(cx.theme().border),
+-                            ),
++                                    .border_color(cx.theme().border)
++                            })),
+                     )
+                 })
+                 .child(

@@ -1,4 +1,4 @@
-//! The capes that were made here, and those the community has published.
+//! The capes that were made here, the ears that go with them, and what the community has published.
 
 use std::{path::PathBuf, sync::Arc};
 
@@ -24,14 +24,16 @@ use schema::unique_bytes::UniqueBytes;
 use uuid::Uuid;
 
 use crate::{
-    cape_library::{self, FoundCape, LastSaved, SavedCape},
+    cape_library::{self, FoundCape, FoundEars, Kept, LastSaved, SavedCape},
     component::{
         cape_view::CapeView,
         file_drop,
-        player_model::{DEFAULT_YAW, PlayerModel, PlayerModelState},
+        player_model::{DEFAULT_YAW, PlayerModelState},
+        player_model_widget::{PlayerModelWidget, PlayerPage},
     },
     entity::DataEntities,
     icon::PandoraIcon,
+    interface_config::InterfaceConfig,
     minecraft_capes,
     modals::rename_instance::open_rename_dialog,
     pages::{page::Page, skin_editor_page},
@@ -41,14 +43,20 @@ use crate::{
 pub mod add_dialog;
 mod community;
 mod dialogs;
+pub mod ears;
 mod elsewhere;
 
 use community::Community;
+use ears::Ears;
 
 /// Capes are on the back, so that's the side that's shown.
 const BACK_YAW: f64 = DEFAULT_YAW - 180.0;
 const PREVIEW_WIDTH: Pixels = px(260.0);
+/// How high the window has to be for the player to be seen well with the sliders below them.
+const HEIGHT_FOR_SLIDERS: Pixels = px(680.0);
 const CARD_WIDTH: Pixels = px(128.0);
+/// How far the flag of the card that's picked is from its corner.
+const FLAG_INSET: Pixels = px(7.0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shelf {
@@ -65,27 +73,29 @@ enum Worn {
     Community(Arc<str>),
 }
 
-#[derive(Clone, Copy)]
-struct TurningPlayer;
-
-impl Render for TurningPlayer {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
+/// What's in a file that's added.
+enum Added {
+    Cape(FoundCape),
+    Ears(FoundEars),
+    /// Something else, with its name.
+    Picture(String, Vec<u8>),
 }
 
 pub struct CapesPage {
     data: DataEntities,
     shelf: Shelf,
+    player: Entity<PlayerModelWidget>,
+    /// The player's.
     model: Entity<PlayerModelState>,
-    /// Where the mouse was last while it's turning the player.
-    turning: Option<Point<Pixels>>,
     worn: Option<Worn>,
+    /// Whether the player's to have no cape, rather than the newest one.
+    is_taken_off: bool,
 
     /// The library, once it's been read.
     capes: Option<Vec<SavedCape>>,
     views: FxHashMap<Arc<str>, Entity<CapeView>>,
     _reading: Task<()>,
+    ears: Ears,
 
     community: Community,
     /// The account whose skin the player has.
@@ -98,8 +108,12 @@ impl CapesPage {
     pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cape_library::add_defaults(cx);
         let (skin, variant) = skin_editor::wearer(cx);
-        let model = PlayerModelState::new(cx, skin, variant);
-        model.update(cx, |model, _| model.yaw = BACK_YAW);
+        let player = cx.new(|cx| PlayerModelWidget::new(PlayerPage::Capes, cx, skin));
+        let model = player.read(cx).model().clone();
+        model.update(cx, |model, _| {
+            model.variant = variant;
+            model.yaw = BACK_YAW;
+        });
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t::capes::community::search()));
         let subscriptions = vec![
             cx.subscribe(&search, |this, _, event, cx| {
@@ -111,25 +125,30 @@ impl CapesPage {
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.read_library(cx);
+                    this.read_ears(cx);
                 }
             }),
             cx.observe_global::<LastSaved>(|this, cx| this.show_last_saved(cx)),
             cx.observe(&data.accounts, |this, _, cx| this.dress_as_account(cx)),
+            cx.observe(&player, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
             data: data.clone(),
             shelf: Shelf::Mine,
+            player,
             model,
-            turning: None,
             worn: None,
+            is_taken_off: false,
             capes: None,
             views: FxHashMap::default(),
             _reading: Task::ready(()),
+            ears: Ears::new(),
             community: Community::new(search),
             wearer: None,
             _loading_skin: Task::ready(()),
             _subscriptions: subscriptions,
         };
+        this.ears.set_skin(&this.model.read(cx).skin.clone(), cx);
         this.show_last_saved(cx);
         this.dress_as_account(cx);
         this
@@ -163,6 +182,7 @@ impl CapesPage {
     fn dress(&mut self, wearer: Option<(UniqueBytes, schema::minecraft_profile::SkinVariant)>, cx: &mut Context<Self>) {
         skin_editor::set_wearer(wearer, cx);
         let (skin, variant) = skin_editor::wearer(cx);
+        self.ears.set_skin(&skin, cx);
         self.model.update(cx, |model, cx| {
             model.skin = skin;
             model.variant = variant;
@@ -183,10 +203,13 @@ impl CapesPage {
     }
 
     fn show_last_saved(&mut self, cx: &mut Context<Self>) {
-        if let Some(file) = cx.try_global::<LastSaved>().and_then(|saved| saved.0.clone()) {
-            self.worn = Some(Worn::Mine(file));
+        match cx.try_global::<LastSaved>().and_then(|saved| saved.0.clone()) {
+            Some(Kept::Cape(file)) => self.worn = Some(Worn::Mine(file)),
+            Some(Kept::Ears(file)) => self.show_ears(file, cx),
+            None => {},
         }
         self.read_library(cx);
+        self.read_ears(cx);
     }
 
     fn set_library(&mut self, capes: Vec<SavedCape>, cx: &mut Context<Self>) {
@@ -205,6 +228,7 @@ impl CapesPage {
         let worn = match &self.worn {
             Some(Worn::Community(_)) => return cx.notify(),
             Some(Worn::Mine(file)) if self.saved(file).is_some() => Some(file.clone()),
+            None if self.is_taken_off => None,
             _ => self.capes.iter().flatten().next().map(|newest| newest.file.clone()),
         };
         self.wear(worn.map(Worn::Mine), cx);
@@ -222,6 +246,7 @@ impl CapesPage {
     }
 
     fn wear(&mut self, worn: Option<Worn>, cx: &mut Context<Self>) {
+        self.is_taken_off &= worn.is_none();
         self.worn = worn;
         let cape = self.worn_cape();
         self.model.update(cx, |model, cx| {
@@ -229,6 +254,36 @@ impl CapesPage {
             cx.notify();
         });
         cx.notify();
+    }
+
+    fn take_off(&mut self, cx: &mut Context<Self>) {
+        self.is_taken_off = true;
+        self.ears.are_picked = self.ears.worn.is_some();
+        self.wear(None, cx);
+    }
+
+    /// Puts on a cape that was just picked, or takes it off if it already had been.
+    fn pick(&mut self, worn: Worn, cx: &mut Context<Self>) {
+        let were_ears_picked = std::mem::take(&mut self.ears.are_picked);
+        if !were_ears_picked && self.worn.as_ref() == Some(&worn) {
+            self.take_off(cx);
+            return;
+        }
+        self.wear(Some(worn), cx);
+        // Wings are seen from everywhere
+        if !self.model.read(cx).wings {
+            self.show_side(BACK_YAW, cx);
+        }
+    }
+
+    /// Turns the player around if the side that's seen from there faces away.
+    fn show_side(&mut self, yaw: f64, cx: &mut Context<Self>) {
+        self.model.update(cx, |model, cx| {
+            if (model.yaw - yaw).to_radians().cos() < 0.0 {
+                model.yaw = yaw;
+                cx.notify();
+            }
+        });
     }
 
     /// Does something to the folder of capes, and then shows what became of it.
@@ -244,6 +299,7 @@ impl CapesPage {
             Ok(worn) => {
                 if let Some(worn) = worn {
                     self.worn = Some(Worn::Mine(worn));
+                    self.ears.are_picked = false;
                 }
                 true
             },
@@ -275,35 +331,47 @@ impl CapesPage {
         });
     }
 
-    /// Adds capes to the library, after showing what it is if there's only one. Other pictures are
-    /// something to make a cape of, which is done in the editor.
+    /// Adds capes and ears to the library, after showing what it is if there's only one. Other
+    /// pictures are something to make a cape of, which is done in the editor.
     fn add_files(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
         let paths = paths.to_vec();
         let read = cx.background_executor().spawn(async move {
             let read = |path: PathBuf| {
                 let bytes = std::fs::read(&path).ok()?;
-                let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-                Some(FoundCape::read(name, bytes))
+                let name = cape_library::name_from(&path);
+                Some(if let Some(ears) = FoundEars::read(name.clone(), &bytes) {
+                    Added::Ears(ears)
+                } else {
+                    match FoundCape::read(name, bytes) {
+                        Ok(cape) => Added::Cape(cape),
+                        Err((name, picture)) => Added::Picture(name, picture),
+                    }
+                })
             };
             paths.into_iter().filter_map(read).collect::<Vec<_>>()
         });
         cx.spawn_in(window, async move |this, cx| {
             let mut files = read.await;
             _ = this.update_in(cx, |this, window, cx| {
-                if let [Ok(_)] = files.as_slice()
-                    && let Some(Ok(found)) = files.pop()
-                {
-                    this.show_found(found, window, cx);
-                    return;
+                if files.len() == 1 {
+                    match files.pop() {
+                        Some(Added::Cape(found)) => return this.show_found(found, window, cx),
+                        Some(Added::Ears(found)) => return this.show_found_ears(found, window, cx),
+                        picture => files.extend(picture),
+                    }
                 }
                 let mut picture = None;
                 for file in files {
                     match file {
-                        Ok(found) => {
+                        Added::Cape(found) => {
                             this.shelf = Shelf::Mine;
                             this.keep(&found.name, &found.png, window, cx);
                         },
-                        Err(other) => _ = picture.get_or_insert(other),
+                        Added::Ears(found) => {
+                            this.shelf = Shelf::Mine;
+                            this.keep_ears(&found.name, &found.png, window, cx);
+                        },
+                        Added::Picture(name, contents) => _ = picture.get_or_insert((name, contents)),
                     }
                 }
                 if let Some((name, picture)) = picture {
@@ -382,38 +450,31 @@ impl CapesPage {
 
     // The views
 
-    fn turn(&mut self, event: &DragMoveEvent<TurningPlayer>, window: &mut Window, cx: &mut Context<Self>) {
-        if cx.active_drag_cursor_style() != Some(CursorStyle::ClosedHand) {
-            cx.set_active_drag_cursor_style(CursorStyle::ClosedHand, window);
-        }
-        let position = event.event.position;
-        if let Some(last) = self.turning.replace(position) {
-            self.model.update(cx, |model, cx| {
-                let yaw = model.yaw + (position.x - last.x).to_f64() * 0.5;
-                model.yaw = (yaw + 180.0).rem_euclid(360.0) - 180.0;
-                model.pitch = (model.pitch + (position.y - last.y).to_f64() * 0.5).clamp(-90.0, 90.0);
-                cx.notify();
-            });
-        }
-    }
-
-    fn render_preview(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_preview(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let wings = self.model.read(cx).wings;
-        // The wings are wider than the player
-        let zoom = if wings { 0.95 } else { 1.15 };
+        // The wings and ears are wider than the player
+        let zoom = if wings || self.ears.worn.is_some() { 0.95 } else { 1.0 };
+        let account = self.data.accounts.read(cx).selected_account.clone();
+        let has_room = window.viewport_size().height >= HEIGHT_FOR_SLIDERS;
+        let (player, toggles, sliders) = self.player.update(cx, |player, cx| {
+            player.show_name_of(account.as_ref(), cx);
+            let sliders = has_room.then(|| player.render_sliders(cx));
+            (player.render_player(zoom, window, cx), player.render_toggles(cx), sliders)
+        });
         let part = |id: &'static str, label: &'static str, shows_wings: bool| {
-            Button::new(id)
-                .label(label)
-                .small()
-                .flex_1()
-                .selected(wings == shows_wings)
-                .on_click(cx.listener(move |this, _, _, cx| {
+            Button::new(id).label(label).flex_1().selected(wings == shows_wings).on_click(cx.listener(
+                move |this, _, _, cx| {
                     this.model.update(cx, |model, _| model.wings = shows_wings);
                     cx.notify();
-                }))
+                },
+            ))
         };
-        let (name, by, actions) = match &self.worn {
+        let picked_ears = self.ears.picked().map(|ears| {
+            let kind = SharedString::from(t::capes::ears::title());
+            (SharedString::from(ears.name().to_owned()), Some(kind), self.ears_actions(ears, cx))
+        });
+        let (name, by, actions) = picked_ears.unwrap_or_else(|| match &self.worn {
             Some(Worn::Mine(file)) if let Some(cape) = self.saved(file) => {
                 let note = (!cape.preview.from_pandora).then(|| t::capes::library::from_elsewhere().into());
                 (SharedString::from(cape.name().to_owned()), note, self.library_actions(cape, cx))
@@ -423,25 +484,14 @@ impl CapesPage {
                 (SharedString::from(&cape.name), Some(by), self.community_actions(cape, cx))
             },
             _ => (t::capes::preview::none().into(), None::<SharedString>, Vec::new()),
-        };
+        });
 
         v_flex()
             .w(PREVIEW_WIDTH)
             .flex_shrink_0()
             .h_full()
             .gap_3()
-            .child(
-                div()
-                    .id("cape-preview")
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .cursor_grab()
-                    .child(PlayerModel::new(&self.model).fill().zoom(zoom).hidden_parts(Vec::new()))
-                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.turning = None))
-                    .on_drag(TurningPlayer, |_, _, _, cx| cx.new(|_| TurningPlayer))
-                    .on_drag_move(cx.listener(Self::turn)),
-            )
+            .child(player.flex_1().min_h_0().w_full())
             .child(
                 v_flex()
                     .text_center()
@@ -452,9 +502,11 @@ impl CapesPage {
                 h_flex()
                     .gap_2()
                     .child(part("show-cape", t::capes::editor::parts::cape(), false))
-                    .child(part("show-elytra", t::capes::editor::parts::elytra(), true)),
+                    .child(part("show-elytra", t::capes::editor::parts::elytra(), true))
+                    .children(toggles),
             )
             .child(v_flex().gap_2().children(actions))
+            .children(sliders)
     }
 
     fn library_actions(&self, cape: &SavedCape, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -474,9 +526,14 @@ impl CapesPage {
             Button::new("publish-cape")
                 .label(t::capes::publish::action())
                 .icon(PandoraIcon::Upload)
-                .flex_1()
+                .w_full()
                 .on_click(cx.listener(move |this, _, window, cx| this.ask_to_publish(&file, window, cx)))
         });
+        let take_off = Button::new("take-off-cape")
+            .label(t::capes::library::take_off())
+            .icon(PandoraIcon::EyeOff)
+            .flex_1()
+            .on_click(cx.listener(|this, _, _, cx| this.take_off(cx)));
         let wear = {
             let file = file.clone();
             Button::new("wear-cape")
@@ -505,11 +562,10 @@ impl CapesPage {
             .flex_1()
             .danger()
             .on_click(cx.listener(move |this, _, window, cx| this.delete(file.clone(), window, cx)));
-        vec![
-            wear.into_any_element(),
-            h_flex().gap_2().child(edit).children(publish).into_any_element(),
-            h_flex().gap_2().child(rename).child(delete).into_any_element(),
-        ]
+        let edit = h_flex().gap_2().child(edit).child(take_off).into_any_element();
+        let rename = h_flex().gap_2().child(rename).child(delete).into_any_element();
+        let publish = publish.map(IntoElement::into_any_element);
+        [wear.into_any_element(), edit].into_iter().chain(publish).chain([rename]).collect()
     }
 
     /// A cape to pick, with room for something in its corner.
@@ -524,39 +580,17 @@ impl CapesPage {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme();
-        let selected = self.worn.as_ref() == Some(&worn);
         let animated = view.as_ref().is_some_and(|view| view.read(cx).preview().is_animated());
-        let hover = theme.tokens.button_hover.background;
-        v_flex()
-            .id(id)
-            .relative()
-            .w(CARD_WIDTH)
-            .p_2()
-            .gap_1()
-            .items_center()
-            .rounded(theme.radius)
-            .border_1()
-            .cursor_pointer()
-            .when_else(
-                selected,
-                |this| this.bg(theme.list_active).border_color(theme.list_active_border),
-                |this| {
-                    this.bg(theme.tokens.button.background)
-                        .border_color(theme.input)
-                        .hover(move |style| style.bg(hover))
-                },
-            )
+        let is_picked = self.worn.as_ref() == Some(&worn);
+        card(id, is_picked, cx)
             .child(
                 div()
                     .w(px(crate::cape::VIEW_SIZE.0 as f32))
                     .h(px(crate::cape::VIEW_SIZE.1 as f32))
                     .children(view.clone()),
             )
-            .child(div().w_full().text_center().text_sm().truncate().child(name))
-            .children(by.map(|by| {
-                let muted = theme.muted_foreground;
-                div().w_full().text_center().text_xs().text_color(muted).truncate().child(by)
-            }))
+            .child(caption(is_picked).text_sm().child(name))
+            .children(by.map(|by| caption(is_picked).text_xs().text_color(theme.muted_foreground).child(by)))
             .when(animated, |this| {
                 let icon = Icon::new(PandoraIcon::Play).size_3().text_color(theme.muted_foreground);
                 this.child(icon.absolute().top_2().left_2())
@@ -564,7 +598,7 @@ impl CapesPage {
             .children(
                 corner.map(|corner| corner.absolute().top_1().right_1().xsmall().ghost().block_mouse_except_scroll()),
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.wear(Some(worn.clone()), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| this.pick(worn.clone(), cx)))
             .on_hover(move |hovered, _, cx| {
                 if let Some(view) = &view {
                     view.update(cx, |view, cx| view.play(*hovered, cx));
@@ -572,7 +606,24 @@ impl CapesPage {
             })
     }
 
+    /// The capes, and then the ears.
     fn render_library(&self, cx: &mut Context<Self>) -> AnyElement {
+        let is_collapsed = InterfaceConfig::get(cx).collapse_capes_in_capes_page;
+        let header = section_header("toggle-capes", t::capes::title(), is_collapsed, |cx| {
+            let config = InterfaceConfig::get_mut(cx);
+            config.collapse_capes_in_capes_page = !config.collapse_capes_in_capes_page;
+        });
+        let capes = (!is_collapsed).then(|| self.render_capes(cx));
+        v_flex()
+            .w_full()
+            .gap_3()
+            .child(header.children(self.library_buttons(cx)))
+            .children(capes)
+            .child(div().mt_4().child(self.render_ears(cx)))
+            .into_any_element()
+    }
+
+    fn render_capes(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(capes) = &self.capes else {
             return div().into_any_element();
         };
@@ -613,7 +664,7 @@ impl CapesPage {
                 .icon(PandoraIcon::Globe)
                 .small()
                 .on_click(cx.listener(|this, _, window, cx| {
-                    elsewhere::import(this.data.backend_handle.clone(), window, cx);
+                    elsewhere::import(false, this.data.backend_handle.clone(), window, cx);
                 }))
                 .into_any_element(),
             Button::new("browse-minecraft-capes")
@@ -641,6 +692,67 @@ impl CapesPage {
     }
 }
 
+/// The name of a part of the page, which folds it up, with room for buttons after it.
+fn section_header(
+    id: &'static str,
+    title: &'static str,
+    is_collapsed: bool,
+    toggle: impl Fn(&mut App) + 'static,
+) -> Div {
+    let chevron = if is_collapsed {
+        PandoraIcon::ChevronLeft
+    } else {
+        PandoraIcon::ChevronDown
+    };
+    h_flex().flex_wrap().gap_2().child(
+        h_flex()
+            .id(id)
+            .flex_shrink_0()
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .child(title)
+            .child(chevron)
+            .on_click(move |_, _, cx| toggle(cx)),
+    )
+}
+
+/// Something to pick.
+fn card(id: ElementId, is_picked: bool, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
+    let hover = theme.tokens.button_hover.background;
+    v_flex()
+        .id(id)
+        .relative()
+        .w(CARD_WIDTH)
+        .p_2()
+        .gap_1()
+        .items_center()
+        .rounded(theme.radius)
+        .border_1()
+        .cursor_pointer()
+        .when_else(
+            is_picked,
+            |this| this.bg(theme.list_active).border_color(theme.list_active_border),
+            |this| {
+                this.bg(theme.tokens.button.background)
+                    .border_color(theme.input)
+                    .hover(move |style| style.bg(hover))
+            },
+        )
+        .when(is_picked, |this| {
+            this.child(Icon::new(PandoraIcon::Flag).absolute().right(FLAG_INSET).bottom(FLAG_INSET))
+        })
+}
+
+/// A line of text at the bottom of a card, which leaves room for the flag if there's one.
+fn caption(is_picked: bool) -> Div {
+    div()
+        .w_full()
+        .text_center()
+        .truncate()
+        .when(is_picked, |this| this.px(FLAG_INSET + px(8.0)))
+}
+
 /// Says something where there would be capes.
 fn message(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -656,21 +768,18 @@ fn warn(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
 }
 
 impl Page for CapesPage {
-    fn controls(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-
     fn scrollable(&self, _: &App) -> bool {
         false
     }
 }
 
 impl Render for CapesPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (buttons, capes) = match self.shelf {
-            Shelf::Mine => (self.library_buttons(cx), self.render_library(cx)),
-            Shelf::Community => (self.community_buttons(cx), self.render_community(cx)),
+            Shelf::Mine => (None, self.render_library(cx)),
+            Shelf::Community => (Some(self.community_buttons(cx)), self.render_community(cx)),
         };
+        let buttons = buttons.map(|buttons| h_flex().gap_2().flex_wrap().children(buttons));
         let shelves = [
             (Shelf::Mine, t::capes::library::title()),
             (Shelf::Community, t::capes::community::title()),
@@ -688,22 +797,15 @@ impl Render for CapesPage {
             .p_4()
             .gap_4()
             .overflow_hidden()
-            .child(self.render_preview(cx))
+            .child(self.render_preview(window, cx))
             .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .gap_3()
-                    .children(tabs)
-                    .child(h_flex().gap_2().flex_wrap().children(buttons))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
-                            .child(div().size_full().child(capes).overflow_y_scrollbar()),
-                    ),
+                v_flex().flex_1().min_w_0().h_full().gap_3().children(tabs).children(buttons).child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .child(div().size_full().child(capes).overflow_y_scrollbar()),
+                ),
             )
             .children(file_drop::picture_hint(t::capes::library::drop_hint(), cx))
     }

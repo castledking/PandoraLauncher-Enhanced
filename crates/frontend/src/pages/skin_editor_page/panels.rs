@@ -18,15 +18,15 @@ use gpui_component::{
 use schema::minecraft_profile::SkinVariant;
 use t::skins::editor;
 
-use super::{ARMS_OUT, Drag, Hover, SharedBounds, SkinEditorPage, blank_cape};
+use super::{ARMS_OUT, Drag, Hover, SharedBounds, SkinEditorPage, blank_cape, blank_ears};
 use crate::{
-    cape,
     icon::PandoraIcon,
     pages::skins_page::DEFAULT_SKIN,
     skin_editor::{
         self, Session, Tool,
         color::{Adjustment, PALETTE, Rgba, shade, to_hex, to_hsla},
         document::{Document, FillArea, Problem},
+        ears::SCALES as EAR_SCALES,
         frames::{CAPE, OVERLAY, most_frames},
         layout::{Canvas, Face, Kind, Side},
         shortcuts::Action,
@@ -165,6 +165,16 @@ fn cape_face_name(face: &Face, overlay: bool) -> String {
     editor::status::face(part, side)
 }
 
+/// The edges go by the side they're on when the ear is looked at, like the views do.
+fn ear_face_name(face: &Face) -> String {
+    use t::capes::ears::editor::{edge, part};
+
+    match face.side {
+        side @ (Side::Front | Side::Back) => editor::status::face(part(), side_name(side)),
+        side => editor::status::face(edge(), side_name(side)),
+    }
+}
+
 fn face_name(face: &Face) -> String {
     let limb = BodyPartType::LIMBS.iter().position(|(base, over)| [*base, *over].contains(&face.part));
     let part = limb_name(limb.unwrap_or_default());
@@ -175,9 +185,9 @@ fn face_name(face: &Face) -> String {
     }
 }
 
-fn size_name(scale: i32) -> String {
-    let width = scale * cape::WIDTH as i32;
-    format!("{width}×{}", width / 2)
+fn size_name(canvas: Canvas) -> String {
+    let (width, height) = canvas.size();
+    format!("{width}×{height}")
 }
 
 /// Shows see-through colours for what they are.
@@ -260,10 +270,16 @@ impl SkinEditorPage {
         let is_skin = self.kind == Kind::Skin;
         let has_default = is_skin && document.variant() == SkinVariant::Classic;
         let page = cx.entity().downgrade();
-        let save_description = if is_skin {
-            editor::save_description()
-        } else {
-            t::capes::editor::save_description()
+        let (save_description, save_as, new_blank) = match self.kind {
+            Kind::Skin => (editor::save_description(), editor::shortcuts::save_as(), editor::new_blank()),
+            Kind::Cape => {
+                use t::capes::editor;
+                (editor::save_description(), editor::save_as(), editor::new_blank())
+            },
+            Kind::Ears => {
+                use t::capes::ears::editor;
+                (editor::save_description(), editor::save_as(), editor::new_blank())
+            },
         };
 
         h_flex()
@@ -311,11 +327,6 @@ impl SkinEditorPage {
                                 _ = page.update(cx, |page, cx| act(page, window, cx));
                             }
                         };
-                        let (save_as, new_blank) = if is_skin {
-                            (editor::shortcuts::save_as(), editor::new_blank())
-                        } else {
-                            (t::capes::editor::save_as(), t::capes::editor::new_blank())
-                        };
                         let new_default = on(|this, window, cx| {
                             let variant = this.document(cx).variant();
                             if let Some(skin) = Document::from_png(&DEFAULT_SKIN, variant) {
@@ -342,6 +353,7 @@ impl SkinEditorPage {
                                         Session::new(blank, editor::default_name().into(), None)
                                     },
                                     Kind::Cape => blank_cape(),
+                                    Kind::Ears => blank_ears(),
                                 };
                                 this.load(session, window, cx);
                             })))
@@ -468,7 +480,7 @@ impl SkinEditorPage {
         let has_selection = self.selection.is_some();
         let page = cx.entity().downgrade();
         let shortcuts = &prefs.shortcuts;
-        let is_skin = self.kind == Kind::Skin;
+        let kind = self.kind;
 
         let labelled = |label: String, slider: &Entity<SliderState>| {
             h_flex()
@@ -581,7 +593,11 @@ impl SkinEditorPage {
                     .child(toggle(
                         "mirror",
                         PandoraIcon::MoveHorizontal,
-                        editor::options::mirror(),
+                        if kind == Kind::Ears {
+                            t::capes::ears::editor::mirror()
+                        } else {
+                            editor::options::mirror()
+                        },
                         Action::Mirror,
                         prefs.mirror,
                     ))
@@ -641,7 +657,13 @@ impl SkinEditorPage {
                         };
                         let menu =
                             menu.item(PopupMenuItem::new(editor::edit::adjust()).on_click(on(Self::start_adjusting)));
-                        if !is_skin {
+                        if kind == Kind::Ears {
+                            return menu.separator().item(
+                                PopupMenuItem::new(t::capes::ears::editor::copy_front())
+                                    .on_click(on(|this, _, cx| this.act(cx, Document::copy_front_around))),
+                            );
+                        }
+                        if kind == Kind::Cape {
                             use t::capes::editor::edit;
 
                             return menu
@@ -676,7 +698,8 @@ impl SkinEditorPage {
     /// The kind of player the skin is for, and what's likely wrong with it.
     fn render_model_checks(&self, cx: &Context<Self>) -> impl IntoElement {
         let canvas = self.document(cx).canvas();
-        let variant = (self.kind == Kind::Skin).then(|| self.document(cx).variant());
+        let kind = self.kind;
+        let variant = (kind == Kind::Skin).then(|| self.document(cx).variant());
         let frames: usize = [CAPE, OVERLAY].map(|sheet| self.document(cx).frames_of(sheet).len()).iter().sum();
         let problems = self.shown.problems.clone();
         let needs_converting = self.shown.arms_need_converting;
@@ -701,7 +724,9 @@ impl SkinEditorPage {
                     Problem::HiddenBySlim(count) => (editor::checks::hidden_by_slim(count), editor::checks::remove()),
                     Problem::SeeThroughBody(count) => (editor::checks::see_through_body(count), editor::checks::fill()),
                     Problem::NoWings => (t::capes::editor::checks::no_wings().into(), t::capes::editor::checks::add()),
-                    Problem::BoxWings => (t::capes::editor::checks::box_wings().into(), t::capes::editor::checks::shape()),
+                    Problem::BoxWings => {
+                        (t::capes::editor::checks::box_wings().into(), t::capes::editor::checks::shape())
+                    },
                 };
                 h_flex()
                     .gap_3()
@@ -740,11 +765,20 @@ impl SkinEditorPage {
                 ]
             };
             let sizes = || {
-                let choices = Canvas::SCALES.map(|scale| {
-                    let fits = frames <= most_frames(Canvas::Cape { scale });
+                let mut scales = if kind == Kind::Ears {
+                    EAR_SCALES.to_vec()
+                } else {
+                    Canvas::SCALES.to_vec()
+                };
+                if !scales.contains(&canvas.scale()) {
+                    scales.push(canvas.scale());
+                    scales.sort_unstable();
+                }
+                let choices = scales.into_iter().map(|scale| {
+                    let fits = kind == Kind::Ears || frames <= most_frames(canvas.with_scale(scale));
                     let page = page.clone();
                     lit(
-                        Button::new(("size", scale as usize)).label(size_name(scale)).small(),
+                        Button::new(("size", scale as usize)).label(size_name(canvas.with_scale(scale))).small(),
                         canvas.scale() == scale,
                         cx,
                     )
@@ -756,19 +790,28 @@ impl SkinEditorPage {
                 });
                 [
                     title(t::capes::editor::checks::size()).into_any_element(),
-                    h_flex().gap_1().children(choices).into_any_element(),
+                    h_flex().gap_1().flex_wrap().children(choices).into_any_element(),
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(t::capes::editor::checks::frames(frames, most_frames(canvas)))
+                        .child(if kind == Kind::Ears {
+                            t::capes::ears::editor::size_note().into()
+                        } else {
+                            t::capes::editor::checks::frames(frames, most_frames(canvas))
+                        })
                         .into_any_element(),
                 ]
             };
-            v_flex()
-                .w(px(300.0))
+            let content = v_flex()
+                .w(px(if kind == Kind::Ears { 340.0 } else { 300.0 }))
                 .gap_2()
                 .text_sm()
-                .children(if variant.is_some() { models() } else { sizes() })
+                .children(if variant.is_some() { models() } else { sizes() });
+            if kind == Kind::Ears {
+                // Whatever's on them is fine
+                return content;
+            }
+            content
                 .child(div().h_px().w_full().my_1().bg(cx.theme().border))
                 .child(title(editor::checks::title()))
                 .when(problems.is_empty(), |this| {
@@ -786,7 +829,7 @@ impl SkinEditorPage {
         let name = match variant {
             Some(SkinVariant::Slim) => t::skins::player_model::slim().to_owned(),
             Some(_) => t::skins::player_model::classic().to_owned(),
-            None => size_name(canvas.scale()),
+            None => size_name(canvas),
         };
         let has_problems = !self.shown.problems.is_empty();
         Popover::new("model-checks")
@@ -804,16 +847,16 @@ impl SkinEditorPage {
                     })
                     .label(name)
                     .small()
-                    .tooltip(if variant.is_some() {
-                        editor::checks::description()
-                    } else {
-                        t::capes::editor::checks::description()
+                    .tooltip(match kind {
+                        Kind::Skin => editor::checks::description(),
+                        Kind::Cape => t::capes::editor::checks::description(),
+                        Kind::Ears => t::capes::editor::checks::size(),
                     }),
             )
             .content(move |_, _, cx| content(cx))
     }
 
-    /// Gives the cape more or fewer pixels, which are then elsewhere than what's selected.
+    /// Gives a cape or ears more or fewer pixels, which are then elsewhere than what's selected.
     fn change_size(&mut self, scale: i32, cx: &mut Context<Self>) {
         self.act(cx, |document| document.set_scale(scale));
         self.selection = None;
@@ -843,7 +886,7 @@ impl SkinEditorPage {
         };
         let is_skin = self.kind == Kind::Skin;
         let wings = self.model.read(cx).wings;
-        let turning = v_flex().gap_1().items_start().when(!is_skin, |this| {
+        let turning = v_flex().gap_1().items_start().when(self.kind == Kind::Cape, |this| {
             use t::capes::editor::parts;
 
             let worn = [
@@ -943,7 +986,7 @@ impl SkinEditorPage {
                 )
             },
         );
-        let shown = shown.children(kinds);
+        let shown = shown.when(self.kind != Kind::Ears, |this| this.children(kinds));
         let views =
             h_flex()
                 .gap_1()
@@ -1052,11 +1095,16 @@ impl SkinEditorPage {
                     let name = match self.kind {
                         Kind::Skin => face_name(face),
                         Kind::Cape => cape_face_name(face, self.paint_overlay),
+                        Kind::Ears => ear_face_name(face),
                     };
                     format!("{name} · {x}, {y}")
                 },
-                None if self.kind == Kind::Skin => editor::status::unused().to_owned(),
-                None => t::capes::editor::unused().to_owned(),
+                None => match self.kind {
+                    Kind::Skin => editor::status::unused(),
+                    Kind::Cape => t::capes::editor::unused(),
+                    Kind::Ears => t::capes::ears::editor::unused(),
+                }
+                .to_owned(),
             },
             (None, None) => match &self.hover {
                 Some(Hover::Reference(color)) => to_hex(*color),
@@ -1148,6 +1196,7 @@ impl SkinEditorPage {
         let in_drawing = match self.kind {
             Kind::Skin => editor::color::in_skin(),
             Kind::Cape => t::capes::editor::in_cape(),
+            Kind::Ears => t::capes::ears::editor::in_ears(),
         };
         let panel =
             v_flex()
@@ -1541,6 +1590,7 @@ mod tests {
             for (side, yaw, pitch) in VIEWS {
                 let view = SkinProjection::new(
                     variant,
+                    None,
                     None,
                     300.0,
                     400.0,

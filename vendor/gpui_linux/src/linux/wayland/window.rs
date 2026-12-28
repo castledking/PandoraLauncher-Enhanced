@@ -96,6 +96,8 @@ struct InProgressConfigure {
 
 pub struct WaylandWindowState {
     surface_state: WaylandSurfaceState,
+    /// Whether it's over its parent, rather than a window of its own.
+    floats: bool,
     parent: Option<WaylandWindowStatePtr>,
     /// Child surfaces mapped to whether they block this window's input (dialogs
     /// block, popups don't). Children are closed before this window closes.
@@ -577,6 +579,8 @@ impl WaylandWindowState {
             WgpuRenderer::new(gpu_context, &raw_window, config, compositor_gpu)?
         };
 
+        let floats = matches!(options.kind, WindowKind::Floating | WindowKind::Dialog);
+
         if let WaylandSurfaceState::Xdg(ref xdg_state) = surface_state {
             if let Some(title) = options.titlebar.and_then(|titlebar| titlebar.title) {
                 xdg_state.toplevel.set_title(title.to_string());
@@ -596,6 +600,7 @@ impl WaylandWindowState {
 
         Ok(Self {
             surface_state,
+            floats,
             parent,
             children: FxHashMap::default(),
             surface,
@@ -1697,6 +1702,14 @@ impl PlatformWindow for WaylandWindow {
             window_geometry.size.height,
         );
 
+        // Some compositors, such as Hyprland, keep a floating window at the size it has and cut off
+        // what doesn't fit, but they do make room for its smallest size.
+        if state.floats
+            && let Some(toplevel) = state.surface_state.toplevel()
+        {
+            toplevel.set_min_size(window_geometry.size.width, window_geometry.size.height);
+        }
+
         state
             .globals
             .executor
@@ -1806,6 +1819,11 @@ impl PlatformWindow for WaylandWindow {
         }
         state.background_appearance = background_appearance;
         update_window(state);
+        self.0.request_redraw();
+    }
+
+    fn set_opacity(&self, opacity: f32) {
+        self.borrow_mut().renderer.set_opacity(opacity);
         self.0.request_redraw();
     }
 

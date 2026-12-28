@@ -18,14 +18,14 @@ use bridge::{
     message::{EmbeddedOrRaw, MessageToBackend},
     modal_action::ModalAction,
 };
-use gpui::{ClickEvent, prelude::*, *};
+use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IndexPath, Sizable, StyledExt, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
-    select::{Select, SelectEvent, SelectState},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    select::{SelectEvent, SelectState},
     table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
     tooltip::Tooltip,
     v_flex,
@@ -35,7 +35,9 @@ use strum::IntoEnumIterator;
 
 use crate::{
     component::{
+        glass::glass_card,
         instance_identity::{card_size, icon_button, icon_size, name_button},
+        instance_list::folder_button,
         list_order::{self, ListOrder, drag_handle, drop_row, move_item, order_header},
         named_dropdown::{NamedDropdown, NamedDropdownItem},
         reorderable::SimpleDragPreview,
@@ -45,7 +47,10 @@ use crate::{
     entity::DataEntities,
     icon::PandoraIcon,
     interface_config::{InterfaceConfig, ViewMode},
-    pages::{page::Page, servers_page::status_pill},
+    pages::{
+        page::Page,
+        servers_page::{list_controls, status_pill},
+    },
     png_render_cache, root,
     ui::PageType,
     workspace::WorkspacePage,
@@ -130,7 +135,7 @@ pub fn keep_counting_down<T: 'static>(
 }
 
 impl Page for HytaleServersPage {
-    fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let data = self.data.clone();
         let add = Button::new("hytale-add-server")
             .success()
@@ -138,11 +143,14 @@ impl Page for HytaleServersPage {
             .label(t::hytale::server::add())
             .on_click(move |_, window, cx| open_add_dialog(&data, window, cx));
 
-        // Wrapped in a div so it doesn't take up the rest of the title bar
-        let select_view =
-            div().child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
+        let servers = &self.data.hytale_servers.read(cx).servers;
+        let running = servers.iter().filter(|server| server.status == InstanceStatus::Running).count();
+        let summary = (!servers.is_empty()).then(|| t::server::list::summary(servers.len(), running));
+        Some(list_controls([add.into_any_element()], &self.view_dropdown, summary, cx).into_any_element())
+    }
 
-        h_flex().gap_3().child(add).child(select_view)
+    fn on_glass(&self, cx: &App) -> bool {
+        !self.scrollable(cx) && !self.table.read(cx).delegate().items.is_empty()
     }
 
     fn scrollable(&self, cx: &App) -> bool {
@@ -159,19 +167,12 @@ impl Render for HytaleServersPage {
 
         match InterfaceConfig::get(cx).hytale_servers_view_mode {
             ViewMode::Cards => {
-                let servers = &list.items;
-                let running = servers.iter().filter(|server| server.status == InstanceStatus::Running).count();
-                let header = h_flex()
-                    .gap_2()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(t::server::list::summary(servers.len(), running));
                 let cards: Vec<_> = self.table.update(cx, |table, cx| {
                     table
                         .delegate()
                         .items
                         .iter()
-                        .map(|server| render_server_card(server, &self.data, &self.table, cx).into_any_element())
+                        .map(|server| render_server_card(server, &self.data, &self.table, cx))
                         .collect()
                 });
                 let size = card_size(cx);
@@ -179,17 +180,11 @@ impl Render for HytaleServersPage {
                 v_flex()
                     .size_full()
                     .p_4()
-                    .gap_3()
-                    .child(header)
                     .child(ResponsiveGrid::new(size).size_full().gap_4().children(cards))
                     .into_any_element()
             },
             // The table brings its own scrolling and header
-            view @ (ViewMode::List | ViewMode::Compact) => DataTable::new(&self.table)
-                .with_size(view.row_height(cx))
-                .bordered(false)
-                .scrollbar_visible(true, true)
-                .into_any_element(),
+            view => HytaleServerList::show(&self.table, view, cx).into_any_element(),
         }
     }
 }
@@ -269,7 +264,7 @@ fn editable_server_name(server: &HytaleServerSummary, data: &DataEntities) -> An
             .into_any_element();
     }
     let data = data.clone();
-    name_button(id.0 as usize, server.name.clone().into(), move |window, cx| {
+    name_button(("rename-instance", id.0), server.name.clone().into(), move |window, cx| {
         crate::modals::rename_instance::open_rename_hytale_server(id, data.clone(), window, cx);
     })
 }
@@ -444,8 +439,24 @@ pub fn server_menu_items(menu: PopupMenu, server: &HytaleServerSummary, backend:
     menu.separator().item(
         crate::component::instance_list::delete_menu_item(t::server::action::delete())
             .disabled(server.status != InstanceStatus::NotRunning || server.updating)
-            .on_click(move |_, window, cx| open_delete_dialog(id, name.clone(), backend.clone(), window, cx)),
+            .on_click(move |_, window, cx| {
+                if window.modifiers().shift && InterfaceConfig::get(cx).quick_delete_instance {
+                    backend.send(MessageToBackend::DeleteHytaleServer { id });
+                } else {
+                    open_delete_dialog(id, name.clone(), backend.clone(), window, cx)
+                }
+            }),
     )
+}
+
+fn menu_button(server: &HytaleServerSummary, backend: &BackendHandle, size: gpui_component::Size) -> impl IntoElement {
+    let server = server.clone();
+    let backend = backend.clone();
+    Button::new(("hytale-server-menu", server.id.0))
+        .ghost()
+        .with_size(size)
+        .icon(PandoraIcon::Menu)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| server_menu_items(menu, &server, &backend))
 }
 
 #[derive(Clone)]
@@ -459,7 +470,7 @@ fn render_server_card(
     data: &DataEntities,
     table: &Entity<TableState<HytaleServerList>>,
     cx: &mut App,
-) -> Stateful<Div> {
+) -> AnyElement {
     let icon = editable_server_icon(server, ViewMode::Cards, &data.backend_handle, cx);
     let theme = cx.theme();
     let id = server.id;
@@ -469,16 +480,6 @@ fn render_server_card(
     let drag = HytaleCardDrag {
         table: table_id,
         name: target.clone(),
-    };
-
-    let menu = {
-        let server = server.clone();
-        let backend = backend.clone();
-        Button::new(("hytale-server-menu", id.0))
-            .ghost()
-            .small()
-            .icon(PandoraIcon::Menu)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| server_menu_items(menu, &server, &backend))
     };
 
     v_flex()
@@ -496,6 +497,7 @@ fn render_server_card(
             theme.border
         })
         .rounded(theme.radius_lg)
+        .child(glass_card(cx))
         .cursor_grab()
         .on_drag(drag, |drag: &HytaleCardDrag, _, _, cx| {
             cx.new(|_| SimpleDragPreview {
@@ -520,7 +522,15 @@ fn render_server_card(
                 }
             }
         })
-        .child(div().absolute().right_2().top_2().child(menu))
+        .child(
+            v_flex()
+                .absolute()
+                .right_2()
+                .top_2()
+                .gap_1()
+                .child(menu_button(server, &backend, gpui_component::Size::Small))
+                .child(folder_button(("hytale-card-folder", id.0), server.server_dir.to_path_buf())),
+        )
         .child(
             h_flex().w_full().gap_2().child(icon).child(
                 v_flex()
@@ -560,6 +570,11 @@ fn render_server_card(
                     }),
             ),
         )
+        .context_menu({
+            let server = server.clone();
+            move |menu, _, _| server_menu_items(menu, &server, &backend)
+        })
+        .into_any_element()
 }
 
 fn render_empty_state(data: &DataEntities) -> impl IntoElement {
@@ -601,6 +616,7 @@ pub struct HytaleServerList {
     data: DataEntities,
     /// The column the user sorted by, which the rows keep to as servers change.
     order: ListOrder,
+    view: ViewMode,
     _observe: Subscription,
 }
 
@@ -621,57 +637,58 @@ impl HytaleServerList {
             });
             let mut items = servers.read(cx).servers.to_vec();
             sort_manual(&mut items, cx);
-            let padding = Edges {
+            let view = InterfaceConfig::get(cx).hytale_servers_view_mode;
+            let list = Self {
+                columns: Self::columns(view, cx),
+                items,
+                data: data.clone(),
+                order: Default::default(),
+                view,
+                _observe,
+            };
+            TableState::new(list, window, cx)
+        })
+    }
+
+    fn columns(view: ViewMode, cx: &App) -> Vec<Column> {
+        let column = |key: &'static str, title: &'static str, width: f32| {
+            Column::new(key, title).width(width).movable(false).paddings(Edges {
                 top: px(1.),
                 bottom: px(1.),
                 left: px(8.),
                 right: px(8.),
-            };
-            let mut list = Self {
-                columns: vec![
-                    Column::new("grip", "").width(26.).fixed_left().movable(false).resizable(false).p_0(),
-                    list_order::controls_column(cx),
-                    Column::new("name", t::instance::name())
-                        .width(210.)
-                        .movable(false)
-                        .paddings(padding)
-                        .sortable()
-                        .resizable(true),
-                    Column::new("version", t::server::column::version())
-                        .width(120.)
-                        .movable(false)
-                        .paddings(padding)
-                        .sortable()
-                        .resizable(true),
-                    Column::new("address", t::hytale::server::address_column())
-                        .width(150.)
-                        .movable(false)
-                        .paddings(padding)
-                        .sortable()
-                        .resizable(true),
-                    Column::new("status", t::server::column::status())
-                        .width(150.)
-                        .movable(false)
-                        .paddings(padding)
-                        .resizable(true),
-                    Column::new("source", t::hytale::server::source())
-                        .width(194.)
-                        .movable(false)
-                        .paddings(padding)
-                        .resizable(true),
-                    Column::new("remove", "").width(44.).paddings(padding).movable(false).resizable(false),
-                ],
-                items,
-                data: data.clone(),
-                order: Default::default(),
-                _observe,
-            };
-            list_order::apply_widths(
-                &mut list.columns,
-                InterfaceConfig::get(cx).column_widths.get(Self::COLUMN_WIDTHS_KEY),
-            );
-            TableState::new(list, window, cx)
-        })
+            })
+        };
+        let mut columns = vec![column("grip", "", 26.).fixed_left().resizable(false).p_0()];
+        columns.extend(list_order::icon_column(view, cx));
+        columns.extend([
+            list_order::controls_column(cx),
+            column("name", t::instance::name(), 210.).sortable(),
+            column("version", t::server::column::version(), 120.).sortable(),
+            column("address", t::hytale::server::address_column(), 150.).sortable(),
+            column("status", t::server::column::status(), 150.),
+            column("source", t::hytale::server::source(), 194.),
+            column("menu", "", 44.).resizable(false),
+        ]);
+        list_order::apply_widths(&mut columns, InterfaceConfig::get(cx).column_widths.get(Self::COLUMN_WIDTHS_KEY));
+        columns
+    }
+
+    /// The list as one of its densities, which don't have the same columns.
+    fn show(table: &Entity<TableState<Self>>, view: ViewMode, cx: &mut App) -> impl IntoElement {
+        table.update(cx, |table, cx| {
+            let list = table.delegate_mut();
+            if list.view != view {
+                list.view = view;
+                list.columns = Self::columns(view, cx);
+                table.refresh(cx);
+            }
+        });
+        let table = DataTable::new(table)
+            .with_size(view.row_height(cx))
+            .bordered(false)
+            .scrollbar_visible(true, true);
+        list_order::list_on_glass(table, cx)
     }
 
     fn save_order(&self, cx: &mut App) {
@@ -757,6 +774,19 @@ impl TableDelegate for HytaleServerList {
         })
     }
 
+    fn context_menu(
+        &mut self,
+        row_ix: usize,
+        menu: PopupMenu,
+        _window: &mut Window,
+        _cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        match self.items.get(self.order.index(row_ix)) {
+            Some(server) => server_menu_items(menu, server, &self.data.backend_handle),
+            None => menu,
+        }
+    }
+
     fn perform_sort(
         &mut self,
         col_ix: usize,
@@ -781,7 +811,7 @@ impl TableDelegate for HytaleServerList {
         let backend = self.data.backend_handle.clone();
         let id = server.id;
         let muted = cx.theme().muted_foreground;
-        let view = InterfaceConfig::get(cx).hytale_servers_view_mode;
+        let view = self.view;
         let compact = view == ViewMode::Compact;
         let button_size = if compact {
             gpui_component::Size::XSmall
@@ -794,11 +824,14 @@ impl TableDelegate for HytaleServerList {
             "grip" if self.order.manual() => {
                 drag_handle(cx.entity_id(), row_ix, SharedString::from(server.name.clone()), cx)
             },
-            "name" => h_flex()
-                .h_full()
-                .gap_2()
-                .items_center()
+            "icon" => h_flex()
+                .size_full()
+                .justify_center()
                 .child(editable_server_icon(server, view, &backend, cx))
+                .into_any_element(),
+            "name" => h_flex()
+                .size_full()
+                .gap_2()
                 .child(editable_server_name(server, &self.data))
                 .into_any_element(),
             "version" => text_cell(div().child(SharedString::from(server.version.as_deref().unwrap_or("—")))),
@@ -842,27 +875,11 @@ impl TableDelegate for HytaleServerList {
                         }),
                 )
                 .into_any_element(),
-            "remove" => {
-                let name: SharedString = server.name.to_string().into();
-                h_flex()
-                    .size_full()
-                    .items_center()
-                    .child(
-                        Button::new(("hytale-remove", id.0))
-                            .danger()
-                            .with_size(button_size)
-                            .compact()
-                            .icon(PandoraIcon::Trash2)
-                            .tooltip(t::server::action::delete())
-                            .disabled(server.status != InstanceStatus::NotRunning || server.updating)
-                            .on_click(move |_: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                window.prevent_default();
-                                open_delete_dialog(id, name.clone(), backend.clone(), window, cx);
-                            }),
-                    )
-                    .into_any_element()
-            },
+            "menu" => h_flex()
+                .size_full()
+                .justify_center()
+                .child(menu_button(server, &backend, button_size))
+                .into_any_element(),
             _ => div().into_any_element(),
         }
     }

@@ -12,8 +12,8 @@ use gpui_component::{
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
-    menu::{DropdownMenu, PopupMenu, PopupMenuItem},
-    select::{Select, SelectEvent, SelectState},
+    menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    select::{SelectEvent, SelectState},
     table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
     v_flex,
 };
@@ -23,8 +23,9 @@ use strum::IntoEnumIterator;
 use crate::{
     component::{
         error_alert::ErrorAlert,
+        glass::glass_card,
         instance_identity::{card_size, icon_size, name_button},
-        instance_list::delete_menu_item,
+        instance_list::{delete_menu_item, folder_button},
         list_order::{self, ListOrder},
         named_dropdown::{NamedDropdown, NamedDropdownItem},
         responsive_grid::ResponsiveGrid,
@@ -34,12 +35,17 @@ use crate::{
     icon::PandoraIcon,
     interface_config::{InterfaceConfig, ViewMode},
     modals::create_server::EULA_URL,
-    pages::{page::Page, servers_page::status_pill},
+    pages::{
+        page::Page,
+        servers_page::{list_controls, status_pill},
+    },
     root,
     ui::PageType,
     workspace::WorkspacePage,
 };
 
+/// How much further the icons in the list are from the edge than from what's after them.
+const ICON_INSET: Pixels = px(8.);
 /// How often the servers are looked at while their page is open.
 const SERVER_POLL: Duration = Duration::from_secs(3);
 
@@ -169,19 +175,26 @@ impl HorizonListPage {
 }
 
 impl Page for HorizonListPage {
-    fn controls(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if super::not_connected(&self.data, cx).is_some() {
-            return h_flex();
+            return None;
         }
         let data = self.data.clone();
         let open = Button::new("horizon-open")
             .icon(PandoraIcon::ExternalLink)
             .label(t::horizon::open())
             .on_click(move |_, window, cx| horizon::open_launcher(&data, window, cx));
-        // Wrapped in a div so it doesn't take up the rest of the title bar
-        let select_view =
-            div().child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
-        h_flex().gap_3().child(self.create_button()).child(open).child(select_view)
+        let list = self.table.read(cx).delegate();
+        let summary = (self.kind == ListKind::Servers && !list.items.is_empty()).then(|| {
+            let running = list.items.iter().filter(|item| item.status(&self.data, cx) == InstanceStatus::Running);
+            t::server::list::summary(list.items.len(), running.count())
+        });
+        let buttons = [self.create_button().into_any_element(), open.into_any_element()];
+        Some(list_controls(buttons, &self.view_dropdown, summary, cx).into_any_element())
+    }
+
+    fn on_glass(&self, cx: &App) -> bool {
+        !self.scrollable(cx)
     }
 
     fn scrollable(&self, cx: &App) -> bool {
@@ -207,30 +220,19 @@ impl Render for HorizonListPage {
         match self.kind.view(cx) {
             ViewMode::Cards => {
                 let items = self.table.read(cx).delegate().items.clone();
-                let header = (self.kind == ListKind::Servers).then(|| {
-                    let running = items.iter().filter(|item| item.status(&self.data, cx) == InstanceStatus::Running);
-                    let summary = t::server::list::summary(items.len(), running.count());
-                    div().text_sm().text_color(cx.theme().muted_foreground).child(summary)
-                });
                 let cards: Vec<_> = items
                     .iter()
                     .enumerate()
-                    .map(|(index, item)| render_card(index, item, &self.data, cx).into_any_element())
+                    .map(|(index, item)| render_card(index, item, &self.data, cx))
                     .collect();
                 v_flex()
                     .size_full()
                     .p_4()
-                    .gap_3()
-                    .children(header)
                     .child(ResponsiveGrid::new(card_size(cx)).size_full().gap_4().children(cards))
                     .into_any_element()
             },
             // The table brings its own scrolling and header
-            view => DataTable::new(&self.table)
-                .with_size(view.row_height(cx))
-                .bordered(false)
-                .scrollbar_visible(true, true)
-                .into_any_element(),
+            view => HorizonList::show(&self.table, view, cx).into_any_element(),
         }
     }
 }
@@ -310,7 +312,7 @@ fn item_name(index: usize, item: &Item, data: &DataEntities) -> AnyElement {
         Item::Instance(instance) => {
             let instance = instance.clone();
             let data = data.clone();
-            name_button(index, instance.name.clone().into(), move |window, cx| {
+            name_button(("rename-instance", index), instance.name.clone().into(), move |window, cx| {
                 rename(&instance, &data, window, cx)
             })
         },
@@ -498,7 +500,31 @@ fn remove_item(label: &'static str, possible: bool, item: &Item, data: &DataEnti
     }
     let item = item.clone();
     let data = data.clone();
-    delete_menu_item(label).on_click(move |_, window, cx| open_remove_dialog(&item, &data, window, cx))
+    delete_menu_item(label).on_click(move |_, window, cx| {
+        if window.modifiers().shift && InterfaceConfig::get(cx).quick_delete_instance {
+            remove(&item, &data, window, cx);
+        } else {
+            open_remove_dialog(&item, &data, window, cx);
+        }
+    })
+}
+
+fn remove(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    let request = match item {
+        Item::Instance(instance) => Request::DeleteInstance(instance.id.clone()),
+        Item::Server(server) => Request::ForgetServer(server.dir.clone()),
+    };
+    horizon::change(data, request, t::horizon::change_error(), false, window, cx, |_, _, _| {});
+}
+
+fn menu_button(index: usize, item: &Item, data: &DataEntities, size: gpui_component::Size) -> impl IntoElement {
+    let item = item.clone();
+    let data = data.clone();
+    Button::new(("horizon-menu", index))
+        .ghost()
+        .with_size(size)
+        .icon(PandoraIcon::Menu)
+        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| menu_items(menu, &item, &data, cx))
 }
 
 /// Horizon keeps the instance it came with.
@@ -507,24 +533,23 @@ fn can_remove(item: &Item) -> bool {
 }
 
 fn open_remove_dialog(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
-    let (title, description, label, request) = match item {
+    let (title, description, label) = match item {
         Item::Instance(instance) => (
             t::instance::delete_dialog::title(&instance.name),
             t::horizon::instances::delete_desc(),
             t::instance::delete(),
-            Request::DeleteInstance(instance.id.clone()),
         ),
         Item::Server(server) => (
             t::horizon::servers::forget_title(&server.name),
             t::horizon::servers::forget_desc(),
             t::horizon::servers::forget(),
-            Request::ForgetServer(server.dir.clone()),
         ),
     };
+    let item = item.clone();
     let data = data.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
+        let item = item.clone();
         let data = data.clone();
-        let request = request.clone();
         dialog
             .title(SharedString::from(title.clone()))
             .child(div().text_sm().text_color(cx.theme().muted_foreground).child(description))
@@ -541,33 +566,22 @@ fn open_remove_dialog(item: &Item, data: &DataEntities, window: &mut Window, cx:
                     .child(Button::new("remove").flex_1().danger().icon(PandoraIcon::Trash2).label(label).on_click(
                         move |_, window, cx| {
                             window.close_dialog(cx);
-                            let error = t::horizon::change_error();
-                            horizon::change(&data, request.clone(), error, false, window, cx, |_, _, _| {});
+                            remove(&item, &data, window, cx);
                         },
                     )),
             )
     });
 }
 
-fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> Stateful<Div> {
+fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> AnyElement {
     let status = item.status(data, cx);
     let theme = cx.theme();
     let line = |text: SharedString| div().truncate().text_xs().text_color(theme.muted_foreground).child(text);
-    let menu = {
-        let item = item.clone();
-        let data = data.clone();
-        Button::new(("horizon-menu", index))
-            .ghost()
-            .small()
-            .icon(PandoraIcon::Menu)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| menu_items(menu, &item, &data, cx))
-    };
     let (second_icon, second) = second_button(index, item, data, cx);
     let details = match item {
         Item::Instance(instance) => vec![line(version_label(instance)), line(playtime_label(instance))],
         Item::Server(server) => vec![line(server.dir.to_string_lossy().into_owned().into())],
     };
-    let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
 
     v_flex()
         .id(("horizon-card", index))
@@ -583,9 +597,17 @@ fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> 
         } else {
             theme.border
         })
-        .bg(theme.group_box.opacity(bg_opacity * 0.4))
         .rounded(theme.radius_lg)
-        .child(div().absolute().right_2().top_2().child(menu))
+        .child(glass_card(cx))
+        .child(
+            v_flex()
+                .absolute()
+                .right_2()
+                .top_2()
+                .gap_1()
+                .child(menu_button(index, item, data, gpui_component::Size::Small))
+                .child(folder_button(("horizon-card-folder", index), item.folder().to_path_buf())),
+        )
         .child(
             h_flex().w_full().gap_2().child(item_icon(item, ViewMode::Cards, cx)).child(
                 v_flex()
@@ -606,11 +628,18 @@ fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> 
                 .child(power_button(index, item, data, cx).flex_1().small())
                 .child(second.icon(second_icon).flex_1().small()),
         )
+        .context_menu({
+            let item = item.clone();
+            let data = data.clone();
+            move |menu, _, cx| menu_items(menu, &item, &data, cx)
+        })
+        .into_any_element()
 }
 
 /// The rows of the list view, and the items of the cards.
 struct HorizonList {
     kind: ListKind,
+    view: ViewMode,
     columns: Vec<Column>,
     items: Vec<Item>,
     data: DataEntities,
@@ -625,43 +654,17 @@ impl HorizonList {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<TableState<Self>> {
-        let widths_key = match kind {
-            ListKind::Instances => "horizon_instances",
-            ListKind::Servers => "horizon_servers",
-        };
         cx.new(|cx| {
-            list_order::remember_widths(cx, widths_key, |list: &mut Self| &mut list.columns);
+            list_order::remember_widths(cx, Self::widths_key(kind), |list: &mut Self| &mut list.columns);
             let _observe = cx.observe(&data.horizon, |table: &mut TableState<Self>, _, cx| {
                 table.delegate_mut().update(cx);
                 cx.notify();
             });
-            let column = |key: &'static str, title: &'static str, width: f32| {
-                Column::new(key, title).width(width).movable(false).paddings(Edges {
-                    top: px(1.),
-                    bottom: px(1.),
-                    left: px(8.),
-                    right: px(8.),
-                })
-            };
-            let mut columns = vec![
-                list_order::controls_column(cx),
-                column("name", t::instance::name(), 220.).sortable(),
-            ];
-            columns.extend(match kind {
-                ListKind::Instances => vec![
-                    column("version", t::instance::version(), 220.).sortable(),
-                    column("playtime", t::horizon::instances::playtime(), 170.),
-                ],
-                ListKind::Servers => vec![
-                    column("status", t::server::column::status(), 130.),
-                    column("folder", t::horizon::folder(), 320.).sortable(),
-                ],
-            });
-            columns.push(column("remove", "", 44.).resizable(false));
-            list_order::apply_widths(&mut columns, InterfaceConfig::get(cx).column_widths.get(widths_key));
+            let view = kind.view(cx);
             let mut list = Self {
                 kind,
-                columns,
+                view,
+                columns: Self::columns(kind, view, cx),
                 items: Vec::new(),
                 data: data.clone(),
                 order: Default::default(),
@@ -670,6 +673,64 @@ impl HorizonList {
             list.update(cx);
             TableState::new(list, window, cx)
         })
+    }
+
+    fn widths_key(kind: ListKind) -> &'static str {
+        match kind {
+            ListKind::Instances => "horizon_instances",
+            ListKind::Servers => "horizon_servers",
+        }
+    }
+
+    fn columns(kind: ListKind, view: ViewMode, cx: &App) -> Vec<Column> {
+        let column = |key: &'static str, title: &'static str, width: f32| {
+            Column::new(key, title).width(width).movable(false).paddings(Edges {
+                top: px(1.),
+                bottom: px(1.),
+                left: px(8.),
+                right: px(8.),
+            })
+        };
+        // They're first here, without a handle to drag them by, so they stay clear of the edge
+        let icons = list_order::icon_column(view, cx).map(|column| {
+            let width = column.width + ICON_INSET;
+            column.width(width)
+        });
+        let mut columns = Vec::from_iter(icons);
+        columns.extend([
+            list_order::controls_column(cx),
+            column("name", t::instance::name(), 220.).sortable(),
+        ]);
+        columns.extend(match kind {
+            ListKind::Instances => [
+                column("version", t::instance::version(), 220.).sortable(),
+                column("playtime", t::horizon::instances::playtime(), 170.),
+            ],
+            ListKind::Servers => [
+                column("status", t::server::column::status(), 130.),
+                column("folder", t::horizon::folder(), 320.).sortable(),
+            ],
+        });
+        columns.push(column("menu", "", 44.).resizable(false));
+        list_order::apply_widths(&mut columns, InterfaceConfig::get(cx).column_widths.get(Self::widths_key(kind)));
+        columns
+    }
+
+    /// The list as one of its densities, which don't have the same columns.
+    fn show(table: &Entity<TableState<Self>>, view: ViewMode, cx: &mut App) -> impl IntoElement {
+        table.update(cx, |table, cx| {
+            let list = table.delegate_mut();
+            if list.view != view {
+                list.view = view;
+                list.columns = Self::columns(list.kind, view, cx);
+                table.refresh(cx);
+            }
+        });
+        let table = DataTable::new(table)
+            .with_size(view.row_height(cx))
+            .bordered(false)
+            .scrollbar_visible(true, true);
+        list_order::list_on_glass(table, cx)
     }
 
     fn update(&mut self, cx: &App) {
@@ -710,6 +771,19 @@ impl TableDelegate for HorizonList {
             .child(div().truncate().child(self.columns[index].name.clone()))
     }
 
+    fn context_menu(
+        &mut self,
+        row: usize,
+        menu: PopupMenu,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> PopupMenu {
+        match self.items.get(self.order.index(row)) {
+            Some(item) => menu_items(menu, item, &self.data, cx),
+            None => menu,
+        }
+    }
+
     fn perform_sort(&mut self, index: usize, sort: ColumnSort, _: &mut Window, _: &mut Context<TableState<Self>>) {
         self.order.sort_by(&self.columns[index], sort);
         self.apply_sort();
@@ -726,7 +800,7 @@ impl TableDelegate for HorizonList {
         let (Some(item), Some(column)) = (self.items.get(row), self.columns.get(column)) else {
             return div().into_any_element();
         };
-        let view = self.kind.view(cx);
+        let view = self.view;
         let size = if view == ViewMode::Compact {
             gpui_component::Size::XSmall
         } else {
@@ -754,35 +828,13 @@ impl TableDelegate for HorizonList {
                     )
                     .into_any_element()
             },
-            ("name", _) => cell()
-                .gap_2()
-                .child(item_icon(item, view, cx))
-                .child(item_name(row, item, &self.data))
-                .into_any_element(),
+            ("icon", _) => cell().pl(ICON_INSET).justify_center().child(item_icon(item, view, cx)).into_any_element(),
+            ("name", _) => cell().gap_2().child(item_name(row, item, &self.data)).into_any_element(),
             ("version", Item::Instance(instance)) => text(version_label(instance)),
             ("playtime", Item::Instance(instance)) => text(playtime_label(instance)),
             ("status", _) => cell().child(status_pill(item.status(&self.data, cx), cx)).into_any_element(),
             ("folder", _) => text(item.folder().to_string_lossy().into_owned().into()),
-            ("remove", _) if can_remove(item) => {
-                let busy = item.status(&self.data, cx) != InstanceStatus::NotRunning;
-                let item = item.clone();
-                let data = self.data.clone();
-                cell()
-                    .child(
-                        Button::new(("horizon-remove", row))
-                            .danger()
-                            .compact()
-                            .with_size(size)
-                            .icon(PandoraIcon::Trash2)
-                            .tooltip(match self.kind {
-                                ListKind::Instances => t::instance::delete(),
-                                ListKind::Servers => t::horizon::servers::forget(),
-                            })
-                            .disabled(busy)
-                            .on_click(move |_, window, cx| open_remove_dialog(&item, &data, window, cx)),
-                    )
-                    .into_any_element()
-            },
+            ("menu", _) => cell().justify_center().child(menu_button(row, item, &self.data, size)).into_any_element(),
             _ => div().into_any_element(),
         }
     }

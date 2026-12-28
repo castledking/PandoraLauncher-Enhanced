@@ -1693,6 +1693,11 @@ impl PlatformWindow for MacWindow {
         }
     }
 
+    fn set_opacity(&self, opacity: f32) {
+        let native_window = self.0.as_ref().lock().native_window;
+        unsafe { native_window.setAlphaValue_(opacity as f64) };
+    }
+
     fn background_appearance(&self) -> WindowBackgroundAppearance {
         self.0.as_ref().lock().background_appearance
     }

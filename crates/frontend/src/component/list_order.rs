@@ -9,7 +9,11 @@ use gpui_component::{
 
 use std::collections::BTreeMap;
 
-use crate::{component::reorderable::SimpleDragPreview, icon::PandoraIcon, interface_config::InterfaceConfig};
+use crate::{
+    component::{glass::glass, instance_identity::icon_size, reorderable::SimpleDragPreview},
+    icon::PandoraIcon,
+    interface_config::{InterfaceConfig, ViewMode},
+};
 
 #[derive(Clone)]
 struct RowDrag {
@@ -36,6 +40,61 @@ pub(crate) fn drag_handle(table: EntityId, index: usize, name: SharedString, cx:
         .into_any_element()
 }
 
+/// A group being dragged to another place among the others, by its header.
+#[derive(Clone)]
+struct GroupDrag {
+    table: EntityId,
+    name: SharedString,
+}
+
+pub(crate) fn group_handle(table: EntityId, name: SharedString, cx: &App) -> AnyElement {
+    h_flex()
+        .id((name.clone(), 0x23B40E1D))
+        .size_full()
+        .justify_center()
+        .text_color(cx.theme().muted_foreground)
+        .hover(|style| style.text_color(cx.theme().foreground))
+        .cursor_grab()
+        .tooltip(|window, cx| Tooltip::new(t::instance::order::drag()).build(window, cx))
+        .child(Icon::new(PandoraIcon::GripVertical).size_4())
+        .on_drag(GroupDrag { table, name }, |drag, _, _, cx| {
+            cx.new(|_| SimpleDragPreview {
+                name: drag.name.clone(),
+            })
+        })
+        .into_any_element()
+}
+
+/// Lets the header of a group take rows, which go in the group, and other groups, which go in its
+/// place.
+pub(crate) fn drop_on_group(
+    header: Stateful<Div>,
+    table: EntityId,
+    on_row: impl Fn(&str, &mut Window, &mut App) + 'static,
+    on_group: impl Fn(&str, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let highlight = move |style: StyleRefinement, from: EntityId, cx: &App| {
+        if from == table {
+            style.bg(cx.theme().primary.opacity(0.12))
+        } else {
+            style
+        }
+    };
+    header
+        .drag_over(move |style, drag: &RowDrag, _, cx| highlight(style, drag.table, cx))
+        .drag_over(move |style, drag: &GroupDrag, _, cx| highlight(style, drag.table, cx))
+        .on_drop(move |drag: &RowDrag, window, cx| {
+            if drag.table == table {
+                on_row(&drag.name, window, cx);
+            }
+        })
+        .on_drop(move |drag: &GroupDrag, window, cx| {
+            if drag.table == table {
+                on_group(&drag.name, window, cx);
+            }
+        })
+}
+
 pub(crate) fn drop_row(
     table: EntityId,
     index: usize,
@@ -59,6 +118,24 @@ pub(crate) fn drop_row(
                 on_drop(&drag.name, window, cx);
             }
         })
+}
+
+/// The icons have a column of their own. The compact list goes without them.
+pub(crate) fn icon_column(view: ViewMode, cx: &App) -> Option<Column> {
+    (view != ViewMode::Compact).then(|| {
+        Column::new("icon", "")
+            .width(icon_size(view, cx) + px(14.))
+            .fixed_left()
+            .resizable(false)
+            .movable(false)
+            .selectable(false)
+            .p_0()
+    })
+}
+
+/// A list that fills its page, as a pane of glass.
+pub(crate) fn list_on_glass(list: impl IntoElement, cx: &App) -> Div {
+    div().relative().size_full().child(glass(cx.theme().background)).child(list)
 }
 
 pub(crate) fn controls_column(cx: &App) -> Column {

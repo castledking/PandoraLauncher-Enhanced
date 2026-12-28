@@ -15,6 +15,8 @@ use crate::{
     skin_editor::{color::drawn_over, picture::Picture},
 };
 
+/// Where to go for what has no page of its own that's known.
+pub const HOME_PAGE: &str = "https://minecraftcapes.net/";
 pub const GALLERY_PAGE: &str = "https://minecraftcapes.net/gallery";
 pub const UPLOAD_PAGE: &str = "https://minecraftcapes.net/upload-cape";
 /// Its mod on Modrinth.

@@ -1,5 +1,6 @@
 use std::{
     cell::Cell,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -26,7 +27,7 @@ use crate::{
         named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem, SearchableNamedDropdown},
     },
     icon::PandoraIcon,
-    interface_config::{InterfaceConfig, LiveGameOutputDisplay},
+    interface_config::{InterfaceConfig, LEAST_LAUNCHER_OPACITY, LiveGameOutputDisplay},
     settings::{SettingGroup, SettingItem, SettingItemWidget, SettingPage, SettingsRoot},
     themes::LauncherThemes,
 };
@@ -36,7 +37,12 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
         t::settings::appearance,
         vec![
             SettingGroup::new(Some(t::settings::appearance::theme), theme_items(window, cx)),
-            SettingGroup::new(Some(t::settings::appearance::window), window_items(window, cx)),
+            SettingGroup::new(Some(t::settings::appearance::transparency), transparency_items(cx)),
+            SettingGroup::new(Some(t::settings::appearance::window), {
+                let mut items = Vec::from(window_items(window, cx));
+                items.splice(2..2, hyprland_popout_item());
+                items
+            }),
             SettingGroup::new(Some(t::settings::appearance::background), background_items(cx)),
             SettingGroup::new(Some(t::settings::appearance::sidebar), {
                 // The settings only have icons in their sidebar in the new look
@@ -144,26 +150,13 @@ pub(super) fn theme_items(window: &mut Window, cx: &mut App) -> [SettingItem; 8]
         SettingItem {
             title: t::settings::appearance::background_opacity,
             description: t::settings::appearance::background_opacity_desc,
-            widget: SettingItemWidget::Any(Rc::new(|window, cx| {
-                let opacity = InterfaceConfig::get(cx).background_opacity as f32;
-                let enabled = InterfaceConfig::get(cx).background_image.is_some();
-                let state = window.use_keyed_state("background-opacity", cx, move |_, _| {
-                    SliderState::new().min(0.0).max(100.0).step(1.0).default_value(opacity)
-                });
-                cx.subscribe_in(&state, window, |_, _, event: &SliderEvent, _, cx| {
-                    if let SliderEvent::Change(gpui_component::slider::SliderValue::Single(value)) = event {
-                        InterfaceConfig::get_mut(cx).background_opacity = *value as i32;
-                        cx.refresh_windows();
-                    }
-                })
-                .detach();
-                Slider::new(&state)
-                    .w_32()
-                    .px_2()
-                    .disabled(!enabled)
-                    .opacity(if enabled { 1.0 } else { 0.33 })
-                    .into_any_element()
-            })),
+            widget: create_percent_slider(
+                0..=100,
+                |cfg| cfg.background_opacity,
+                |cfg, val| cfg.background_opacity = val,
+                |config| config.background_image.is_some(),
+                cx,
+            ),
             ..Default::default()
         },
         SettingItem {
@@ -187,6 +180,77 @@ pub(super) fn theme_items(window: &mut Window, cx: &mut App) -> [SettingItem; 8]
             ..Default::default()
         },
     ]
+}
+
+pub(super) fn transparency_items(cx: &mut App) -> [SettingItem; 5] {
+    let always = |_: &InterfaceConfig| true;
+    [
+        SettingItem {
+            title: t::settings::appearance::transparency::translucency,
+            description: t::settings::appearance::transparency::translucency_desc,
+            widget: create_percent_slider(
+                0..=100,
+                |cfg| cfg.launcher_translucency,
+                |cfg, val| cfg.launcher_translucency = val,
+                always,
+                cx,
+            ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::transparency::blur,
+            description: t::settings::appearance::transparency::blur_desc,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.blur_behind_launcher,
+                |cfg, val| cfg.blur_behind_launcher = val,
+            ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::transparency::opacity,
+            description: t::settings::appearance::transparency::opacity_desc,
+            widget: create_percent_slider(
+                LEAST_LAUNCHER_OPACITY..=100,
+                |cfg| cfg.launcher_opacity,
+                |cfg, val| cfg.launcher_opacity = val,
+                always,
+                cx,
+            ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::transparency::panels,
+            description: t::settings::appearance::transparency::panels_desc,
+            widget: create_percent_slider(
+                0..=100,
+                |cfg| cfg.panel_transparency,
+                |cfg, val| cfg.panel_transparency = val,
+                |config| config.background_image.is_some(),
+                cx,
+            ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::appearance::transparency::frosted,
+            description: t::settings::appearance::transparency::frosted_desc,
+            widget: SettingItemWidget::Switch(|cfg| cfg.frosted_panels, |cfg, val| cfg.frosted_panels = val),
+            ..Default::default()
+        },
+    ]
+}
+
+/// There only is one on Hyprland, which tiles windows unless they belong to another one.
+pub(super) fn hyprland_popout_item() -> Option<SettingItem> {
+    crate::is_on_hyprland().then(|| SettingItem {
+        title: t::settings::appearance::window::settings_hyprland_popout,
+        description: t::settings::appearance::window::settings_hyprland_popout_desc,
+        widget: SettingItemWidget::Switch(
+            |cfg| cfg.settings_hyprland_popout,
+            |cfg, val| cfg.settings_hyprland_popout = val,
+        ),
+        shown: Some(|_, cfg| cfg.settings_separate_window),
+        ..Default::default()
+    })
 }
 
 pub(super) fn window_items(window: &mut Window, cx: &mut App) -> [SettingItem; 9] {
@@ -456,6 +520,50 @@ fn create_font_dropdown(window: &mut Window, cx: &mut App) -> SettingItemWidget 
     .detach();
 
     SettingItemWidget::Any(Rc::new(move |_, _| Select::new(&dropdown).menu_width(px(200.0)).into_any_element()))
+}
+
+/// A slider for one of the numbers in the config, in percent. It's greyed out unless it's `enabled`.
+fn create_percent_slider(
+    range: RangeInclusive<i32>,
+    get: fn(&InterfaceConfig) -> i32,
+    set: fn(&mut InterfaceConfig, i32),
+    enabled: fn(&InterfaceConfig) -> bool,
+    cx: &mut App,
+) -> SettingItemWidget {
+    let (min, max) = (*range.start(), *range.end());
+    let start = get(InterfaceConfig::get(cx)).clamp(min, max);
+    let state = cx.new(|_| SliderState::new().min(min as f32).max(max as f32).step(1.0).default_value(start as f32));
+
+    cx.subscribe(&state, move |_, event: &SliderEvent, cx| {
+        let SliderEvent::Change(changed) = event else {
+            return;
+        };
+        let changed = changed.start().round() as i32;
+        if get(InterfaceConfig::get(cx)) != changed {
+            set(InterfaceConfig::get_mut(cx), changed);
+            cx.refresh_windows();
+        }
+    })
+    .detach();
+
+    SettingItemWidget::Any(Rc::new(move |_, cx| {
+        let enabled = enabled(InterfaceConfig::get(cx));
+        let shown = state.read(cx).value().start().round();
+        h_flex()
+            .gap_2()
+            .when(!enabled, |this| this.opacity(0.33))
+            // The thumb is centred on the end of the bar, so it needs room beside it
+            .child(div().w(px(144.0)).px_2().child(Slider::new(&state).disabled(!enabled)))
+            .child(
+                div()
+                    .w_10()
+                    .text_right()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("{shown}%")),
+            )
+            .into_any_element()
+    }))
 }
 
 fn create_quality_slider(cx: &mut App) -> SettingItemWidget {

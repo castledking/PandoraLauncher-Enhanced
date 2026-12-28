@@ -161,10 +161,6 @@ impl SyncingPage {
 }
 
 impl Page for SyncingPage {
-    fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-
     fn scrollable(&self, _cx: &App) -> bool {
         true
     }

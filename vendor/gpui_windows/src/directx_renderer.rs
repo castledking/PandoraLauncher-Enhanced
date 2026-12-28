@@ -44,6 +44,8 @@ pub(crate) struct DirectXRenderer {
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
     direct_composition: Option<DirectComposition>,
+    /// Of the window as a whole.
+    opacity: f32,
     font_info: &'static FontInfo,
 
     width: u32,
@@ -190,11 +192,21 @@ impl DirectXRenderer {
             globals,
             pipelines,
             direct_composition,
+            opacity: 1.0,
             font_info: Self::get_font_info(),
             width: 1,
             height: 1,
             skip_draws: false,
         })
+    }
+
+    /// Fades the window as a whole. It has to be transparent for this.
+    pub(crate) fn set_opacity(&mut self, opacity: f32) -> Result<()> {
+        self.opacity = opacity;
+        match &self.direct_composition {
+            Some(composition) => composition.set_opacity(opacity),
+            None => Ok(()),
+        }
     }
 
     pub(crate) fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
@@ -307,6 +319,7 @@ impl DirectXRenderer {
             let composition =
                 DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), self.hwnd)?;
             composition.set_swap_chain(&resources.swap_chain)?;
+            composition.set_opacity(self.opacity)?;
             Some(composition)
         };
 
@@ -1022,6 +1035,16 @@ impl DirectComposition {
         unsafe {
             self.comp_visual.SetContent(swap_chain)?;
             self.comp_target.SetRoot(&self.comp_visual)?;
+            self.comp_device.Commit()?;
+        }
+        Ok(())
+    }
+
+    fn set_opacity(&self, opacity: f32) -> Result<()> {
+        unsafe {
+            let effects = self.comp_device.CreateEffectGroup()?;
+            effects.SetOpacity2(opacity)?;
+            self.comp_visual.SetEffect(&effects)?;
             self.comp_device.Commit()?;
         }
         Ok(())

@@ -4,17 +4,21 @@ use std::{
 };
 
 use crate::{
-    cape_library::{self, FoundCape, LastSaved, SkinOrCape},
+    cape_library::{self, FoundCape, FoundEars, Kept, LastSaved, SkinOrCape},
     component::{
         file_drop,
-        player_model_widget::{OpenSkinEditor, PlayerModelWidget},
+        player_model_widget::{OpenSkinEditor, PlayerModelWidget, PlayerPage},
         shrinking_text::ShrinkingText,
     },
     data_asset_loader::DataAssetLoader,
     entity::{DataEntities, account::AccountExt},
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
-    pages::{capes_page::add_dialog::show_found, page::Page, skin_editor_page},
+    pages::{
+        capes_page::{add_dialog::show_found, ears},
+        page::Page,
+        skin_editor_page,
+    },
     png_render_cache::ImageTransformation,
     skin_renderer::determine_skin_variant,
     skin_thumbnail_cache::SkinThumbnailCache,
@@ -75,28 +79,34 @@ pub struct SkinsPage {
     hovering_skin_idx: Option<usize>,
 }
 
-type SavedCape = std::io::Result<(String, Arc<str>)>;
+/// The name that a cape or ears were given, and where they are.
+type Saved = std::io::Result<(String, Kept)>;
 
-fn save_cape(folder: &Path, name: &str, png: &[u8]) -> SavedCape {
+/// Adds a cape to the folder of those, or ears to theirs.
+fn save(folder: &Path, name: &str, png: &[u8], kept: fn(Arc<str>) -> Kept) -> Saved {
     let destination = SkinDestination::New { name: name.into() };
-    cape_library::save(folder, png, &destination).map(|file| (name.to_owned(), file))
+    cape_library::save(folder, png, &destination).map(|file| (name.to_owned(), kept(file)))
 }
 
-fn show_saved_cape(saved: SavedCape, window: &mut Window, cx: &mut App) {
+fn show_saved(saved: Saved, window: &mut Window, cx: &mut App) {
     let notification = match saved {
-        Ok((name, file)) => {
+        Ok((name, kept)) => {
+            let message = match &kept {
+                Kept::Cape(_) => t::capes::library::added(&name),
+                Kept::Ears(_) => t::capes::ears::added(&name),
+            };
             // They aren't on this page, so it has to say where they went
             let show = move |_: &mut Notification, _: &mut Window, cx: &mut Context<Notification>| {
-                let file = file.clone();
+                let kept = kept.clone();
                 Button::new("show-cape").label(t::skins::show_cape()).on_click(cx.listener(
                     move |notification, _, window, cx| {
                         notification.dismiss(window, cx);
-                        cx.set_global(LastSaved(Some(file.clone())));
+                        cx.set_global(LastSaved(Some(kept.clone())));
                         crate::root::switch_page(PageType::Capes, &[], window, cx);
                     },
                 ))
             };
-            Notification::success(t::capes::library::added(&name)).action(show).autohide(true)
+            Notification::success(message).action(show).autohide(true)
         },
         Err(error) => Notification::error(t::skins::editor::save_failed(&error.to_string())).autohide(false),
     };
@@ -107,11 +117,13 @@ fn show_saved_cape(saved: SavedCape, window: &mut Window, cx: &mut App) {
 #[derive(Default)]
 struct AddedFiles {
     skins: Vec<(PathBuf, UniqueBytes)>,
-    /// The name each was given and the file it's in.
-    capes: Vec<SavedCape>,
+    /// Capes and ears, which have been saved already.
+    saved: Vec<Saved>,
     /// The only one there was, if that's a cape.
     found_cape: Option<FoundCape>,
-    /// Those that are neither.
+    /// The same if that's ears.
+    found_ears: Option<FoundEars>,
+    /// Those that are something else.
     others: Vec<PathBuf>,
 }
 
@@ -120,7 +132,7 @@ pub static DEFAULT_SKIN: Lazy<UniqueBytes> =
 
 impl SkinsPage {
     pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let player_model_widget = cx.new(|cx| PlayerModelWidget::new(cx, DEFAULT_SKIN.clone()));
+        let player_model_widget = cx.new(|cx| PlayerModelWidget::new(PlayerPage::Skins, cx, DEFAULT_SKIN.clone()));
         cx.subscribe_in(&player_model_widget, window, |page, widget, _: &OpenSkinEditor, window, cx| {
             let variant = widget.read(cx).get_variant();
             skin_editor_page::open_in_editor(page.selected_skin.clone(), variant, window, cx);
@@ -170,9 +182,9 @@ impl SkinsPage {
         self.keep_selected_skin = account.is_some_and(|account| !self.account_skins.contains_key(&account));
     }
 
-    /// Adds skins to the library, and capes to the one on the capes page.
+    /// Adds skins to the library, and capes and ears to those on the capes page.
     fn add_files(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        let folder = cape_library::folder(cx);
+        let (folder, ears_folder) = (cape_library::folder(cx), cape_library::ears_folder(cx));
         let is_alone = paths.len() == 1;
         let read = cx.background_executor().spawn(async move {
             let mut added = AddedFiles::default();
@@ -181,7 +193,13 @@ impl SkinsPage {
                     Some(SkinOrCape::Skin(skin)) => added.skins.push((path, skin)),
                     // It's shown first
                     Some(SkinOrCape::Cape(found)) if is_alone => added.found_cape = Some(found),
-                    Some(SkinOrCape::Cape(found)) => added.capes.push(save_cape(&folder, &found.name, &found.png)),
+                    Some(SkinOrCape::Ears(found)) if is_alone => added.found_ears = Some(found),
+                    Some(SkinOrCape::Cape(found)) => {
+                        added.saved.push(save(&folder, &found.name, &found.png, Kept::Cape));
+                    },
+                    Some(SkinOrCape::Ears(found)) => {
+                        added.saved.push(save(&ears_folder, &found.name, &found.png, Kept::Ears));
+                    },
                     None => added.others.push(path),
                 }
             }
@@ -219,11 +237,17 @@ impl SkinsPage {
         if let Some(found) = added.found_cape {
             let folder = cape_library::folder(cx);
             show_found(found, window, cx, move |name, png, window, cx| {
-                show_saved_cape(save_cape(&folder, name, png), window, cx);
+                show_saved(save(&folder, name, png, Kept::Cape), window, cx);
             });
         }
-        for saved in added.capes {
-            show_saved_cape(saved, window, cx);
+        if let Some(found) = added.found_ears {
+            let folder = cape_library::ears_folder(cx);
+            ears::show_found(found, window, cx, move |name, png, window, cx| {
+                show_saved(save(&folder, name, png, Kept::Ears), window, cx);
+            });
+        }
+        for saved in added.saved {
+            show_saved(saved, window, cx);
         }
     }
 
@@ -328,10 +352,6 @@ impl SkinsPage {
 }
 
 impl Page for SkinsPage {
-    fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-
     fn scrollable(&self, _cx: &App) -> bool {
         false
     }
@@ -343,13 +363,9 @@ impl Render for SkinsPage {
             self.try_on(skin, variant, cx);
         }
 
-        let config = InterfaceConfig::get(cx);
-        let (show_nameplate, hide_usernames) = (config.skins_show_nameplate, config.hide_usernames);
-        let account = self.data.accounts.read(cx).selected_account.as_ref();
-        let nameplate = account
-            .filter(|_| show_nameplate)
-            .map(|account| SharedString::from(account.username(hide_usernames)));
-        self.player_model_widget.update(cx, |widget, cx| widget.set_nameplate(cx, nameplate));
+        let account = self.data.accounts.read(cx).selected_account.clone();
+        self.player_model_widget
+            .update(cx, |widget, cx| widget.show_name_of(account.as_ref(), cx));
 
         let theme = cx.theme();
         let button_bg = theme.tokens.button.background;

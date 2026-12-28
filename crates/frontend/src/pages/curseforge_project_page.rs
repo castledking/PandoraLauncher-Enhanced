@@ -200,10 +200,6 @@ impl CurseforgeProjectPage {
 use crate::pages::page::Page;
 
 impl Page for CurseforgeProjectPage {
-    fn controls(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-
     fn scrollable(&self, _cx: &App) -> bool {
         true
     }

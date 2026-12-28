@@ -1868,6 +1868,12 @@ en = "Skin Animation"
 en = "Show Skin"
 [quickplay.official_launcher]
 en = "Official Hytale launcher"
+[quickplay.running]
+en = "${count: usize} running"
+[quickplay.running.close]
+en = "Close"
+[quickplay.running.hytale_still_open]
+en = "Hytale hasn’t closed yet. Try closing it from its own window."
 
 [instance.title]
 en = "Instances"
@@ -2136,8 +2142,6 @@ en = "Create Group"
 en = "Enter a group name other than “No Group”."
 [instance.group.duplicate]
 en = "A group with that name already exists."
-[instance.group.created]
-en = "Group created. Switch to Cards to manage groups."
 [instance.group.ungroup]
 en = "Ungroup"
 [instance.group.delete]
@@ -5171,6 +5175,28 @@ en = "Open backgrounds folder"
 en = "Background opacity"
 [settings.appearance.background_opacity_desc]
 en = "Adjust the opacity of the background image"
+[settings.appearance.transparency]
+en = "Transparency"
+[settings.appearance.transparency.translucency]
+en = "Launcher translucency"
+[settings.appearance.transparency.translucency_desc]
+en = "Lets what's behind the launcher shine through its backgrounds. Text, icons and buttons stay solid"
+[settings.appearance.transparency.blur]
+en = "Blur what's behind"
+[settings.appearance.transparency.blur_desc]
+en = "Works on Windows, macOS and KDE Plasma. Hyprland goes by its own blur settings instead"
+[settings.appearance.transparency.opacity]
+en = "Launcher opacity"
+[settings.appearance.transparency.opacity_desc]
+en = "Fades the whole launcher, text included"
+[settings.appearance.transparency.panels]
+en = "Panel transparency"
+[settings.appearance.transparency.panels_desc]
+en = "How much of the background picture shows through the settings, the sidebar, lists, and the cards of instances and servers"
+[settings.appearance.transparency.frosted]
+en = "Frosted panels"
+[settings.appearance.transparency.frosted_desc]
+en = "Blurs the background picture behind panels"
 [settings.appearance.choose_background]
 en = "Choose background image"
 [settings.appearance.theme.base_theme]
@@ -5241,6 +5267,10 @@ en = "The sidebar and settings as they were before 5.0, with only Minecraft. You
 en = "Open settings in a separate window"
 [settings.appearance.window.settings_separate_window_desc]
 en = "When off, settings open inside the main launcher window"
+[settings.appearance.window.settings_hyprland_popout]
+en = "Hyprland popout"
+[settings.appearance.window.settings_hyprland_popout_desc]
+en = "Float settings over your other windows instead of tiling them. Applies the next time you open settings."
 [settings.appearance.window.settings_descriptions]
 en = "Settings Descriptions"
 [settings.appearance.window.settings_descriptions_desc]
@@ -5964,9 +5994,9 @@ en = "Add to your skins and capes"
 [skins.show_cape]
 en = "Show it"
 [skins.not_added.one]
-en = "${file: &str} isn't a skin or a cape. Skins are PNG images of 64x64 or 64x32 pixels."
+en = "${file: &str} isn't a skin, a cape or ears. Skins are PNG images of 64x64 or 64x32 pixels."
 [skins.not_added.several]
-en = "${count: usize} of those files aren't skins or capes. Skins are PNG images of 64x64 or 64x32 pixels."
+en = "${count: usize} of those files aren't skins, capes or ears. Skins are PNG images of 64x64 or 64x32 pixels."
 [skins.select_skin]
 en = "Select Skin"
 tr = "Dış Görünüş Seç"
@@ -6429,9 +6459,13 @@ en = "Opens its gallery in your browser. Download a cape there, then drop the fi
 [capes.library.select]
 en = "Select capes, or a GIF or picture to make one of"
 [capes.library.drop_hint]
-en = "Add to your capes, or make one of it"
+en = "Add to your capes or ears, or make a cape of it"
+[capes.library.unnamed]
+en = "Cape"
 [capes.library.empty]
 en = "The capes you make are kept here. Draw one, or drop a GIF or picture here to start with that."
+[capes.library.take_off]
+en = "Take off"
 [capes.library.edit]
 en = "Edit"
 [capes.library.delete]
@@ -6550,6 +6584,72 @@ en = "Worn there now"
 en = "Nothing worn there yet"
 [capes.wear.unknown]
 en = "Can't tell what you wear there"
+[capes.ears.title]
+en = "Ears"
+[capes.ears.empty]
+en = "The ears you wear with MinecraftCapes are kept here. Drop a file with some on this page, or get those of a player."
+[capes.ears.select]
+en = "Select ears, which are pictures of 14×7 pixels"
+[capes.ears.none_selected]
+en = "There are no ears in that file. Their picture is 14×7 pixels, or a multiple of that."
+[capes.ears.added]
+en = "Added ${name: &str} to your ears"
+[capes.ears.add_title]
+en = "Add ears"
+[capes.ears.confirm]
+en = "Add to my ears"
+[capes.ears.front]
+en = "Front"
+[capes.ears.back]
+en = "Back"
+[capes.ears.web_note]
+en = "Give a player's name to get the ears they wear on MinecraftCapes, or paste the link of a picture with ears."
+[capes.ears.web_not_found]
+en = "There are no ears there"
+[capes.ears.wear_note]
+en = "The MinecraftCapes mod shows your ears to everyone else who has the mod, on any server. You upload them on their website."
+[capes.ears.file]
+en = "Show the file"
+[capes.ears.file_note]
+en = "It's already saved the way MinecraftCapes needs it."
+[capes.ears.site]
+en = "Open MinecraftCapes"
+[capes.ears.site_note]
+en = "Log in there with the Minecraft account you play with, choose to upload ears, and pick the file."
+[capes.ears.nothing]
+en = "No ears worn there yet"
+[capes.ears.new]
+en = "New ears"
+[capes.ears.editor.title]
+en = "Ears Editor"
+[capes.ears.editor.default_name]
+en = "My ears"
+[capes.ears.editor.save_description]
+en = "Save to your ears"
+[capes.ears.editor.saved]
+en = "Saved ${file: &str} to your ears"
+[capes.ears.editor.save_as]
+en = "Save as new ears"
+[capes.ears.editor.new_blank]
+en = "New blank ears"
+[capes.ears.editor.unused]
+en = "Not part of the ears"
+[capes.ears.editor.in_ears]
+en = "In these ears"
+[capes.ears.editor.part]
+en = "Ear"
+[capes.ears.editor.edge]
+en = "Edge"
+[capes.ears.editor.mirror]
+en = "Paint both halves of the ear"
+[capes.ears.editor.copy_front]
+en = "Copy the front to the back and edges"
+[capes.ears.editor.size_note]
+en = "Ears are usually 14×7. Larger ones have room for more detail, but MinecraftCapes may not take them."
+[capes.ears.editor.discard.title]
+en = "Unsaved ears"
+[capes.ears.editor.discard.message]
+en = "The ears open in the editor have changes that aren't saved. Opening others discards them."
 [capes.report.title]
 en = "Report ${name: &str}"
 [capes.report.action]
@@ -7344,6 +7444,8 @@ en = "Apply sync"
 
 [workspace.discover]
 en = "Discover"
+[workspace.switch_game]
+en = "Switch game"
 [workspace.provider]
 en = "Content provider"
 [workspace.hytale_account]

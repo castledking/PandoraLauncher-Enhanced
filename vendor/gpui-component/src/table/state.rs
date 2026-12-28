@@ -1929,7 +1929,7 @@ where
 
                                 items
                             })
-                            .child(
+                            .children(self.delegate.has_columns(row_ix, cx).then(|| {
                                 // Fixed columns border
                                 div()
                                     .absolute()
@@ -1939,8 +1939,8 @@ where
                                     .w_0()
                                     .flex_shrink_0()
                                     .border_r_1()
-                                    .border_color(cx.theme().border),
-                            ),
+                                    .border_color(cx.theme().border)
+                            })),
                     )
                 })
                 .child(

@@ -2,8 +2,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     IndexPath,
     button::{Button, ButtonVariants},
-    h_flex,
-    select::{Select, SelectDelegate, SelectEvent, SelectItem, SelectState},
+    select::{SelectDelegate, SelectEvent, SelectItem, SelectState},
     table::TableState,
 };
 use schema::game::InstanceKind;
@@ -17,7 +16,7 @@ use crate::{
     entity::DataEntities,
     icon::PandoraIcon,
     interface_config::{InterfaceConfig, ViewMode},
-    pages::page::Page,
+    pages::{page::Page, servers_page::list_controls},
 };
 
 pub struct InstancesPage {
@@ -58,7 +57,7 @@ impl InstancesPage {
 }
 
 impl Page for InstancesPage {
-    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn controls(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let create_instance = Button::new("create_instance")
             .success()
             .icon(PandoraIcon::Plus)
@@ -66,11 +65,12 @@ impl Page for InstancesPage {
             .on_click(cx.listener(|this, _, window, cx| {
                 InstanceList::open_create(&this.instance_table, window, cx);
             }));
-        // wrapping in div makes it not take up the full space of the titlebar
-        let select_view =
-            div().child(Select::new(&self.view_dropdown).title_prefix(format!("{}: ", t::instance::view_mode())));
+        let create = [create_instance.into_any_element()];
+        Some(list_controls(create, &self.view_dropdown, None, cx).into_any_element())
+    }
 
-        h_flex().gap_3().child(create_instance).child(select_view)
+    fn on_glass(&self, cx: &App) -> bool {
+        !self.scrollable(cx)
     }
 
     fn scrollable(&self, cx: &App) -> bool {

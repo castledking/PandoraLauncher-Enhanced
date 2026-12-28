@@ -28,31 +28,46 @@ pub(crate) fn editable_icon(
     let backend_handle = backend_handle.clone();
     let radius = cx.theme().radius;
     let size = icon_size(view, cx);
-    let icon = if let Some(icon) = item.icon.clone() {
-        let transform = png_render_cache::ImageTransformation::Resize { width: 64, height: 64 };
-        png_render_cache::render_with_transform(icon, transform, cx)
-            .rounded(radius)
-            .size(size)
-            .into_any_element()
-    } else if let Some(path) = item.configuration.instance_fallback_icon {
-        Icon::default().path(path.as_str()).size(size).into_any_element()
-    } else if let Some(server) = &item.configuration.server {
-        let primary = cx.theme().primary;
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(view == ViewMode::Cards, |this| {
-                this.rounded(radius).bg(primary.opacity(0.12)).text_color(primary)
-            })
-            .child(Icon::new(platform_icon(server.platform)).size(if view == ViewMode::Cards { px(24.) } else { size }))
-            .into_any_element()
-    } else {
-        Icon::new(PandoraIcon::Box).size(size).into_any_element()
+    let has_own = item.icon.is_some() || item.configuration.instance_fallback_icon.is_some();
+    let icon = match &item.configuration.server {
+        Some(server) if !has_own => {
+            let primary = cx.theme().primary;
+            div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(view == ViewMode::Cards, |this| {
+                    this.rounded(radius).bg(primary.opacity(0.12)).text_color(primary)
+                })
+                .child(Icon::new(platform_icon(server.platform)).size(if view == ViewMode::Cards {
+                    px(24.)
+                } else {
+                    size
+                }))
+                .into_any_element()
+        },
+        _ => instance_icon(item, size, cx),
     };
 
     icon_button(id.index, size, icon, cx, move |window, cx| select_icon(id, &backend_handle, window, cx))
+}
+
+/// The icon someone gave an instance or that it came with, or else the one they all have.
+pub(crate) fn instance_icon(item: &InstanceEntry, size: Pixels, cx: &mut App) -> AnyElement {
+    if let Some(icon) = item.icon.clone() {
+        let transform = png_render_cache::ImageTransformation::Resize { width: 64, height: 64 };
+        return png_render_cache::render_with_transform(icon, transform, cx)
+            .rounded(cx.theme().radius)
+            .size(size)
+            .into_any_element();
+    }
+    match item.configuration.instance_fallback_icon {
+        Some(path) => Icon::default().path(path.as_str()),
+        None => Icon::new(PandoraIcon::Box),
+    }
+    .size(size)
+    .into_any_element()
 }
 
 /// Supply the grid with the card's real minimum width so large fonts get fewer columns.
@@ -113,18 +128,19 @@ pub(crate) fn editable_name(item: &InstanceEntry, backend_handle: &BackendHandle
     let backend_handle = backend_handle.clone();
     // Edit the template itself, so renaming a server keeps its $p and $v placeholders.
     let name = item.name.clone();
-    name_button(id.index, item.display_name(), move |window, cx| {
+    name_button(("rename-instance", id.index), item.display_name(), move |window, cx| {
         modals::rename_instance::open_rename_instance(id, name.clone(), backend_handle.clone(), window, cx);
     })
 }
 
+/// A name that opens a dialog to change it.
 pub(crate) fn name_button(
-    index: usize,
+    id: impl Into<ElementId>,
     label: SharedString,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     div()
-        .id(("rename-instance", index))
+        .id(id)
         .min_w_0()
         .truncate()
         .cursor_pointer()

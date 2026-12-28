@@ -218,6 +218,7 @@ impl CreateServerModalState {
         instances: Entity<InstanceEntries>,
         backend_handle: BackendHandle,
         generate_from: Option<InstanceID>,
+        preselected_group: Option<SharedString>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -282,8 +283,11 @@ impl CreateServerModalState {
 
         let name_input_state =
             cx.new(|cx| InputState::new(window, cx).placeholder(t::server::create::name_placeholder()));
-        let group_input_state =
-            cx.new(|cx| InputState::new(window, cx).placeholder(t::server::create::group_placeholder()));
+        let group_input_state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t::server::create::group_placeholder())
+                .default_value(preselected_group.unwrap_or_default())
+        });
 
         let existing_groups = instances.read(cx).group_names(schema::game::InstanceKind::DedicatedServer, cx);
 
@@ -773,10 +777,12 @@ pub fn open_create_server(
     instances: Entity<InstanceEntries>,
     backend_handle: BackendHandle,
     generate_from: Option<InstanceID>,
+    preselected_group: Option<SharedString>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let state = cx.new(|cx| CreateServerModalState::new(instances, backend_handle, generate_from, window, cx));
+    let state = cx
+        .new(|cx| CreateServerModalState::new(instances, backend_handle, generate_from, preselected_group, window, cx));
 
     window.open_dialog(cx, move |dialog, window, cx| {
         cx.update_entity(&state, |state, cx| state.render(dialog, window, cx))

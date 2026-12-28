@@ -584,6 +584,15 @@ pub enum MessageToBackend {
     FindHytaleInstalls {
         channel: tokio::sync::oneshot::Sender<Vec<crate::hytale::HytaleInstall>>,
     },
+    /// Whether the official Hytale launcher, or the game it starts, is open.
+    IsHytaleOpen {
+        channel: tokio::sync::oneshot::Sender<bool>,
+    },
+    /// Asks Hytale's game to close, and its launcher after it. Answers whether both are closed, once
+    /// they are or it has taken too long.
+    CloseHytale {
+        channel: tokio::sync::oneshot::Sender<bool>,
+    },
     /// Copies the official Hytale server files at `source` into a new server called `name`.
     /// `source` is a folder holding `Server/HytaleServer.jar` and `Assets.zip`, or the `Server`
     /// folder itself.

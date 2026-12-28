@@ -2607,6 +2607,12 @@ impl Window {
             .set_background_appearance(background_appearance);
     }
 
+    /// Fades the window as a whole, as opposed to the opacity of an element, which fades each of
+    /// the things it consists of. The window's background appearance can't be opaque for this.
+    pub fn set_opacity(&self, opacity: f32) {
+        self.platform_window.set_opacity(opacity);
+    }
+
     /// Mark the window as dirty at the platform level.
     pub fn set_window_edited(&mut self, edited: bool) {
         self.platform_window.set_edited(edited);

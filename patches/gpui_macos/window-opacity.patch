@@ -1,0 +1,16 @@
+diff --git a/src/window.rs b/src/window.rs
+index faf27e036..5d3f44181 100644
+--- a/src/window.rs
++++ b/src/window.rs
+@@ -1693,6 +1693,11 @@ impl PlatformWindow for MacWindow {
+         }
+     }
+ 
++    fn set_opacity(&self, opacity: f32) {
++        let native_window = self.0.as_ref().lock().native_window;
++        unsafe { native_window.setAlphaValue_(opacity as f64) };
++    }
++
+     fn background_appearance(&self) -> WindowBackgroundAppearance {
+         self.0.as_ref().lock().background_appearance
+     }

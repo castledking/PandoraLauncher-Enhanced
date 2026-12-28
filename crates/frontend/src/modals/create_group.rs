@@ -9,12 +9,9 @@ use gpui_component::{
 };
 use schema::game::InstanceKind;
 
-use crate::{
-    entity::instance::InstanceEntries,
-    interface_config::{InterfaceConfig, ViewMode},
-};
+use crate::{entity::instance::InstanceEntries, interface_config::InterfaceConfig};
 
-fn validate<'a>(input: &'a str, existing: &[SharedString]) -> Result<&'a str, &'static str> {
+pub(super) fn validate<'a>(input: &'a str, existing: &[SharedString]) -> Result<&'a str, &'static str> {
     let name = input.trim();
     if name.is_empty() || name.eq_ignore_ascii_case("No Group") {
         return Err(t::instance::group::invalid());
@@ -58,15 +55,7 @@ pub fn open(kind: InstanceKind, instances: Entity<InstanceEntries>, window: &mut
                         return false;
                     },
                 };
-                let config = InterfaceConfig::get_mut(cx);
-                config.save_group(kind, name.to_owned().into());
-                let view = match kind {
-                    InstanceKind::Client => config.instances_view_mode,
-                    InstanceKind::DedicatedServer => config.servers_view_mode,
-                };
-                if view != ViewMode::Cards {
-                    window.push_notification((NotificationType::Success, t::instance::group::created()), cx);
-                }
+                InterfaceConfig::get_mut(cx).save_group(kind, name.to_owned().into());
                 window.refresh();
                 true
             })

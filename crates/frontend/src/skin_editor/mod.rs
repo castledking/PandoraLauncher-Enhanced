@@ -1,4 +1,4 @@
-//! Drawing skins and capes: what's open in either editor, apart from the page it's drawn on.
+//! Drawing skins, capes and ears: what's open in each editor, apart from the page it's drawn on.
 
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod color;
 pub mod document;
+pub mod ears;
 pub mod footage;
 pub mod frames;
 pub mod layout;
@@ -112,11 +113,12 @@ impl Default for SkinEditorPrefs {
 impl SkinEditorPrefs {
     const MAX_RECENT: usize = 16;
 
-    /// The largest brush. Capes can have a lot more pixels to cover.
+    /// The largest brush. Capes and ears can have a lot more pixels to cover.
     pub fn max_size(kind: Kind) -> i32 {
         match kind {
             Kind::Skin => 8,
             Kind::Cape => 32,
+            Kind::Ears => 16,
         }
     }
 
@@ -129,7 +131,7 @@ impl SkinEditorPrefs {
     }
 }
 
-/// The skin or cape open in an editor. It outlives the page, so looking at another page and coming
+/// The skin, cape or ears open in an editor. It outlives the page, so looking at another page and coming
 /// back loses nothing.
 pub struct Session {
     pub document: Document,
@@ -158,11 +160,12 @@ impl Session {
     }
 }
 
-/// The page a skin or cape is drawn on, and the one that's gone back to from there.
+/// The page this is drawn on, and the one that's gone back to from there.
 pub fn pages(kind: Kind) -> (PageType, PageType) {
     match kind {
         Kind::Skin => (PageType::SkinEditor, PageType::Skins),
         Kind::Cape => (PageType::CapeEditor, PageType::Capes),
+        Kind::Ears => (PageType::EarsEditor, PageType::Capes),
     }
 }
 
@@ -170,6 +173,7 @@ pub fn default_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Skin => t::skins::editor::default_name(),
         Kind::Cape => t::capes::editor::default_name(),
+        Kind::Ears => t::capes::ears::editor::default_name(),
     }
 }
 
@@ -206,6 +210,7 @@ struct Open {
     reference: Option<Reference>,
     skin: Option<Entity<Session>>,
     cape: Option<Entity<Session>>,
+    ears: Option<Entity<Session>>,
     /// A skin the editor hands back for the skins page to select.
     selected: Option<(UniqueBytes, SkinVariant)>,
     /// The account's skin, once that's known.
@@ -219,6 +224,7 @@ impl Open {
         match kind {
             Kind::Skin => &mut self.skin,
             Kind::Cape => &mut self.cape,
+            Kind::Ears => &mut self.ears,
         }
     }
 }
@@ -251,7 +257,7 @@ pub fn take_selected(cx: &mut App) -> Option<(UniqueBytes, SkinVariant)> {
     cx.default_global::<Open>().selected.take()
 }
 
-/// Who capes are shown on.
+/// Who capes and ears are shown on.
 pub fn wearer(cx: &mut App) -> (UniqueBytes, SkinVariant) {
     let wearer = cx.default_global::<Open>().wearer.clone();
     wearer.unwrap_or_else(|| (DEFAULT_SKIN.clone(), SkinVariant::Classic))
@@ -261,7 +267,7 @@ pub fn set_wearer(wearer: Option<(UniqueBytes, SkinVariant)>, cx: &mut App) {
     cx.default_global::<Open>().wearer = wearer;
 }
 
-/// Goes ahead with something that replaces the open skin or cape, asking first if that would lose
+/// Goes ahead with something that replaces what's open in an editor, asking first if that would lose
 /// changes to it.
 pub fn when_discardable(
     kind: Kind,
@@ -280,6 +286,7 @@ pub fn when_discardable(
         let (title, message) = match kind {
             Kind::Skin => (t::skins::editor::discard::title(), t::skins::editor::discard::message()),
             Kind::Cape => (t::capes::editor::discard::title(), t::capes::editor::discard::message()),
+            Kind::Ears => (t::capes::ears::editor::discard::title(), t::capes::ears::editor::discard::message()),
         };
         dialog.title(title).child(
             v_flex().gap_3().child(message).child(

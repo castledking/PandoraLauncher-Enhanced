@@ -467,7 +467,7 @@ fn transform_frame(image: DynamicImage, transform: ImageTransformation) -> Dynam
 }
 
 /// gpui wants BGRA and the image crate hands over RGBA.
-fn to_render_image(image: DynamicImage) -> Arc<RenderImage> {
+pub(crate) fn to_render_image(image: DynamicImage) -> Arc<RenderImage> {
     let mut buffer = image.into_rgba8();
     for pixel in buffer.pixels_mut() {
         pixel.0.swap(0, 2);

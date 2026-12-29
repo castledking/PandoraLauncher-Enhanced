@@ -710,13 +710,7 @@ impl Instance {
                 continue;
             }
 
-            let mut time = SystemTime::UNIX_EPOCH;
-            if let Ok(created) = metadata.created() {
-                time = time.max(created);
-            }
-            if let Ok(modified) = metadata.modified() {
-                time = time.max(modified);
-            }
+            let time = metadata.modified().or_else(|_| metadata.created()).unwrap_or(SystemTime::UNIX_EPOCH);
             let modified_unix_ms = time.duration_since(SystemTime::UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_millis()

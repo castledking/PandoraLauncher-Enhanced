@@ -1957,6 +1957,20 @@ fr = "Lancement rapide"
 it = "Lancio rapido"
 [instance.screenshots]
 en = "Screenshots"
+[instance.screenshots.grid]
+en = "Grid"
+[instance.screenshots.name_asc]
+en = "Name A–Z"
+[instance.screenshots.name_desc]
+en = "Name Z–A"
+[instance.screenshots.expand]
+en = "View full size"
+[instance.screenshots.failed]
+en = "Couldn't open this screenshot"
+[instance.screenshots.reveal]
+en = "Show file in folder"
+[instance.screenshots.copy]
+en = "Copy path to clipboard"
 [instance.screenshots.empty]
 en = "No screenshots yet"
 [instance.quickplay.pinging]

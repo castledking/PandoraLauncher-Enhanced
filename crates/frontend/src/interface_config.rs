@@ -236,6 +236,10 @@ pub struct InterfaceConfig {
     pub column_widths: BTreeMap<String, BTreeMap<String, f32>>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub instance_subpage: InstanceSubpageType,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub screenshot_list: bool,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub screenshot_sort: ScreenshotSort,
 
     // Content
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
@@ -820,6 +824,16 @@ fn default_curseforge_class_id() -> CurseforgeClassId {
     CurseforgeClassId::Mod
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScreenshotSort {
+    #[default]
+    Newest,
+    Oldest,
+    Name,
+    NameDescending,
+}
+
 impl Default for InterfaceConfig {
     fn default() -> Self {
         Self {
@@ -902,6 +916,8 @@ impl Default for InterfaceConfig {
             hytale_server_order: Vec::new(),
             column_widths: Default::default(),
             instance_subpage: Default::default(),
+            screenshot_list: false,
+            screenshot_sort: ScreenshotSort::Newest,
             collapse_capes_in_skins_page: false,
             collapse_capes_in_capes_page: false,
             collapse_ears_in_capes_page: false,

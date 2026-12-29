@@ -35,6 +35,7 @@ mod launcher_import;
 mod limits;
 mod log_reader;
 mod metadata;
+mod minecraft_capes;
 mod mod_metadata;
 mod persistent;
 mod preset_instances;

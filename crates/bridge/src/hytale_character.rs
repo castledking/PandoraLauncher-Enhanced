@@ -4,7 +4,7 @@
 //! they hang off the body and what colour they are. What reaches the frontend is only geometry,
 //! coloured textures and the idle animation, ready to be posed and drawn.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use uuid::Uuid;
 
@@ -134,7 +134,7 @@ pub struct HytaleProfile {
     pub username: Arc<str>,
 }
 
-/// Who's signed in to Hytale in Pandora, and how far along a sign-in is.
+/// Whose player Pandora shows, and how far along linking one is.
 ///
 /// The linked profile and cached appearance survive a restart. No game session is created.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -158,9 +158,19 @@ pub fn valid_public_id(id: &str) -> bool {
 
 #[derive(Clone, PartialEq)]
 pub enum HytaleSignIn {
-    /// This build has no application ID to sign in to Hytale with.
-    Unavailable,
     Starting,
+    /// The last player on this computer, going by the game's own log. They still have to say
+    /// it's them.
+    Found {
+        profile: HytaleProfile,
+        /// A small picture of the character from the game's own cache.
+        picture: Option<Arc<Path>>,
+    },
+    /// Nobody was found, or not who was asked for, so a username is needed. Holds what went wrong
+    /// with the last one.
+    EnterName(Option<Arc<str>>),
+    LookingUp,
+    /// Signing in through Hytale Connect on this page.
     Browser(Arc<str>),
     Failed(Arc<str>),
 }
@@ -168,8 +178,10 @@ pub enum HytaleSignIn {
 impl std::fmt::Debug for HytaleSignIn {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
-            Self::Unavailable => "Unavailable",
             Self::Starting => "Starting",
+            Self::Found { .. } => "Found",
+            Self::EnterName(_) => "EnterName",
+            Self::LookingUp => "LookingUp",
             Self::Browser(_) => "Browser",
             Self::Failed(_) => "Failed",
         })

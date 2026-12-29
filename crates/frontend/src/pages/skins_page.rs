@@ -56,6 +56,8 @@ fn optifine_cape_url(username: &str) -> String {
 }
 
 pub struct SkinsPage {
+    /// The account whose things are on the player.
+    shown_account: Option<Uuid>,
     account_skins: FxHashMap<Uuid, AccountSkinResult>,
     account_capes: FxHashMap<Uuid, AccountCapesResult>,
     pending_login: Option<ModalAction>,
@@ -139,6 +141,7 @@ impl SkinsPage {
         })
         .detach();
         Self {
+            shown_account: data.accounts.read(cx).selected_account_uuid,
             account_skins: FxHashMap::default(),
             account_capes: FxHashMap::default(),
             pending_login: None,
@@ -266,6 +269,52 @@ impl SkinsPage {
         });
     }
 
+    /// Undresses the player when another account is selected, so nobody is given the skin of
+    /// someone else.
+    fn follow_account(&mut self, cx: &mut Context<Self>) {
+        let account = self.data.accounts.read(cx).selected_account_uuid;
+        if self.shown_account == account {
+            return;
+        }
+        self.shown_account = account;
+        self.keep_selected_skin = false;
+        self.optifine_cape_in_preview = false;
+        // What came of that is only waited for while its account is selected
+        if let Some(applied) = self.applying_to_account.take() {
+            self.account_skins.remove(&applied);
+            self.account_capes.remove(&applied);
+        }
+        self.show_own(false, cx);
+    }
+
+    /// Puts the cape of the account on the player, and its skin unless another is to be kept. As
+    /// long as they aren't known, that's the default skin without a cape.
+    fn show_own(&mut self, keep_skin: bool, cx: &mut Context<Self>) {
+        let account = self.shown_account;
+        self.active_cape = match account.and_then(|account| self.account_capes.get(&account)) {
+            Some(AccountCapesResult::Success { capes }) => {
+                let active = capes.iter().find(|cape| cape.state == SkinState::Active);
+                active.map(|cape| (cape.id, cape.url.clone()))
+            },
+            _ => None,
+        };
+        self.selected_cape = self.active_cape.clone();
+        self.pending_apply_cape = self.selected_cape.is_some();
+
+        if keep_skin {
+            self.player_model_widget.update(cx, |widget, cx| widget.set_cape(cx, None));
+            return;
+        }
+        let (skin, variant) = match account.and_then(|account| self.account_skins.get(&account)) {
+            Some(AccountSkinResult::Success { skin, variant }) => (skin.clone(), *variant),
+            _ => (None, SkinVariant::Classic),
+        };
+        self.selected_skin = skin.unwrap_or_else(|| DEFAULT_SKIN.clone());
+        let skin = self.selected_skin.clone();
+        self.player_model_widget
+            .update(cx, |widget, cx| widget.set_skin_and_cape(cx, skin, variant, None));
+    }
+
     fn request_account_skin(&mut self, uuid: Uuid, cx: &mut Context<Self>) {
         self.pending_login = None;
 
@@ -288,47 +337,16 @@ impl SkinsPage {
             let _ = page.update(cx, move |page, cx| {
                 let is_current_account = page.data.accounts.read(cx).selected_account_uuid == Some(uuid);
 
-                let mut new_skin = None;
                 if let Ok(skin_result) = skin_result {
-                    if let AccountSkinResult::Success { skin, variant } = &skin_result {
-                        if is_current_account
-                            && !std::mem::take(&mut page.keep_selected_skin)
-                            && let Some(skin) = skin.clone()
-                        {
-                            page.selected_skin = skin.clone();
-                            new_skin = Some((skin, *variant));
-                        }
-                    }
                     page.account_skins.insert(uuid, skin_result);
                 }
-
-                if is_current_account {
-                    page.active_cape = None;
-                    page.selected_cape = None;
-                    page.pending_apply_cape = false;
-                }
                 if let Ok(capes_result) = capes_result {
-                    if is_current_account && let AccountCapesResult::Success { capes } = &capes_result {
-                        for cape in capes {
-                            if cape.state == SkinState::Active {
-                                page.active_cape = Some((cape.id, cape.url.clone()));
-                                page.selected_cape = page.active_cape.clone();
-                                page.pending_apply_cape = true;
-                                break;
-                            }
-                        }
-                    }
                     page.account_capes.insert(uuid, capes_result);
                 }
-
                 if is_current_account {
-                    page.player_model_widget.update(cx, |widget, cx| {
-                        if let Some((skin, variant)) = new_skin {
-                            widget.set_skin_and_cape(cx, skin, variant, None);
-                        } else {
-                            widget.set_cape(cx, None);
-                        }
-                    });
+                    let loaded = matches!(page.account_skins.get(&uuid), Some(AccountSkinResult::Success { .. }));
+                    let keep_skin = !loaded || std::mem::take(&mut page.keep_selected_skin);
+                    page.show_own(keep_skin, cx);
                 }
                 if page.applying_to_account == Some(uuid) {
                     page.applying_to_account = None;
@@ -359,6 +377,7 @@ impl Page for SkinsPage {
 
 impl Render for SkinsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow_account(cx);
         if let Some((skin, variant)) = crate::skin_editor::take_selected(cx) {
             self.try_on(skin, variant, cx);
         }
@@ -433,13 +452,9 @@ impl Render for SkinsPage {
                         active_skin = skin.clone();
                         active_skin_variant = Some(*variant);
                         let selected_variant = self.player_model_widget.read(cx).get_variant();
-                        let can_apply_changes = if let Some(skin) = skin {
-                            *skin != self.selected_skin
-                                || *variant != selected_variant
-                                || self.active_cape != self.selected_cape
-                        } else {
-                            self.active_cape != self.selected_cape
-                        };
+                        let skin = skin.clone().unwrap_or_else(|| DEFAULT_SKIN.clone());
+                        let skin_changed = skin != self.selected_skin || *variant != selected_variant;
+                        let can_apply_changes = skin_changed || self.active_cape != self.selected_cape;
                         controls = h_flex()
                             .gap_2()
                             .child(
@@ -447,7 +462,6 @@ impl Render for SkinsPage {
                                     .label(t::common::reset())
                                     .disabled(!can_apply_changes)
                                     .on_click({
-                                        let skin = skin.clone();
                                         let variant = *variant;
                                         cx.listener(move |page, _, _, cx| {
                                             if let Some((cape_id, cape_url)) = &page.active_cape {
@@ -456,9 +470,7 @@ impl Render for SkinsPage {
                                                 page.select_no_cape(cx);
                                             }
 
-                                            if let Some(skin) = skin.clone() {
-                                                page.select_skin(skin, variant, cx);
-                                            }
+                                            page.select_skin(skin.clone(), variant, cx);
                                             cx.notify();
                                         })
                                     }),
@@ -470,11 +482,8 @@ impl Render for SkinsPage {
                                     .success()
                                     .disabled(!can_apply_changes)
                                     .on_click({
-                                        let skin = skin.clone();
                                         cx.listener(move |page, _, _, cx| {
-                                            if let Some(skin) = &skin
-                                                && skin != &page.selected_skin
-                                            {
+                                            if skin_changed {
                                                 page.data.backend_handle.send(MessageToBackend::SetAccountSkin {
                                                     account: uuid,
                                                     skin: page.selected_skin.clone(),

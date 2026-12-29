@@ -14,6 +14,7 @@ mod content;
 mod downloader;
 mod icon;
 mod java;
+mod last_player;
 mod mods;
 pub(crate) mod open;
 mod package;

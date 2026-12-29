@@ -2,10 +2,7 @@
 
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
-use bridge::{
-    capes::{CapeFileError, CapeSource},
-    message::{MessageToBackend, SkinDestination},
-};
+use bridge::message::SkinDestination;
 use gpui::{prelude::*, *};
 use gpui_component::{
     Sizable, WindowExt,
@@ -18,11 +15,7 @@ use gpui_component::{
 use image::RgbaImage;
 use rustc_hash::FxHashMap;
 
-use super::{
-    BACK_YAW, CapesPage, add_dialog, caption, card, dialogs,
-    elsewhere::{self, WornThere},
-    message, section_header, warn,
-};
+use super::{BACK_YAW, CapesPage, add_dialog, caption, card, dialogs, elsewhere, message, section_header, warn};
 use crate::{
     cape_library::{self, FoundEars, SavedEars},
     component::{
@@ -32,7 +25,6 @@ use crate::{
     ears,
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
-    minecraft_capes,
     modals::rename_instance::open_rename_dialog,
     pages::skin_editor_page,
     skin_editor,
@@ -264,7 +256,11 @@ impl CapesPage {
             .success()
             .on_click(cx.listener({
                 let file = ears.file.clone();
-                move |this, _, window, cx| this.wear_ears(&file, window, cx)
+                move |this, _, window, cx| {
+                    if let Some(ears) = this.ears.find(&file) {
+                        this.wear_in_game(elsewhere::Item::Ears(ears, this.ears.face.clone()), window, cx);
+                    }
+                }
             }));
         let take_off = button("take-off-ears", t::capes::library::take_off(), PandoraIcon::EyeOff)
             .flex_1()
@@ -342,82 +338,6 @@ impl CapesPage {
             .gap_3()
             .child(header.child(new).child(add).child(import).child(open))
             .children(ears)
-    }
-
-    /// Takes ears to MinecraftCapes, which is what shows them in game.
-    fn wear_ears(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ears) = self.ears.find(file) else {
-            return;
-        };
-        let title = SharedString::from(t::capes::wear::title(ears.name()));
-        let path = cape_library::ears_folder(cx).join(file);
-        let face = self.ears.face.clone();
-        let asked = self.account(cx).map(|account| {
-            let (result, worn) = tokio::sync::oneshot::channel();
-            self.data.backend_handle.send(MessageToBackend::FetchCape {
-                source: CapeSource::MinecraftCapesEars(account.uuid.simple().to_string().into()),
-                result,
-            });
-            worn
-        });
-        let dialog = cx.new(|cx| WearDialog {
-            path,
-            worn: if asked.is_some() {
-                WornThere::Loading
-            } else {
-                WornThere::Unknown
-            },
-            _asking: cx.spawn(async move |this: WeakEntity<WearDialog>, cx| {
-                let Some(asked) = asked else {
-                    return;
-                };
-                let worn = asked.await.unwrap_or(Err(CapeFileError::Unreachable));
-                let worn = worn.and_then(|worn| ears::read(&worn.contents).ok_or(CapeFileError::Unreachable));
-                _ = this.update(cx, |this, cx| {
-                    this.worn = match worn {
-                        Ok(ears) => WornThere::Shown(EarsView::new(Arc::new(ears), face, cx).into()),
-                        Err(CapeFileError::NotFound) => WornThere::Nothing,
-                        Err(CapeFileError::Unreachable) => WornThere::Unknown,
-                    };
-                    cx.notify();
-                });
-            }),
-        });
-        window.open_dialog(cx, move |this, _, _| {
-            this.title(title.clone()).w(px(520.0)).child(dialog.clone()).on_ok(|_, _, _| false)
-        });
-    }
-}
-
-struct WearDialog {
-    path: PathBuf,
-    worn: WornThere,
-    _asking: Task<()>,
-}
-
-impl Render for WearDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let path = self.path.clone();
-        let show = Button::new("show-ears-file")
-            .label(t::capes::ears::file())
-            .icon(PandoraIcon::File)
-            .on_click(move |_, _, cx| cx.reveal_path(&path));
-        let site = Button::new("open-minecraft-capes")
-            .label(t::capes::ears::site())
-            .icon(PandoraIcon::ExternalLink)
-            .on_click(|_, _, cx| cx.open_url(minecraft_capes::HOME_PAGE));
-        let worn = self.worn.render(ears::VIEW_SIZE, t::capes::ears::nothing(), cx);
-        v_flex().gap_4().text_sm().child(t::capes::ears::wear_note()).child(
-            h_flex().gap_4().items_start().child(worn).child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_3()
-                    .child(elsewhere::get_mod(cx))
-                    .child(elsewhere::step(show, t::capes::ears::file_note(), cx))
-                    .child(elsewhere::step(site, t::capes::ears::site_note(), cx)),
-            ),
-        )
     }
 }
 

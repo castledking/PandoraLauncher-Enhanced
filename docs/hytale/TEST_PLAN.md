@@ -115,3 +115,10 @@ The owner reported that the server worked and shared a screenshot of active game
 - `hytale_character_render` against the owner's official 0.8 assets (read only) drew the default player and a sample PlayerDB skin. Hat, headphones, hair, scarf, tunic, cape and boots matched nodecraft's renders of the same skin, and the idle motion stayed subtle.
 - In the launcher under Xvfb with a throwaway profile and a stand-in profile file: Quickplay's Hytale side showed the stand-in player's character, and dragging turned it. Closing the sign-in dialog freed port 43827. **Sign out** deleted `hytale_account.json`.
 - Not covered: a real Hytale Connect sign-in (Pandora's public client was still awaiting approval), a PlayerDB lookup of the owner's own profile, Windows, macOS and Pandora's Flatpak.
+
+## Hytale player without Hytale Connect (2026-12-28, Linux)
+
+- `cargo test -p backend hytale::` covers reading the player from a log, picking the latest log that has one, refusing offline players and look-alike lines, and linking a username only when PlayerDB's answer has that name.
+- In the launcher under Xvfb with a throwaway profile, a made-up log and PlayerDB's documented example player: **Yes, that's me** and Enter linked the found player and drew their character, a typed name worked in any capitalisation, an unknown name and no connection each showed their message, Escape linked nobody, and **Remove player** deleted `hytale_account.json`. Without a log the dialog went straight to the username.
+- A copy of a real 0.8.3 log, with the network blocked, linked the player whose name and ID are in it.
+- Not covered: the log's place on Windows and macOS, and Pandora's Flatpak, which can't see the game's folder and so asks for the username.

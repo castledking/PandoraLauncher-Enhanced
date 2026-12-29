@@ -1,6 +1,6 @@
 //! Capes for MinecraftCapes, whose mod shows them in game to everyone else who has it.
 //!
-//! It knows no overlays, and shows every frame equally long. Capes are uploaded on its website: a
+//! It knows no overlays, and shows every frame equally long. Capes are uploaded as a
 //! picture for one that isn't animated, and otherwise a GIF with the whole cape in every frame.
 
 use std::time::Duration;
@@ -10,15 +10,16 @@ use image::{
     codecs::gif::{GifEncoder, Repeat},
 };
 
+use schema::unique_bytes::UniqueBytes;
+
 use crate::{
     cape::{Cape, CapeFrame},
+    ears,
     skin_editor::{color::drawn_over, picture::Picture},
 };
 
-/// Where to go for what has no page of its own that's known.
-pub const HOME_PAGE: &str = "https://minecraftcapes.net/";
 pub const GALLERY_PAGE: &str = "https://minecraftcapes.net/gallery";
-pub const UPLOAD_PAGE: &str = "https://minecraftcapes.net/upload-cape";
+pub const UPLOAD_PAGE: &str = "https://minecraftcapes.net/account/profile";
 /// Its mod on Modrinth.
 pub const MOD: &str = "9gNVPfzw";
 pub const MOD_NAME: &str = "MinecraftCapes";
@@ -30,18 +31,28 @@ const MOST_FRAMES: u64 = 64;
 
 /// A file to upload to MinecraftCapes.
 pub struct Upload {
-    pub file: Vec<u8>,
+    pub file: UniqueBytes,
     pub extension: &'static str,
     /// Whether it takes less time than the cape does, for all of it to be in there.
     pub is_faster: bool,
 }
 
 impl Upload {
+    /// MinecraftCapes expects a 14×7 PNG. Leave the original in the library untouched.
+    pub fn ears(picture: &RgbaImage) -> Self {
+        let reduced = image::imageops::resize(picture, ears::WIDTH, ears::HEIGHT, image::imageops::FilterType::Nearest);
+        Self {
+            file: Picture::from_image(&reduced).to_png().into(),
+            extension: "png",
+            is_faster: false,
+        }
+    }
+
     pub fn new(cape: &Cape) -> Self {
         let length = length(cape);
         if length == 0 {
             return Self {
-                file: Picture::from_image(&seen_at(cape, Duration::ZERO)).to_png(),
+                file: Picture::from_image(&seen_at(cape, Duration::ZERO)).to_png().into(),
                 extension: "png",
                 is_faster: false,
             };
@@ -58,7 +69,7 @@ impl Upload {
         }
         drop(encoder);
         Self {
-            file,
+            file: file.into(),
             extension: "gif",
             is_faster: length > (count + 1) * FRAME,
         }
@@ -136,6 +147,17 @@ mod tests {
             frames,
             overlay,
             from_pandora: true,
+        }
+    }
+
+    #[test]
+    fn ears_are_uploaded_at_the_size_the_site_accepts() {
+        for scale in [1, 4] {
+            let original = RgbaImage::from_pixel(14 * scale, 7 * scale, Rgba(GREEN));
+            let upload = Upload::ears(&original);
+            let uploaded = ears::read(&upload.file).unwrap();
+            assert_eq!(uploaded.dimensions(), (14, 7));
+            assert_eq!(uploaded.get_pixel(0, 0).0, GREEN);
         }
     }
 

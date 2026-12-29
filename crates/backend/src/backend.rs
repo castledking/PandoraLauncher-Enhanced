@@ -113,6 +113,11 @@ impl HttpClientProvider {
                 if last.host_str() == Some("connect.accounts.hytale.com") {
                     return attempt.error("Unexpected Hytale Connect redirect");
                 }
+                if (last.host_str() == Some("sessionserver.mojang.com") && last.path() == "/session/minecraft/join")
+                    || (last.host_str() == Some("api.minecraftcapes.net") && last.path().starts_with("/api/account/"))
+                {
+                    return attempt.error("Unexpected redirect during Minecraft profile verification or upload");
+                }
                 let from = attempt.url().host_str().unwrap_or(attempt.url().as_str());
                 let to = last.host_str().unwrap_or(last.as_str());
                 if from != to {

@@ -929,11 +929,11 @@ impl Render for LauncherUI {
                             .dropdown_menu(move |menu, _, _| {
                                 let backend_handle = backend_handle.clone();
                                 menu.item(
-                                    PopupMenuItem::new(SharedString::from(t::hytale::account::signed_in_as(&username)))
+                                    PopupMenuItem::new(SharedString::from(t::hytale::account::linked(&username)))
                                         .disabled(true),
                                 )
                                 .item(
-                                    PopupMenuItem::new(t::hytale::account::sign_out()).on_click(move |_, _, _| {
+                                    PopupMenuItem::new(t::hytale::account::remove()).on_click(move |_, _, _| {
                                         backend_handle.send(MessageToBackend::SignOutHytale);
                                     }),
                                 )
@@ -943,8 +943,8 @@ impl Render for LauncherUI {
                     None => {
                         let data = self.data.clone();
                         button
-                            .tooltip(t::hytale::account::sign_in())
-                            .when(!iconized_sidebar, |button| button.label(t::hytale::account::sign_in()))
+                            .tooltip(t::hytale::account::add())
+                            .when(!iconized_sidebar, |button| button.label(t::hytale::account::add()))
                             .on_click(move |_, window, cx| {
                                 crate::modals::hytale_sign_in::open_hytale_sign_in(&data, window, cx);
                             })

@@ -46,7 +46,21 @@ enum SkinEntry {
         skin: UniqueBytes,
         head: UniqueBytes,
     },
-    Failed,
+}
+
+/// The front of the head with its overlay, as a PNG.
+fn head_of(skin: &DynamicImage) -> Option<UniqueBytes> {
+    let mut head = skin.crop_imm(8, 8, 8, 8);
+    image::imageops::overlay(&mut head, &skin.crop_imm(40, 8, 8, 8), 0, 0);
+
+    let mut png = Vec::new();
+    let encoder = image::codecs::png::PngEncoder::new_with_quality(
+        Cursor::new(&mut png),
+        image::codecs::png::CompressionType::Best,
+        Default::default(),
+    );
+    head.write_with_encoder(encoder).ok()?;
+    Some(UniqueBytes::new(&png))
 }
 
 impl SkinManager {
@@ -128,7 +142,6 @@ impl SkinManager {
                             variant: skin_variant,
                         });
                     },
-                    SkinEntry::Failed => {},
                 }
                 return;
             }
@@ -161,7 +174,6 @@ impl SkinManager {
                             }
                         });
                     },
-                    SkinEntry::Failed => {},
                 }
                 return;
             }
@@ -177,6 +189,19 @@ impl SkinManager {
         Self::download_skin(backend, skin_url);
     }
 
+    /// Gives an account the head of a skin it was just given.
+    pub fn show_head_of(backend: &BackendState, account: Uuid, skin: &[u8]) {
+        let image = image::load_from_memory(skin).ok().filter(Self::is_valid_size);
+        let Some(head) = image.as_ref().and_then(head_of) else {
+            return;
+        };
+        backend.account_info.write().modify(|account_info| {
+            if let Some(account) = account_info.accounts.get_mut(&account) {
+                account.head = Some(head);
+            }
+        });
+    }
+
     pub fn is_valid_size(image: &DynamicImage) -> bool {
         if image.width() != 64 {
             return false;
@@ -185,7 +210,8 @@ impl SkinManager {
     }
 
     fn set_failed(skin_manager: Arc<RwLock<Self>>, skin_url: Arc<str>) {
-        let previous = skin_manager.write().skins_download.insert(skin_url, SkinEntry::Failed);
+        // Forgotten, so the next one to ask for it tries again
+        let previous = skin_manager.write().skins_download.remove(&skin_url);
 
         if let Some(SkinEntry::Loading { frontend_requests, .. }) = previous {
             for (_, frontend_request) in frontend_requests {
@@ -211,7 +237,7 @@ impl SkinManager {
                 Self::set_failed(skin_manager, skin_url);
                 return;
             };
-            let Ok(mut image) = image::load_from_memory(&bytes) else {
+            let Ok(image) = image::load_from_memory(&bytes) else {
                 log::warn!("Image load error for skin from {}", skin_url);
                 Self::set_failed(skin_manager, skin_url);
                 return;
@@ -224,26 +250,13 @@ impl SkinManager {
 
             log::info!("Successfully downloaded skin from {}", skin_url);
 
-            let mut head = image.crop(8, 8, 8, 8);
-            let head_overlay = image.crop(40, 8, 8, 8);
-
-            image::imageops::overlay(&mut head, &head_overlay, 0, 0);
-
-            let mut head_bytes = Vec::new();
-            let mut cursor = Cursor::new(&mut head_bytes);
-            let encoder = image::codecs::png::PngEncoder::new_with_quality(
-                &mut cursor,
-                image::codecs::png::CompressionType::Best,
-                Default::default(),
-            );
-            if head.write_with_encoder(encoder).is_err() {
+            let Some(head_png) = head_of(&image) else {
                 log::warn!("Error creating head for {}", skin_url);
                 Self::set_failed(skin_manager, skin_url);
                 return;
-            }
+            };
 
             let mut skin_manager_guard = skin_manager.write();
-            let head_png = UniqueBytes::new(&head_bytes);
             let skin = skin_manager_guard.create_skin(image.into_rgba8(), &*bytes);
 
             let previous = skin_manager_guard.skins_download.insert(
@@ -483,7 +496,30 @@ fn skin_file_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::skin_file_name;
+    use image::{DynamicImage, Rgba, RgbaImage};
+
+    use super::{head_of, skin_file_name};
+
+    #[test]
+    fn heads_are_the_face_with_its_overlay() {
+        let (face, hat, other) = (Rgba([200, 150, 100, 255]), Rgba([20, 30, 40, 255]), Rgba([255, 0, 255, 255]));
+        for height in [32, 64] {
+            let skin = RgbaImage::from_fn(64, height, |x, y| match (x, y) {
+                (8..16, 8..16) => face,
+                // A brim over the top row
+                (40..48, 8) => hat,
+                (40..48, 9..16) => Rgba([0; 4]),
+                _ => other,
+            });
+            let head = image::load_from_memory(&head_of(&DynamicImage::from(skin)).unwrap())
+                .unwrap()
+                .into_rgba8();
+            assert_eq!(head.dimensions(), (8, 8));
+            for (_, y, pixel) in head.enumerate_pixels() {
+                assert_eq!(*pixel, if y == 0 { hat } else { face });
+            }
+        }
+    }
 
     #[test]
     fn skin_names_stay_in_the_library() {

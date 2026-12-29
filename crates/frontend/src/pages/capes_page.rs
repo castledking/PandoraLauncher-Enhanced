@@ -543,8 +543,7 @@ impl CapesPage {
                 .success()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(cape) = this.saved(&file) {
-                        let account = this.account(cx).map(|account| account.uuid);
-                        elsewhere::wear(cape, account, &this.data.backend_handle, window, cx);
+                        this.wear_in_game(elsewhere::Item::Cape(cape), window, cx);
                     }
                 }))
         };

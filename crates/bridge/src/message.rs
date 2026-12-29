@@ -692,10 +692,17 @@ pub enum MessageToBackend {
     DeleteHytaleServer {
         id: HytaleServerId,
     },
-    /// Starts signing in to Hytale, cancelling a sign-in already under way. How it goes arrives
-    /// as [`MessageToFrontend::HytaleAccountUpdated`].
+    /// Starts linking a Hytale player, cancelling an attempt already under way: through Hytale
+    /// Connect if this build is registered there, otherwise with the last player on this computer
+    /// or a username. How it goes arrives as [`MessageToFrontend::HytaleAccountUpdated`].
     StartHytaleSignIn,
-    /// Stops waiting for a sign-in, leaving whoever was signed in before.
+    /// Links the player in [`HytaleSignIn::Found`](crate::hytale_character::HytaleSignIn::Found).
+    LinkFoundHytalePlayer,
+    /// Looks up a username and links that player.
+    LinkHytaleName {
+        username: Arc<str>,
+    },
+    /// Stops linking, leaving whoever was linked before.
     CancelHytaleSignIn,
     SignOutHytale,
     /// The signed-in player's model, or the default player's when nobody is signed in or skins
@@ -799,6 +806,11 @@ pub enum MessageToBackend {
     FetchCape {
         source: CapeSource,
         result: tokio::sync::oneshot::Sender<Result<CapeFile, CapeFileError>>,
+    },
+    ChangeMinecraftCapes {
+        account: Uuid,
+        change: crate::capes::MinecraftCapesChange,
+        result: tokio::sync::oneshot::Sender<Result<(), crate::capes::MinecraftCapesError>>,
     },
     GetCommunityCapes {
         search: CapeSearch,

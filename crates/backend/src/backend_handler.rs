@@ -2226,6 +2226,8 @@ impl BackendState {
                 self.delete_hytale_server(id);
             },
             MessageToBackend::StartHytaleSignIn => self.start_hytale_sign_in(),
+            MessageToBackend::LinkFoundHytalePlayer => self.link_found_hytale_player(),
+            MessageToBackend::LinkHytaleName { username } => self.link_hytale_name(username),
             MessageToBackend::CancelHytaleSignIn => self.cancel_hytale_sign_in(),
             MessageToBackend::SignOutHytale => {
                 self.sign_out_hytale();
@@ -2732,7 +2734,10 @@ impl BackendState {
                         self.send.send_error(format!("Skin change failed with non-200 status code: {}", status));
                     }
                     return;
-                } else if let Ok(profile) = response.json().await {
+                }
+
+                SkinManager::show_head_of(self, account, &skin);
+                if let Ok(profile) = response.json().await {
                     self.cached_minecraft_profiles
                         .write()
                         .insert(account, CachedMinecraftProfile::new(profile));
@@ -2837,6 +2842,16 @@ impl BackendState {
                 let client = self.http_client_provider.client();
                 tokio::spawn(async move {
                     _ = result.send(crate::cape_sites::fetch(&client, source).await);
+                });
+            },
+            MessageToBackend::ChangeMinecraftCapes {
+                account,
+                change,
+                result,
+            } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    _ = result.send(backend.change_minecraft_capes(account, change).await);
                 });
             },
             MessageToBackend::GetCommunityCapes { search, result } => {
@@ -3565,29 +3580,15 @@ impl BackendState {
         access_token: &MinecraftAccessToken,
         server_id: &str,
     ) -> Result<(), Option<reqwest::StatusCode>> {
-        #[derive(Serialize)]
-        #[serde(rename_all = "camelCase")]
-        struct SessionJoinRequest<'a> {
-            access_token: &'a str,
-            selected_profile: String,
-            server_id: &'a str,
-        }
-
-        let request = SessionJoinRequest {
-            access_token: access_token.secret(),
-            selected_profile: profile.id.to_string(),
-            server_id,
-        };
-        let url = "https://sessionserver.mojang.com/session/minecraft/join";
-        let response = self.http_client_provider.client().post(url).json(&request).send().await;
+        let client = self.http_client_provider.client();
+        let response = session_join_request(&client, profile.id, access_token, server_id).send().await;
         let response = response.map_err(|error| {
             log::error!("Error while making session join request: {error:?}");
             None
         })?;
         let status = response.status();
         if status != reqwest::StatusCode::NO_CONTENT {
-            let body = response.text().await.unwrap_or_default();
-            log::error!("Session join failed with status {status}: {body}");
+            log::error!("Session join failed with status {status}");
             return Err(Some(status));
         }
         Ok(())
@@ -3920,4 +3921,46 @@ async fn send_log_line(
         },
     }
     Ok(())
+}
+
+fn session_join_request(
+    client: &reqwest::Client,
+    profile: Uuid,
+    access_token: &MinecraftAccessToken,
+    server_id: &str,
+) -> reqwest::RequestBuilder {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SessionJoinRequest<'a> {
+        access_token: &'a str,
+        selected_profile: String,
+        server_id: &'a str,
+    }
+
+    let request = SessionJoinRequest {
+        access_token: access_token.secret(),
+        selected_profile: profile.simple().to_string(),
+        server_id,
+    };
+    client.post("https://sessionserver.mojang.com/session/minecraft/join").json(&request)
+}
+
+#[test]
+fn session_join_uses_the_mojang_endpoint_and_an_undashed_profile() {
+    let profile = Uuid::parse_str("12345678-aaaa-4bbb-8ccc-123456789abc").unwrap();
+    let token = MinecraftAccessToken("test-only".into());
+    let request = session_join_request(&reqwest::Client::new(), profile, &token, "challenge-42")
+        .build()
+        .unwrap();
+    assert_eq!(request.method(), reqwest::Method::POST);
+    assert_eq!(request.url().as_str(), "https://sessionserver.mojang.com/session/minecraft/join");
+    let body = request.body().unwrap().as_bytes().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(body).unwrap(),
+        serde_json::json!({
+            "accessToken": "test-only",
+            "selectedProfile": "12345678aaaa4bbb8ccc123456789abc",
+            "serverId": "challenge-42"
+        })
+    );
 }

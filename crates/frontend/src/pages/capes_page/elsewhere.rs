@@ -1,9 +1,12 @@
-//! Capes and ears from other websites, and wearing the capes from here with MinecraftCapes.
+//! Capes and ears from other websites, and wearing items from here with MinecraftCapes.
 
 use std::{path::PathBuf, sync::Arc};
 
 use bridge::{
-    capes::{CapeFileError, CapeSource, NoCapeSource},
+    account::Account,
+    capes::{
+        CapeFileError, CapeSource, MinecraftCapesChange as Change, MinecraftCapesError as WearError, NoCapeSource,
+    },
     handle::BackendHandle,
     message::MessageToBackend,
 };
@@ -17,14 +20,20 @@ use gpui_component::{
     spinner::Spinner,
     v_flex,
 };
-use uuid::Uuid;
+use image::RgbaImage;
 
-use super::{Added, CapesPage, dialogs::buttons};
+use super::{
+    Added, CapesPage,
+    dialogs::{buttons, confirm},
+};
 use crate::{
     cape::{Cape, CapePreview, VIEW_SIZE},
-    cape_library::{self, FoundCape, FoundEars, SavedCape},
-    component::cape_view::CapeView,
+    cape_library::{self, FoundCape, FoundEars, SavedCape, SavedEars},
+    component::{cape_view::CapeView, ears_view::EarsView},
+    ears,
+    entity::account::AccountExt,
     icon::PandoraIcon,
+    interface_config::InterfaceConfig,
     minecraft_capes::{self, Upload},
     pages::skin_editor_page,
     ui::PageType,
@@ -161,7 +170,7 @@ impl Render for ImportDialog {
 }
 
 /// What a player wears on MinecraftCapes.
-pub(super) enum WornThere {
+enum WornThere {
     Loading,
     Nothing,
     Shown(AnyView),
@@ -169,142 +178,258 @@ pub(super) enum WornThere {
     Unknown,
 }
 
-impl WornThere {
-    /// Shows it as large as this, or says that there's nothing.
-    pub fn render(&self, (width, height): (u32, u32), nothing: &'static str, cx: &App) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let (view, label) = match self {
-            Self::Loading => (Some(Spinner::new().into_any_element()), t::capes::wear::now()),
-            Self::Shown(view) => (Some(view.clone().into_any_element()), t::capes::wear::now()),
-            Self::Nothing => (None, nothing),
-            Self::Unknown => (None, t::capes::wear::unknown()),
-        };
-        let (width, height) = (px(width as f32), px(height as f32));
-        v_flex()
-            .flex_shrink_0()
-            .w(width + px(24.0))
-            .gap_2()
-            .items_center()
-            .child(h_flex().justify_center().w(width).h(height).bg(theme.muted).children(view))
-            .child(div().text_xs().text_center().text_color(theme.muted_foreground).child(label))
-    }
-}
-
-/// Something to do for wearing what's from here there.
-pub(super) fn step(button: Button, note: &'static str, cx: &App) -> Div {
+fn texture_preview(view: &AnyView, (width, height): (u32, u32), label: &'static str, cx: &App) -> Div {
+    let theme = cx.theme();
+    let (width, height) = (px(width as f32), px(height as f32));
     v_flex()
-        .gap_1()
-        .child(h_flex().child(button.small()))
-        .child(div().text_xs().text_color(cx.theme().muted_foreground).child(note))
+        .flex_shrink_0()
+        .w(width)
+        .gap_2()
+        .items_center()
+        .child(h_flex().justify_center().w(width).h(height).bg(theme.muted).child(view.clone()))
+        .child(div().text_xs().text_center().text_color(theme.muted_foreground).child(label))
 }
 
-pub(super) fn get_mod(cx: &App) -> Div {
-    let button = Button::new("get-minecraft-capes")
-        .label(t::capes::wear::get_mod())
-        .icon(PandoraIcon::Download)
-        .on_click(|_, window, cx| {
-            window.close_dialog(cx);
-            let page = PageType::ModrinthProject {
-                project_id: minecraft_capes::MOD.into(),
-                project_title: minecraft_capes::MOD_NAME.into(),
-                install_for: None,
-            };
-            crate::root::switch_page(page, &[PageType::Capes], window, cx);
-        });
-    step(button, t::capes::wear::get_mod_note(), cx)
+fn cape_view(preview: Arc<CapePreview>, cx: &mut App) -> AnyView {
+    let view = CapeView::new(preview, cx);
+    view.update(cx, |view, cx| view.play(true, cx));
+    view.into()
 }
 
-/// Takes a cape to MinecraftCapes, which is what shows it in game.
+pub(super) enum Item<'a> {
+    Cape(&'a SavedCape),
+    Ears(&'a SavedEars, Arc<RgbaImage>),
+}
+
 struct WearDialog {
+    page: WeakEntity<CapesPage>,
+    account: Option<Account>,
     name: SharedString,
-    folder: Arc<std::path::Path>,
+    ears: bool,
     has_overlay: bool,
-    /// What there is to upload, once it's been made.
-    upload: Option<Arc<Upload>>,
+    reduced: bool,
+    upload: Option<Upload>,
     saving: bool,
+    sending: bool,
+    error: Option<&'static str>,
+    selected: AnyView,
     worn: WornThere,
     _making: Task<()>,
     _asking: Task<()>,
 }
 
-pub(super) fn wear(
-    cape: &SavedCape,
-    account: Option<Uuid>,
-    backend: &BackendHandle,
-    window: &mut Window,
-    cx: &mut Context<CapesPage>,
-) {
-    let name = SharedString::from(cape.name().to_owned());
-    let title = SharedString::from(t::capes::wear::title(&name));
-    let (png, folder) = (cape.png.clone(), cape_library::folder(cx));
-    let worn = account.map(|account| {
-        let (result, worn) = tokio::sync::oneshot::channel();
-        backend.send(MessageToBackend::FetchCape {
-            source: CapeSource::MinecraftCapes(account.simple().to_string().into()),
-            result,
+impl CapesPage {
+    pub(super) fn wear_in_game(&self, item: Item<'_>, window: &mut Window, cx: &mut Context<Self>) {
+        let (name, has_overlay, face, reduced, selected, making) = match item {
+            Item::Cape(cape) => {
+                let png = cape.png.clone();
+                let making = cx
+                    .background_executor()
+                    .spawn(async move { Cape::read(&png).map(|cape| Upload::new(&cape)) });
+                (
+                    cape.name(),
+                    cape.preview.has_overlay(),
+                    None,
+                    false,
+                    cape_view(cape.preview.clone(), cx),
+                    making,
+                )
+            },
+            Item::Ears(ears, face) => {
+                let picture = ears.preview.clone();
+                let reduced = picture.width() > ears::WIDTH;
+                let making = cx.background_executor().spawn(async move { Some(Upload::ears(&picture)) });
+                let selected = EarsView::new(ears.preview.clone(), face.clone(), cx);
+                (ears.name(), false, Some(face), reduced, selected.into(), making)
+            },
+        };
+        let ears = face.is_some();
+        let title = SharedString::from(t::capes::wear::title(name));
+        let page = cx.weak_entity();
+        let account = self.account(cx);
+        let worn = account.as_ref().map(|account| {
+            let (result, worn) = tokio::sync::oneshot::channel();
+            let source = CapeSource::MinecraftCapes(account.uuid.simple().to_string().into());
+            self.data.backend_handle.send(MessageToBackend::FetchCape {
+                source: if ears { source.ears() } else { source },
+                result,
+            });
+            worn
         });
-        worn
-    });
-    let dialog = cx.new(|cx| WearDialog {
-        name,
-        folder,
-        has_overlay: cape.preview.has_overlay(),
-        upload: None,
-        saving: false,
-        worn: if worn.is_some() {
-            WornThere::Loading
-        } else {
-            WornThere::Unknown
-        },
-        _making: cx.spawn(async move |this: WeakEntity<WearDialog>, cx| {
-            let made = cx
-                .background_executor()
-                .spawn(async move { Cape::read(&png).map(|cape| Upload::new(&cape)) });
-            let made = made.await;
-            _ = this.update(cx, |this, cx| {
-                this.upload = made.map(Arc::new);
-                cx.notify();
-            });
-        }),
-        _asking: cx.spawn(async move |this: WeakEntity<WearDialog>, cx| {
-            let Some(worn) = worn else {
-                return;
-            };
-            let worn = worn.await.unwrap_or(Err(CapeFileError::Unreachable));
-            let read = cx.background_executor().spawn(async move {
-                let cape = Cape::read(&worn?.contents).ok_or(CapeFileError::Unreachable)?;
-                Ok(Arc::new(CapePreview::new(&cape)))
-            });
-            let read = read.await;
-            _ = this.update(cx, |this, cx| {
-                this.worn = match read {
-                    Ok(cape) => {
-                        let view = CapeView::new(cape, cx);
-                        view.update(cx, |view, cx| view.play(true, cx));
-                        WornThere::Shown(view.into())
-                    },
-                    Err(CapeFileError::NotFound) => WornThere::Nothing,
-                    Err(CapeFileError::Unreachable) => WornThere::Unknown,
+        let dialog = cx.new(|cx| WearDialog {
+            page,
+            account,
+            name: name.to_owned().into(),
+            ears,
+            has_overlay,
+            reduced,
+            selected,
+            upload: None,
+            saving: false,
+            sending: false,
+            error: None,
+            worn: if worn.is_some() {
+                WornThere::Loading
+            } else {
+                WornThere::Unknown
+            },
+            _making: cx.spawn(async move |this: WeakEntity<WearDialog>, cx| {
+                let upload = making.await;
+                _ = this.update(cx, |this, cx| {
+                    if upload.is_none() {
+                        this.error = Some(t::capes::wear::prepare_failed());
+                    }
+                    this.upload = upload;
+                    cx.notify();
+                });
+            }),
+            _asking: cx.spawn(async move |this: WeakEntity<WearDialog>, cx| {
+                let Some(worn) = worn else { return };
+                let worn = worn.await.unwrap_or(Err(CapeFileError::Unreachable));
+                let view = if let Some(face) = face {
+                    let read = worn.and_then(|worn| ears::read(&worn.contents).ok_or(CapeFileError::Unreachable));
+                    read.map(|ears| cx.update(|cx| EarsView::new(Arc::new(ears), face, cx).into()))
+                } else {
+                    let read = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let cape = Cape::read(&worn?.contents).ok_or(CapeFileError::Unreachable)?;
+                            Ok(Arc::new(CapePreview::new(&cape)))
+                        })
+                        .await;
+                    read.map(|cape| cx.update(|cx| cape_view(cape, cx)))
                 };
-                cx.notify();
-            });
-        }),
-    });
-    window.open_dialog(cx, move |this, _, _| {
-        this.title(title.clone()).w(px(520.0)).child(dialog.clone()).on_ok(|_, _, _| false)
-    });
+                _ = this.update(cx, |this, cx| {
+                    this.worn = match view {
+                        Ok(view) => WornThere::Shown(view),
+                        Err(CapeFileError::NotFound) => WornThere::Nothing,
+                        Err(CapeFileError::Unreachable) => WornThere::Unknown,
+                    };
+                    cx.notify();
+                });
+            }),
+        });
+        window.open_dialog(cx, move |this, _, cx| {
+            let busy = dialog.read(cx).sending;
+            this.title(title.clone())
+                .w(px(520.0))
+                .child(dialog.clone())
+                .close_button(!busy)
+                .keyboard(!busy)
+                .overlay_closable(!busy)
+                .on_ok(|_, _, _| false)
+        });
+    }
 }
 
 impl WearDialog {
-    /// Saves what there is to upload, and shows where it is.
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(upload) = self.upload.clone() else {
+    fn change(&mut self, remove: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sending {
+            return;
+        }
+        let Some(account) = self.account.as_ref().map(|account| account.uuid) else {
             return;
         };
-        let (folder, name) = (self.folder.clone(), self.name.clone());
+        let Ok(Some(backend)) = self.page.read_with(cx, |page, cx| {
+            page.account(cx)
+                .filter(|current| current.uuid == account)
+                .map(|_| page.data.backend_handle.clone())
+        }) else {
+            self.error = Some(t::capes::wear::switched());
+            cx.notify();
+            return;
+        };
+        let change = if remove {
+            if self.ears {
+                Change::RemoveEars
+            } else {
+                Change::RemoveCape
+            }
+        } else {
+            let Some(upload) = &self.upload else { return };
+            if self.ears {
+                Change::Ears(upload.file.clone())
+            } else if upload.extension == "gif" {
+                Change::AnimatedCape(upload.file.clone())
+            } else {
+                Change::Cape(upload.file.clone())
+            }
+        };
+        self.sending = true;
+        self.error = None;
+        cx.notify();
+        let (result, answer) = tokio::sync::oneshot::channel();
+        backend.send(MessageToBackend::ChangeMinecraftCapes {
+            account,
+            change,
+            result,
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = answer.await.unwrap_or(Err(WearError::Unreachable));
+            _ = this.update_in(cx, |this, window, cx| {
+                this.sending = false;
+                cx.notify();
+                match answer {
+                    Ok(()) => {
+                        window.close_dialog(cx);
+                        let message = match (remove, this.ears) {
+                            (true, true) => t::capes::wear::removed_ears().to_owned(),
+                            (true, false) => t::capes::wear::removed_cape().to_owned(),
+                            (false, _) => t::capes::wear::applied(&this.name),
+                        };
+                        window.push_notification(Notification::success(message), cx);
+                    },
+                    Err(WearError::NeedsLogin) => {
+                        this.error = Some(t::capes::wear::needs_login());
+                        _ = this.page.update(cx, |page, cx| page.log_in(account, window, cx));
+                    },
+                    Err(error) => {
+                        this.error = Some(match error {
+                            WearError::Verification => t::capes::wear::verification(),
+                            WearError::Refused => t::capes::wear::refused(),
+                            WearError::RateLimited => t::capes::wear::rate_limited(),
+                            _ => t::capes::wear::unreachable(),
+                        })
+                    },
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_removal(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = &self.account else { return };
+        let username = account.username(InterfaceConfig::get(cx).hide_usernames);
+        let question = if self.ears {
+            t::capes::wear::confirm_ears(&username)
+        } else {
+            t::capes::wear::confirm_cape(&username)
+        };
+        let dialog = cx.weak_entity();
+        confirm(
+            question.into(),
+            t::capes::wear::keep_local(),
+            t::capes::wear::remove(),
+            window,
+            cx,
+            move |window, cx| {
+                _ = dialog.update(cx, |this, cx| this.change(true, window, cx));
+            },
+        );
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(upload) = &self.upload else { return };
+        let (file, extension) = (upload.file.clone(), upload.extension);
+        let folder = if self.ears {
+            cape_library::ears_folder(cx)
+        } else {
+            cape_library::folder(cx)
+        };
+        let name = self.name.clone();
         let saved = cx
             .background_executor()
-            .spawn(async move { cape_library::save_upload(&folder, &name, &upload.file, upload.extension) });
+            .spawn(async move { cape_library::save_upload(&folder, &name, &file, extension) });
         self.saving = true;
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
@@ -328,34 +453,111 @@ impl WearDialog {
 impl Render for WearDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
+        let (note, size, nothing, apply, remove) = if self.ears {
+            (
+                t::capes::ears::wear_note(),
+                ears::VIEW_SIZE,
+                t::capes::ears::nothing(),
+                t::capes::wear::apply_ears(),
+                t::capes::wear::remove_ears(),
+            )
+        } else {
+            (
+                t::capes::wear::note(),
+                VIEW_SIZE,
+                t::capes::wear::nothing(),
+                t::capes::wear::apply_cape(),
+                t::capes::wear::remove_cape(),
+            )
+        };
+        let selected = texture_preview(&self.selected, size, t::capes::wear::selected(), cx);
+        let current = match &self.worn {
+            WornThere::Shown(view) => Some(texture_preview(view, size, t::capes::wear::now(), cx)),
+            _ => None,
+        };
+        let direct = if let Some(account) = &self.account {
+            let username = account.username(InterfaceConfig::get(cx).hide_usernames);
+            let apply = Button::new("apply-minecraft-capes")
+                .label(apply)
+                .icon(PandoraIcon::Upload)
+                .success()
+                .disabled(self.sending || self.upload.is_none())
+                .on_click(cx.listener(|this, _, window, cx| this.change(false, window, cx)));
+            let remove = Button::new("remove-minecraft-capes")
+                .label(remove)
+                .small()
+                .ghost()
+                .disabled(self.sending)
+                .on_click(cx.listener(|this, _, window, cx| this.confirm_removal(window, cx)));
+            let status = match self.worn {
+                WornThere::Nothing => Some(nothing),
+                WornThere::Unknown => Some(t::capes::wear::unknown()),
+                _ => None,
+            };
+            v_flex()
+                .gap_2()
+                .child(t::capes::wear::account(&username))
+                .children(status.map(|label| div().text_xs().text_color(muted).child(label)))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .child(apply)
+                        .when(!matches!(self.worn, WornThere::Nothing | WornThere::Loading), |row| row.child(remove))
+                        .when(self.sending || matches!(self.worn, WornThere::Loading), |row| row.child(Spinner::new())),
+                )
+        } else {
+            v_flex().child(t::capes::wear::offline())
+        };
+        let notes = [
+            self.has_overlay.then(t::capes::wear::overlay),
+            self.upload.as_ref().is_some_and(|upload| upload.is_faster).then(t::capes::wear::faster),
+            self.reduced.then(t::capes::wear::reduced),
+        ];
+        let get_mod = Button::new("get-minecraft-capes")
+            .small()
+            .label(t::capes::wear::get_mod())
+            .icon(PandoraIcon::Download)
+            .disabled(self.sending)
+            .tooltip(t::capes::wear::get_mod_note())
+            .on_click(|_, window, cx| {
+                window.close_dialog(cx);
+                let page = PageType::ModrinthProject {
+                    project_id: minecraft_capes::MOD.into(),
+                    project_title: minecraft_capes::MOD_NAME.into(),
+                    install_for: None,
+                };
+                crate::root::switch_page(page, &[PageType::Capes], window, cx);
+            });
         let save = Button::new("save-upload")
+            .small()
             .label(t::capes::wear::save())
             .icon(PandoraIcon::File)
+            .tooltip(t::capes::wear::save_note())
             .loading(self.saving)
             .disabled(self.saving || self.upload.is_none())
             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx)));
-        let upload = Button::new("open-upload-page")
+        let website = Button::new("open-upload-page")
+            .small()
             .label(t::capes::wear::upload())
             .icon(PandoraIcon::ExternalLink)
+            .tooltip(t::capes::wear::upload_note())
             .on_click(|_, _, cx| cx.open_url(minecraft_capes::UPLOAD_PAGE));
-        let worn = self.worn.render(VIEW_SIZE, t::capes::wear::nothing(), cx);
-        let is_faster = self.upload.as_ref().is_some_and(|upload| upload.is_faster);
-        let notes = [
-            self.has_overlay.then(t::capes::wear::overlay),
-            is_faster.then(t::capes::wear::faster),
-        ];
-
-        v_flex().gap_4().text_sm().child(t::capes::wear::note()).child(
-            h_flex().gap_4().items_start().child(worn).child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap_3()
-                    .child(get_mod(cx))
-                    .child(step(save, t::capes::wear::save_note(), cx))
-                    .children(notes.into_iter().flatten().map(|note| div().text_xs().text_color(muted).child(note)))
-                    .child(step(upload, t::capes::wear::upload_note(), cx)),
-            ),
-        )
+        v_flex()
+            .gap_4()
+            .text_sm()
+            .child(note)
+            .child(
+                h_flex().gap_4().items_start().children(current).child(selected).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_2()
+                        .child(direct)
+                        .children(notes.into_iter().flatten().map(|note| div().text_xs().text_color(muted).child(note)))
+                        .children(self.error.map(|error| div().text_color(cx.theme().danger).child(error))),
+                ),
+            )
+            .child(h_flex().gap_2().flex_wrap().child(get_mod).child(save).child(website))
     }
 }

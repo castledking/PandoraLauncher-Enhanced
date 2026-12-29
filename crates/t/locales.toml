@@ -6580,7 +6580,51 @@ en = "Wear in game"
 [capes.wear.title]
 en = "Wear ${name: &str} in game"
 [capes.wear.note]
-en = "The MinecraftCapes mod shows your cape to everyone else who has the mod, on any server. You upload the cape on their website."
+en = "Players with the MinecraftCapes mod can see your cape on any server."
+[capes.wear.account]
+en = "Apply to ${name: &str} on MinecraftCapes?"
+[capes.wear.selected]
+en = "Selected"
+[capes.wear.needs_login]
+en = "Sign in to Minecraft, then try again."
+[capes.wear.offline]
+en = "Select a signed-in Minecraft account to upload here, or save the file and upload it on the website."
+[capes.wear.apply_cape]
+en = "Apply cape"
+[capes.wear.apply_ears]
+en = "Apply ears"
+[capes.wear.remove_cape]
+en = "Remove cape"
+[capes.wear.remove_ears]
+en = "Remove ears"
+[capes.wear.remove]
+en = "Remove"
+[capes.wear.confirm_cape]
+en = "Remove ${name: &str}'s cape?"
+[capes.wear.confirm_ears]
+en = "Remove ${name: &str}'s ears?"
+[capes.wear.keep_local]
+en = "This removes what you wear on MinecraftCapes. Your saved files stay in Pandora."
+[capes.wear.applied]
+en = "Applied ${name: &str} on MinecraftCapes"
+[capes.wear.removed_cape]
+en = "Removed your cape from MinecraftCapes"
+[capes.wear.removed_ears]
+en = "Removed your ears from MinecraftCapes"
+[capes.wear.switched]
+en = "The selected account changed. Reopen this dialog to use the new account."
+[capes.wear.prepare_failed]
+en = "Pandora couldn't prepare this file for upload."
+[capes.wear.verification]
+en = "MinecraftCapes couldn't verify your account. Try again or use the website."
+[capes.wear.refused]
+en = "MinecraftCapes declined this change. Check the upload requirements on the website."
+[capes.wear.rate_limited]
+en = "Too many requests. Wait a little before trying again."
+[capes.wear.unreachable]
+en = "Couldn't confirm the change. Check your connection and MinecraftCapes profile before retrying."
+[capes.wear.reduced]
+en = "Pandora will resize the upload to 14×7 pixels. Your original stays the same."
 [capes.wear.get_mod]
 en = "Get the mod"
 [capes.wear.get_mod_note]
@@ -6602,7 +6646,7 @@ en = "Worn there now"
 [capes.wear.nothing]
 en = "Nothing worn there yet"
 [capes.wear.unknown]
-en = "Can't tell what you wear there"
+en = "Couldn't load your current look."
 [capes.ears.title]
 en = "Ears"
 [capes.ears.empty]
@@ -6626,15 +6670,7 @@ en = "Give a player's name to get the ears they wear on MinecraftCapes, or paste
 [capes.ears.web_not_found]
 en = "There are no ears there"
 [capes.ears.wear_note]
-en = "The MinecraftCapes mod shows your ears to everyone else who has the mod, on any server. You upload them on their website."
-[capes.ears.file]
-en = "Show the file"
-[capes.ears.file_note]
-en = "It's already saved the way MinecraftCapes needs it."
-[capes.ears.site]
-en = "Open MinecraftCapes"
-[capes.ears.site_note]
-en = "Log in there with the Minecraft account you play with, choose to upload ears, and pick the file."
+en = "Players with the MinecraftCapes mod can see your ears on any server."
 [capes.ears.nothing]
 en = "No ears worn there yet"
 [capes.ears.new]
@@ -7605,18 +7641,28 @@ en = "Expand game section"
 [workspace.collapse_section]
 en = "Collapse game section"
 
-[hytale.account.sign_in]
-en = "Sign in to Hytale"
-[hytale.account.signed_in_as]
-en = "Signed in as ${name: &str}"
-[hytale.account.sign_out]
-en = "Sign out"
+[hytale.account.add]
+en = "Add Hytale player"
+[hytale.account.linked]
+en = "Hytale player: ${name: &str}"
+[hytale.account.remove]
+en = "Remove player"
 [hytale.account.starting]
-en = "Preparing sign-in…"
-[hytale.account.unavailable]
-en = "Not available yet"
-[hytale.account.unavailable_desc]
-en = "Hytale accounts can’t be linked to Pandora yet. The official launcher signs you in when you play, and everything else here works without an account."
+en = "Looking for your player…"
+[hytale.account.is_this_you]
+en = "Is this you?"
+[hytale.account.found_desc]
+en = "Last to play Hytale on this computer, according to the game’s log. Your Hytale sign-in isn’t read."
+[hytale.account.confirm]
+en = "Yes, that’s me"
+[hytale.account.other_name]
+en = "Use another name"
+[hytale.account.enter_name]
+en = "Enter your Hytale username to show your character in Quickplay."
+[hytale.account.name_placeholder]
+en = "Hytale username"
+[hytale.account.add_name]
+en = "Add player"
 [hytale.account.browser]
 en = "Continue with Hytale"
 [hytale.account.waiting]
@@ -7628,7 +7674,7 @@ en = "Sign-in didn’t finish"
 [hytale.account.try_again]
 en = "Try again"
 [hytale.account.privacy]
-en = "Pandora saves your player name, ID and cached appearance on this device. Quickplay sends the player ID to PlayerDB for your skin unless skins are hidden. Sign-in tokens are discarded."
+en = "Pandora saves the player’s name, ID and look on this computer. The skin comes from PlayerDB, a public lookup service, which is sent the player ID, or the name you type. Playing still signs you in through the official launcher."
 
 [hytale.client.empty_title]
 en = "Hytale isn’t installed yet"

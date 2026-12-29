@@ -71,6 +71,24 @@ pub enum CapesError {
 
 pub type CapesResult<T> = tokio::sync::oneshot::Sender<Result<T, CapesError>>;
 
+/// A change to the selected player's MinecraftCapes profile. No account tokens cross the bridge.
+pub enum MinecraftCapesChange {
+    Cape(UniqueBytes),
+    AnimatedCape(UniqueBytes),
+    Ears(UniqueBytes),
+    RemoveCape,
+    RemoveEars,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MinecraftCapesError {
+    NeedsLogin,
+    Verification,
+    Refused,
+    RateLimited,
+    Unreachable,
+}
+
 /// Something on the web that a cape can be imported from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CapeSource {

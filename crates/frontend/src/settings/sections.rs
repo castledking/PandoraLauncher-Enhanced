@@ -40,6 +40,7 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
         game_output,
         reuse_game_output,
         show_quickplay,
+        show_instance_quickplay,
     ] = appearance::window_items(window, cx);
     let [
         animated,
@@ -98,6 +99,7 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
                     None,
                     [
                         show_quickplay,
+                        show_instance_quickplay,
                         show_skin,
                         skin_animation.shown_if(|_, interface| interface.show_quickplay_skin),
                     ],

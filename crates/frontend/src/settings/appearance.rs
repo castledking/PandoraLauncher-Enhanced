@@ -253,7 +253,7 @@ pub(super) fn hyprland_popout_item() -> Option<SettingItem> {
     })
 }
 
-pub(super) fn window_items(window: &mut Window, cx: &mut App) -> [SettingItem; 9] {
+pub(super) fn window_items(window: &mut Window, cx: &mut App) -> [SettingItem; 10] {
     [
         SettingItem {
             title: t::settings::appearance::window::settings_descriptions,
@@ -322,6 +322,15 @@ pub(super) fn window_items(window: &mut Window, cx: &mut App) -> [SettingItem; 9
             title: t::settings::general::general::show_quickplay_page,
             description: t::settings::general::general::show_quickplay_page_desc,
             widget: SettingItemWidget::Switch(|cfg| cfg.show_quickplay_page, |cfg, val| cfg.show_quickplay_page = val),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::general::general::show_instance_quickplay,
+            description: t::settings::general::general::show_instance_quickplay_desc,
+            widget: SettingItemWidget::Switch(
+                |cfg| cfg.show_instance_quickplay,
+                |cfg, val| cfg.show_instance_quickplay = val,
+            ),
             ..Default::default()
         },
     ]

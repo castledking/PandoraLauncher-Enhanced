@@ -41,15 +41,8 @@ impl InstancePage {
     pub fn new(instance_id: InstanceID, data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let instance = data.instances.read(cx).entries.get(&instance_id).unwrap().clone();
 
-        let instance_subpage = InterfaceConfig::get(cx).instance_subpage;
-        let subpage = instance_subpage.create(&instance, data, data.backend_handle.clone(), window, cx);
-
-        let subpage = subpage.unwrap_or_else(|| {
-            InterfaceConfig::get_mut(cx).instance_subpage = InstanceSubpageType::Quickplay;
-            InstanceSubpageType::Quickplay
-                .create(&instance, data, data.backend_handle.clone(), window, cx)
-                .unwrap()
-        });
+        let tab = InstanceSubpageType::selected(&instance, cx);
+        let subpage = tab.create(&instance, data, data.backend_handle.clone(), window, cx).unwrap();
 
         Self {
             data: data.clone(),
@@ -178,17 +171,11 @@ impl Page for InstancePage {
 
 impl Render for InstancePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let instance_subpage = InterfaceConfig::get(cx).instance_subpage;
-        if instance_subpage != self.subpage.page_type() {
-            let subpage =
-                instance_subpage.create(&self.instance, &self.data, self.data.backend_handle.clone(), window, cx);
-
-            self.subpage = subpage.unwrap_or_else(|| {
-                InterfaceConfig::get_mut(cx).instance_subpage = InstanceSubpageType::Quickplay;
-                InstanceSubpageType::Quickplay
-                    .create(&self.instance, &self.data, self.data.backend_handle.clone(), window, cx)
-                    .unwrap()
-            });
+        let tab = InstanceSubpageType::selected(&self.instance, cx);
+        if tab != self.subpage.page_type() {
+            self.subpage = tab
+                .create(&self.instance, &self.data, self.data.backend_handle.clone(), window, cx)
+                .unwrap();
         }
 
         let entry = self.instance.read(cx);
@@ -214,6 +201,9 @@ impl Render for InstancePage {
             InstanceSubpageType::Datapacks,
             InstanceSubpageType::Settings,
         ];
+        if !InterfaceConfig::get(cx).show_instance_quickplay {
+            tabs.retain(|tab| *tab != InstanceSubpageType::Quickplay);
+        }
         if show_live_game_output {
             tabs.push(InstanceSubpageType::LiveGameOutput);
         }
@@ -254,6 +244,26 @@ pub enum InstanceSubpageType {
 }
 
 impl InstanceSubpageType {
+    fn available(self, quickplay: bool, live: bool) -> Self {
+        match self {
+            Self::LiveGameOutput if !live && quickplay => Self::Quickplay,
+            Self::LiveGameOutput if !live => Self::Mods,
+            Self::Quickplay if !quickplay => Self::Mods,
+            _ => self,
+        }
+    }
+
+    fn selected(instance: &Entity<InstanceEntry>, cx: &mut App) -> Self {
+        let config = InterfaceConfig::get(cx);
+        let tab = config
+            .instance_subpage
+            .available(config.show_instance_quickplay, instance.read(cx).live_game_output.is_some());
+        if tab != config.instance_subpage {
+            InterfaceConfig::get_mut(cx).instance_subpage = tab;
+        }
+        tab
+    }
+
     fn label(self) -> &'static str {
         match self {
             InstanceSubpageType::Quickplay => t::instance::quickplay(),
@@ -293,9 +303,9 @@ impl InstanceSubpageType {
             InstanceSubpageType::ResourcePacks => InstanceSubpage::ResourcePacks(cx.new(|cx| {
                 InstanceContentSubpage::new(instance, ContentType::ResourcePacks, data, backend_handle, window, cx)
             })),
-            InstanceSubpageType::Screenshots => InstanceSubpage::Screenshots(cx.new(|cx| {
-                InstanceScreenshotsSubpage::new(instance, data, window, cx)
-            })),
+            InstanceSubpageType::Screenshots => {
+                InstanceSubpage::Screenshots(cx.new(|cx| InstanceScreenshotsSubpage::new(instance, data, window, cx)))
+            },
             InstanceSubpageType::Shaders => InstanceSubpage::Shaders(cx.new(|cx| {
                 InstanceContentSubpage::new(instance, ContentType::Shaders, data, backend_handle, window, cx)
             })),
@@ -356,5 +366,24 @@ impl InstanceSubpage {
             Self::Settings(entity) => entity.into_any_element(),
             Self::LiveGameOutput(entity) => entity.into_any_element(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InstanceSubpageType, InterfaceConfig};
+    #[test]
+    fn hiding_instance_quickplay_keeps_other_tabs_and_the_sidebar_independent() {
+        use InstanceSubpageType::*;
+        let mut config: InterfaceConfig = serde_json::from_str("{}").unwrap();
+        assert!(config.show_instance_quickplay);
+        config.show_instance_quickplay = false;
+        let saved: InterfaceConfig = serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert!(!saved.show_instance_quickplay && saved.show_quickplay_page);
+        assert_eq!(Quickplay.available(false, true), Mods);
+        assert_eq!(LiveGameOutput.available(false, false), Mods);
+        assert_eq!(LiveGameOutput.available(false, true), LiveGameOutput);
+        assert_eq!(LiveGameOutput.available(true, false), Quickplay);
+        assert_eq!(Screenshots.available(false, false), Screenshots);
     }
 }

@@ -128,6 +128,8 @@ pub struct InterfaceConfig {
     pub show_recent_instances: bool,
     #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
     pub show_quickplay_page: bool,
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub show_instance_quickplay: bool,
 
     // Instance management
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -846,6 +848,7 @@ impl Default for InterfaceConfig {
             show_settings_sidebar_icons: true,
             show_recent_instances: true,
             show_quickplay_page: true,
+            show_instance_quickplay: true,
             quick_delete_mods: Default::default(),
             quick_delete_instance: Default::default(),
             quick_delete_skins: Default::default(),

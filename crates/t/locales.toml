@@ -5073,6 +5073,11 @@ en = "Show quickplay page"
 [settings.general.general.show_quickplay_page_desc]
 en = "Show the quickplay page in the sidebar"
 
+[settings.general.general.show_instance_quickplay]
+en = "Show Quickplay in instances"
+[settings.general.general.show_instance_quickplay_desc]
+en = "Show the Quickplay tab when managing a Minecraft instance. The sidebar has its own setting."
+
 [settings.general.privacy]
 en = "Privacy"
 tr = "Gizlilik"

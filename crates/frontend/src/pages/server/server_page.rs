@@ -13,7 +13,10 @@ use crate::{
     entity::{DataEntities, instance::InstanceEntry},
     icon::PandoraIcon,
     pages::{
-        instance::content_subpage::{ContentType, InstanceContentSubpage},
+        instance::{
+            content_subpage::{ContentType, InstanceContentSubpage},
+            logs_subpage::InstanceLogsSubpage,
+        },
         page::Page,
         server::{
             console_subpage::ServerConsoleSubpage, properties_nav::ServerPropertiesNav,
@@ -26,6 +29,7 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ServerTab {
     Console,
+    Logs,
     Content,
     Properties,
     Settings,
@@ -82,6 +86,7 @@ impl Render for ServerContent {
 #[derive(Clone)]
 enum ServerSubpage {
     Console(Entity<ServerConsoleSubpage>),
+    Logs(Entity<InstanceLogsSubpage>),
     Content(Entity<ServerContent>),
     Properties(Entity<ServerPropertiesNav>),
     Settings(Entity<ServerSettingsSubpage>),
@@ -91,6 +96,7 @@ impl ServerSubpage {
     fn tab(&self) -> ServerTab {
         match self {
             ServerSubpage::Console(_) => ServerTab::Console,
+            ServerSubpage::Logs(_) => ServerTab::Logs,
             ServerSubpage::Content(_) => ServerTab::Content,
             ServerSubpage::Properties(_) => ServerTab::Properties,
             ServerSubpage::Settings(_) => ServerTab::Settings,
@@ -100,6 +106,7 @@ impl ServerSubpage {
     fn into_any_element(self) -> AnyElement {
         match self {
             ServerSubpage::Console(entity) => entity.into_any_element(),
+            ServerSubpage::Logs(entity) => entity.into_any_element(),
             ServerSubpage::Content(entity) => entity.into_any_element(),
             ServerSubpage::Properties(entity) => entity.into_any_element(),
             ServerSubpage::Settings(entity) => entity.into_any_element(),
@@ -160,6 +167,9 @@ impl ServerPage {
         match tab {
             ServerTab::Console => {
                 ServerSubpage::Console(cx.new(|cx| ServerConsoleSubpage::new(instance, backend_handle, window, cx)))
+            },
+            ServerTab::Logs => {
+                ServerSubpage::Logs(cx.new(|cx| InstanceLogsSubpage::new(instance, backend_handle, window, cx)))
             },
             ServerTab::Content => {
                 let platform = instance
@@ -348,7 +358,7 @@ impl Render for ServerPage {
             }
         }
 
-        let mut tabs = vec![ServerTab::Console];
+        let mut tabs = vec![ServerTab::Console, ServerTab::Logs];
         if has_content {
             tabs.push(ServerTab::Content);
         }
@@ -370,6 +380,7 @@ impl Render for ServerPage {
             .children(tabs.iter().map(|tab| {
                 let (label, icon) = match tab {
                     ServerTab::Console => (t::server::tab::console(), PandoraIcon::SquareTerminal),
+                    ServerTab::Logs => (t::instance::logs::title(), PandoraIcon::Scroll),
                     ServerTab::Content => match content_type {
                         Some(ContentType::Plugins) if !datapacks => (t::server::plugins(), PandoraIcon::Puzzle),
                         Some(ContentType::Plugins) => (t::server::plugins_datapacks(), PandoraIcon::Puzzle),

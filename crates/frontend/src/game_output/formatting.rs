@@ -94,6 +94,35 @@ pub fn format_lines_carrying(lines: &Arc<[Arc<str>]>, carry_style: &mut SpanStyl
     }
 }
 
+/// Keep the original log prefix and any ANSI or Minecraft colors in a saved line.
+/// Ranges for severity and search both refer to the visible text after stripping codes.
+pub(crate) fn saved_line(line: Arc<str>, carry: &mut SpanStyle) -> (Arc<str>, Box<[Span]>) {
+    let (text, spans) = if *carry == SpanStyle::default() && !line.contains([ESC, SECTION]) {
+        (line, Box::default())
+    } else {
+        let formatted = format_line(&line, carry);
+        if line.contains(SECTION) && !line.contains(ESC) {
+            *carry = SpanStyle::default();
+        }
+        formatted
+    };
+    let Some(prefix) = bridge::game_output::log_prefix(&text) else {
+        return (text, spans);
+    };
+    let mut spans = spans.into_vec();
+    spans.insert(
+        0,
+        Span {
+            range: prefix.range,
+            style: SpanStyle {
+                color: Some(super::level_color(prefix.level).to_rgb()),
+                ..Default::default()
+            },
+        },
+    );
+    (text, spans.into_boxed_slice())
+}
+
 fn format_line(line: &str, style: &mut SpanStyle) -> (Arc<str>, Box<[Span]>) {
     let mut out = String::with_capacity(line.len());
     let mut spans: Vec<Span> = Vec::new();
@@ -473,4 +502,22 @@ mod tests {
         let green = readable(rgb(0x55FF55), dark_theme_text).to_rgb();
         assert!((green.g - 1.0).abs() < 0.01 && (green.r - 85.0 / 255.0).abs() < 0.01);
     }
+}
+
+#[test]
+fn saved_logs_keep_original_headers_and_match_game_output_colors() {
+    let mut carry = SpanStyle::default();
+    let (line, spans) = saved_line("[01:02:03] [main/WARN]: §cRed §rplain".into(), &mut carry);
+    assert_eq!(&*line, "[01:02:03] [main/WARN]: Red plain");
+    assert_eq!(&line[spans[0].range.clone()], "WARN");
+    assert_eq!(
+        spans[0].style.color,
+        Some(super::level_color(bridge::game_output::GameOutputLogLevel::Warn).to_rgb())
+    );
+    assert_eq!(&line[spans[1].range.clone()], "Red ");
+    assert_eq!(carry, SpanStyle::default());
+    let (_, spans) = saved_line("\x1b[32mGreen".into(), &mut carry);
+    let (next, more) = saved_line("continued\x1b[0m".into(), &mut carry);
+    assert_eq!(&*next, "continued");
+    assert_eq!(spans[0].style, more[0].style);
 }

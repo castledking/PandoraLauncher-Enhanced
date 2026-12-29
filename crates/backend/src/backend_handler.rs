@@ -1584,7 +1584,7 @@ impl BackendState {
             MessageToBackend::Sleep5s => {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             },
-            MessageToBackend::ReadLog { path, send } => {
+            MessageToBackend::ReadLog { instance, path, send } => {
                 let frontend = self.send.clone();
                 let serial = AtomicOptionSerial::default();
 
@@ -1641,48 +1641,32 @@ impl BackendState {
                     return;
                 }
 
-                let initial_data: Vec<u8> = buffer.into();
-                let file = reader.into_inner();
-                let mut reader = tokio::io::BufReader::new(tokio::fs::File::from_std(file));
-
+                // Replay the gzip probe through the same reader so a line crossing the
+                // buffer boundary keeps all its bytes, including trailing whitespace.
+                let initial_data = buffer.to_vec();
+                let file = tokio::fs::File::from_std(reader.into_inner());
+                let backend = Arc::downgrade(self);
                 tokio::task::spawn(async move {
                     let mut factory = ArcStrFactory::default();
-                    let mut remaining = initial_data.as_slice();
-                    while let Some(index) = memchr::memchr(b'\n', remaining) {
-                        let line = &remaining[..index + 1];
-                        remaining = &remaining[index + 1..];
-
-                        if send_log_line(&line, &send, &mut factory).await.is_err() {
-                            return;
-                        }
-                        frontend.send_with_serial(MessageToFrontend::Refresh, &serial);
-                    }
-
-                    let remaining = remaining.trim_ascii_end();
-                    let remaining_len = remaining.len();
-                    let mut line = initial_data;
-                    if remaining_len == 0 {
-                        line.clear();
-                    } else {
-                        let from = line.len() - remaining_len;
-                        line.copy_within(from.., 0);
-                        line.truncate(remaining_len);
+                    let stream = tokio::io::AsyncReadExt::chain(initial_data.as_slice(), file);
+                    let mut reader = tokio::io::BufReader::new(stream);
+                    let mut line = Vec::new();
+                    let is_running = || {
+                        backend.upgrade().is_some_and(|backend| {
+                            backend.instance_state.read().instances.get(instance)
+                                .is_some_and(|entry| entry.status() != bridge::instance::InstanceStatus::NotRunning)
+                        })
                     };
-
                     loop {
                         tokio::select! {
                             _ = send.closed() => {
                                 return;
                             },
-                            read = reader.read_until('\n' as u8, &mut line) => match read {
-                                Ok(0) => {
-                                    // EOF reached. If this file is being actively written to (e.g. latest.log),
-                                    // then there could be more data
-                                    tokio::time::sleep(Duration::from_millis(250)).await;
-                                },
+                            read = reader.read_until(b'\n', &mut line) => match read {
                                 Ok(_) => {
-                                    if line.last() != Some(&b'\n') {
-                                        // Didn't read the full line, wait a bit and try again
+                                    // While the game is writing, wait for the entire line before redacting it.
+                                    // A stopped game can leave a final line with no newline.
+                                    if line.is_empty() || (line.last() != Some(&b'\n') && is_running()) {
                                         tokio::time::sleep(Duration::from_millis(250)).await;
                                         continue;
                                     }
@@ -1730,16 +1714,17 @@ impl BackendState {
                                 continue;
                             };
 
+                            if !metadata.is_file() {
+                                continue;
+                            }
                             if filename.ends_with(".log.gz") {
                                 total_gzipped_size += metadata.len();
                             } else if !filename.ends_with(".log") {
                                 continue;
                             }
 
-                            let created = metadata.created().unwrap_or(SystemTime::UNIX_EPOCH);
-                            let modified = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-
-                            paths_with_time.push((Arc::from(entry.path()), created.max(modified)));
+                            let modified = metadata.modified().or_else(|_| metadata.created()).unwrap_or(SystemTime::UNIX_EPOCH);
+                            paths_with_time.push((Arc::from(entry.path()), modified));
                         }
 
                         paths_with_time.sort_by_key(|(_, t)| *t);

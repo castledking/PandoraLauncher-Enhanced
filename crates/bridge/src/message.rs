@@ -353,6 +353,7 @@ pub enum MessageToBackend {
     },
     Sleep5s,
     ReadLog {
+        instance: InstanceID,
         path: Arc<Path>,
         send: tokio::sync::mpsc::Sender<Arc<str>>,
     },

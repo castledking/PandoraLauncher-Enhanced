@@ -13,7 +13,13 @@ use gpui_component::{
 use lru::LruCache;
 use rustc_hash::FxBuildHasher;
 
-use crate::icon::PandoraIcon;
+use crate::{
+    game_output::{
+        formatting::{Span, SpanStyle, saved_line},
+        segment_runs,
+    },
+    icon::PandoraIcon,
+};
 
 struct CachedShapedLines {
     item_lines: LruCache<usize, WrappedLines, FxBuildHasher>,
@@ -32,6 +38,7 @@ pub struct ReadonlyTextField {
     font: Font,
     scroll_state: Rc<RefCell<GameOutputScrollState>>,
     pending: Vec<Arc<str>>,
+    ansi_carry: SpanStyle,
     item_state: Option<ReadonlyTextFieldItemState>,
 }
 
@@ -47,6 +54,7 @@ impl Default for ReadonlyTextField {
             },
             scroll_state: Default::default(),
             pending: Vec::new(),
+            ansi_carry: SpanStyle::default(),
             item_state: Some(ReadonlyTextFieldItemState {
                 items: Vec::new(),
                 last_scrolled_item: 0,
@@ -78,6 +86,7 @@ impl ReadonlyTextField {
             return;
         };
         for line in self.pending.drain(..) {
+            let (line, spans) = saved_line(line, &mut self.ansi_carry);
             let mut highlighted_text = None;
 
             if !item_state.search_query.is_empty() {
@@ -88,7 +97,8 @@ impl ReadonlyTextField {
                     // Item doesn't match search query, push skipped item
                     item_state.item_sizes.push(0);
                     item_state.items.push(TextFieldLine {
-                        line: line.clone(),
+                        line,
+                        spans,
                         index: item_state.items.len(),
                         backup_total_lines_while_skipped: 1,
                         total_lines: 0,
@@ -102,7 +112,8 @@ impl ReadonlyTextField {
             item_state.item_sizes.push(1);
             item_state.total_line_count += 1;
             item_state.items.push(TextFieldLine {
-                line: line.clone(),
+                line,
+                spans,
                 index: item_state.items.len(),
                 backup_total_lines_while_skipped: 1,
                 total_lines: 1,
@@ -120,6 +131,7 @@ pub struct ReadonlyTextFieldComponent {
 
 struct TextFieldLine {
     line: Arc<str>,
+    spans: Box<[Span]>,
     index: usize,
     backup_total_lines_while_skipped: usize,
     total_lines: usize,
@@ -154,51 +166,8 @@ impl TextFieldLine {
             let boundaries = line_wrapper.wrap_line(&fragments, wrap_width);
 
             let mut handle_segment = |wrapped_line: SharedString, from, to| {
-                let runs: &[TextRun] = if let Some(highlight_range) = &self.highlighted_text
-                    && highlight_range.start < to
-                    && highlight_range.end > from
-                {
-                    let highlight_start = highlight_range.start.max(from);
-                    let highlight_end = highlight_range.end.min(to);
-
-                    &[
-                        TextRun {
-                            len: highlight_start - from,
-                            font: font.clone(),
-                            color: text_style.color,
-                            background_color: text_style.background_color,
-                            underline: text_style.underline,
-                            strikethrough: text_style.strikethrough,
-                        },
-                        TextRun {
-                            len: highlight_end - highlight_start,
-                            font: font.clone(),
-                            color: gpui::black(),
-                            background_color: Some(gpui::yellow()),
-                            underline: text_style.underline,
-                            strikethrough: text_style.strikethrough,
-                        },
-                        TextRun {
-                            len: to - highlight_end,
-                            font: font.clone(),
-                            color: text_style.color,
-                            background_color: text_style.background_color,
-                            underline: text_style.underline,
-                            strikethrough: text_style.strikethrough,
-                        },
-                    ]
-                } else {
-                    &[TextRun {
-                        len: wrapped_line.len(),
-                        font: font.clone(),
-                        color: text_style.color,
-                        background_color: text_style.background_color,
-                        underline: text_style.underline,
-                        strikethrough: text_style.strikethrough,
-                    }]
-                };
-
-                let shaped = text_system.shape_line(wrapped_line, font_size, runs, None);
+                let runs = segment_runs(from, to, &self.spans, self.highlighted_text.as_ref(), font, text_style);
+                let shaped = text_system.shape_line(wrapped_line, font_size, &runs, None);
                 wrapped.push(shaped);
             };
 

@@ -14,7 +14,7 @@ use std::{
 };
 
 use bridge::{
-    game_output::GameOutputLogLevel,
+    game_output::{GameOutputLogLevel, is_log_clock, parse_log_level},
     instance::InstanceID,
     message::{GameOutputMsg, MessageToFrontend},
     modal_action::{ModalAction, ProgressTrackerFinishType},
@@ -1475,75 +1475,9 @@ fn normalize_pumpkin_line(mut message: GameOutputMsg) -> GameOutputMsg {
     message
 }
 
-/// "13:25:05", or "13:25:05.123" as NeoForge prints it
-fn is_log_clock(text: &str) -> bool {
-    let (clock, fraction) = text.split_once('.').unwrap_or((text, "0"));
-    let bytes = clock.as_bytes();
-    bytes.len() == 8
-        && bytes[2] == b':'
-        && bytes[5] == b':'
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| index == 2 || index == 5 || byte.is_ascii_digit())
-        && !fraction.is_empty()
-        && fraction.bytes().all(|byte| byte.is_ascii_digit())
-}
-
-fn split_server_log_prefix(line: &str) -> Option<(bridge::game_output::GameOutputLogLevel, &str)> {
-    // Up to 1.6: "2011-07-08 13:25:05 [INFO] message", which CraftBukkit prints without the date
-    if line.starts_with(|c: char| c.is_ascii_digit()) {
-        let (time, rest) = line.split_once(" [")?;
-        let clock = time.split_once(' ').map_or(time, |(_, clock)| clock);
-        let (level, rest) = rest.split_once(']')?;
-        return is_log_clock(clock)
-            .then(|| parse_log_level(level))
-            .flatten()
-            .map(|level| (level, rest.strip_prefix(' ').unwrap_or(rest)));
-    }
-
-    let after_bracket = line.strip_prefix('[')?;
-    let (head, rest) = after_bracket.split_once(']')?;
-
-    // Paper and Spigot: "[13:25:05 INFO]: message"
-    if let Some((time, level)) = head.split_once(' ')
-        && is_log_clock(time)
-    {
-        let rest = rest
-            .strip_prefix(": ")
-            .or_else(|| rest.strip_prefix(':'))
-            .or_else(|| rest.strip_prefix(' '))
-            .unwrap_or(rest);
-        return Some((parse_log_level(level)?, rest));
-    }
-
-    // log4j's default, used by vanilla, Fabric and Forge: "[13:25:05] [Server thread/INFO]: message"
-    if is_log_clock(head) {
-        let rest = rest.trim_start().strip_prefix('[')?;
-        let (thread_and_level, rest) = rest.split_once(']')?;
-        let level = thread_and_level.rsplit_once('/').map_or(thread_and_level, |(_, level)| level);
-        let rest = rest
-            .strip_prefix(": ")
-            .or_else(|| rest.strip_prefix(':'))
-            .or_else(|| rest.strip_prefix(' '))
-            .unwrap_or(rest);
-        return Some((parse_log_level(level)?, rest));
-    }
-
-    None
-}
-
-fn parse_log_level(level: &str) -> Option<bridge::game_output::GameOutputLogLevel> {
-    use bridge::game_output::GameOutputLogLevel;
-    Some(match level.trim() {
-        "FATAL" => GameOutputLogLevel::Fatal,
-        "ERROR" | "SEVERE" => GameOutputLogLevel::Error,
-        "WARN" | "WARNING" => GameOutputLogLevel::Warn,
-        "INFO" => GameOutputLogLevel::Info,
-        "DEBUG" => GameOutputLogLevel::Debug,
-        "TRACE" => GameOutputLogLevel::Trace,
-        _ => return None,
-    })
+fn split_server_log_prefix(line: &str) -> Option<(GameOutputLogLevel, &str)> {
+    let prefix = bridge::game_output::log_prefix(line)?;
+    Some((prefix.level, prefix.rest))
 }
 
 pub(crate) fn write_command(stdin: &mut Option<std::io::PipeWriter>, command: &str) -> bool {

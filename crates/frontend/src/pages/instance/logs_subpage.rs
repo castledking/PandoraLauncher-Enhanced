@@ -36,7 +36,7 @@ pub struct InstanceLogsSubpage {
     last_selected_path: Option<Arc<Path>>,
     _read_log_task: Option<Task<()>>,
     _get_log_files_task: Task<()>,
-    _dropdown_change_subscrption: Option<Subscription>,
+    _dropdown_change_subscription: Option<Subscription>,
 }
 
 impl InstanceLogsSubpage {
@@ -59,7 +59,7 @@ impl InstanceLogsSubpage {
             last_selected_path: None,
             _read_log_task: None,
             _get_log_files_task: Task::ready(()),
-            _dropdown_change_subscrption: None,
+            _dropdown_change_subscription: None,
         };
 
         this.get_log_files(window, cx);
@@ -69,6 +69,60 @@ impl InstanceLogsSubpage {
 }
 
 impl InstanceLogsSubpage {
+    fn select_log(&mut self, selected: Option<Arc<Path>>, window: &mut Window, cx: &mut Context<Self>) {
+        if selected == self.last_selected_path {
+            return;
+        }
+        self.last_selected_path = selected.clone();
+
+        if let Some(selected) = selected {
+            let (send, mut recv) = tokio::sync::mpsc::channel::<Arc<str>>(256);
+
+            let text_field = cx.new(move |_| ReadonlyTextField::default());
+
+            let text_field2 = text_field.clone();
+            self._read_log_task = Some(cx.spawn(async move |_, cx| {
+                while let Some(message) = recv.recv().await {
+                    let _ = cx.update_entity(&text_field2, |text_field, _| {
+                        text_field.add(message);
+                    });
+                }
+                let _ = cx.update_entity(&text_field2, |text_field, _| {
+                    text_field.shrink_to_fit();
+                });
+            }));
+
+            self.backend_handle.send(MessageToBackend::ReadLog {
+                instance: self.instance,
+                path: selected.clone(),
+                send,
+            });
+
+            let backend_handle = self.backend_handle.clone();
+            self.log_content = Some(cx.new(move |cx| {
+                ReadonlyTextFieldWithControls::new(
+                    text_field,
+                    Box::new(move |div| {
+                        let backend_handle = backend_handle.clone();
+                        let selected = selected.clone();
+                        div.child(Button::new("upload").label(t::instance::logs::upload::label()).on_click(
+                            move |_, window, cx| {
+                                root::upload_log_file(selected.clone(), &backend_handle, window, cx);
+                            },
+                        ))
+                    }),
+                    window,
+                    cx,
+                )
+            }));
+        } else {
+            self._read_log_task = None;
+            self.log_content = None;
+        }
+
+        cx.notify();
+    }
+
     pub fn get_log_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.no_available_logs = false;
         self.log_content = None;
@@ -76,7 +130,7 @@ impl InstanceLogsSubpage {
         self.clean_old_logs_text = None;
         self.last_selected_path = None;
         self._read_log_task = None;
-        self._dropdown_change_subscrption = None;
+        self._dropdown_change_subscription = None;
 
         let (send, recv) = tokio::sync::oneshot::channel();
         self._get_log_files_task = cx.spawn_in(window, async move |page, cx| {
@@ -85,9 +139,7 @@ impl InstanceLogsSubpage {
                 total_gzipped_size: 0,
             });
             let _ = page.update_in(cx, move |page, window, cx| {
-                if result.paths.is_empty() {
-                    page.no_available_logs = true;
-                } else {
+                if let Some(selected) = latest_log(&result.paths) {
                     let items = result
                         .paths
                         .into_iter()
@@ -99,75 +151,20 @@ impl InstanceLogsSubpage {
                         })
                         .collect();
 
-                    let dropdown = NamedDropdown::create(items, window, cx);
+                    let dropdown = NamedDropdown::create_and_select(items, selected.clone(), window, cx);
+                    page.select_log(Some(selected), window, cx);
 
-                    let _dropdown_change_subscrption = cx.subscribe_in(
+                    let _dropdown_change_subscription = cx.subscribe_in(
                         &dropdown,
                         window,
                         move |page, entity, _: &SelectEvent<NamedDropdown<Arc<Path>>>, window, cx| {
                             let selected = entity.read(cx).selected_value().cloned();
 
-                            if selected == page.last_selected_path {
-                                return;
-                            }
-                            page.last_selected_path = selected.clone();
-
-                            if let Some(selected) = selected {
-                                let (send, mut recv) = tokio::sync::mpsc::channel::<Arc<str>>(256);
-
-                                let text_field = cx.new(move |_| ReadonlyTextField::default());
-
-                                let text_field2 = text_field.clone();
-                                page._read_log_task = Some(cx.spawn(async move |_, cx| {
-                                    while let Some(message) = recv.recv().await {
-                                        let _ = cx.update_entity(&text_field2, |text_field, _| {
-                                            text_field.add(message);
-                                        });
-                                    }
-                                    let _ = cx.update_entity(&text_field2, |text_field, _| {
-                                        text_field.shrink_to_fit();
-                                    });
-                                }));
-
-                                page.backend_handle.send(MessageToBackend::ReadLog {
-                                    path: selected.clone(),
-                                    send,
-                                });
-
-                                let backend_handle = page.backend_handle.clone();
-                                page.log_content = Some(cx.new(move |cx| {
-                                    ReadonlyTextFieldWithControls::new(
-                                        text_field,
-                                        Box::new(move |div| {
-                                            let backend_handle = backend_handle.clone();
-                                            let selected = selected.clone();
-                                            div.child(
-                                                Button::new("upload")
-                                                    .label(t::instance::logs::upload::label())
-                                                    .on_click(move |_, window, cx| {
-                                                        root::upload_log_file(
-                                                            selected.clone(),
-                                                            &backend_handle,
-                                                            window,
-                                                            cx,
-                                                        );
-                                                    }),
-                                            )
-                                        }),
-                                        window,
-                                        cx,
-                                    )
-                                }));
-                            } else {
-                                page._read_log_task = None;
-                                page.log_content = None;
-                            }
-
-                            cx.notify();
+                            page.select_log(selected, window, cx);
                         },
                     );
 
-                    page._dropdown_change_subscrption = Some(_dropdown_change_subscrption);
+                    page._dropdown_change_subscription = Some(_dropdown_change_subscription);
                     page.available_logs = Some(dropdown);
 
                     if result.total_gzipped_size > 0 {
@@ -183,6 +180,8 @@ impl InstanceLogsSubpage {
                         };
                         page.clean_old_logs_text = Some(string.into());
                     }
+                } else {
+                    page.no_available_logs = true;
                 }
                 cx.notify();
             });
@@ -261,5 +260,27 @@ impl Render for InstanceLogsSubpage {
         }
 
         v_flex().p_4().size_full().child(header).child(content)
+    }
+}
+
+/// Minecraft's active log wins over debug files. The backend lists the remaining files newest first.
+fn latest_log(paths: &[Arc<Path>]) -> Option<Arc<Path>> {
+    paths
+        .iter()
+        .find(|path| path.file_name().is_some_and(|name| name.eq_ignore_ascii_case("latest.log")))
+        .or_else(|| paths.first())
+        .cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, Path, latest_log};
+    #[test]
+    fn active_log_then_newest_archive_then_empty() {
+        let files: [Arc<Path>; 3] =
+            ["/logs/debug.log", "/logs/latest.log", "/logs/2026-01-02-1.log.gz"].map(|name| Arc::from(Path::new(name)));
+        assert_eq!(latest_log(&files), Some(files[1].clone()));
+        assert_eq!(latest_log(&files[2..]), Some(files[2].clone()));
+        assert!(latest_log(&[]).is_none());
     }
 }

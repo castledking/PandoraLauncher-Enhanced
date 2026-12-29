@@ -25,10 +25,22 @@ use bridge::{
 use crate::{CloseWindow, entity::instance::InstanceEntry, icon::PandoraIcon};
 
 mod box_chars;
-mod formatting;
+pub(crate) mod formatting;
 
 use box_chars::BoxCell;
 use formatting::{Formatted, Span, SpanStyle};
+
+pub(crate) fn level_color(level: GameOutputLogLevel) -> Hsla {
+    match level {
+        GameOutputLogLevel::Fatal => hsla(0.0, 0.737, 0.418, 1.0),
+        GameOutputLogLevel::Error => hsla(0.0, 0.842, 0.602, 1.0),
+        GameOutputLogLevel::Warn => hsla(24.6 / 360.0, 0.95, 0.531, 1.0),
+        GameOutputLogLevel::Info => hsla(83.7 / 360.0, 0.805, 0.443, 1.0),
+        GameOutputLogLevel::Debug => hsla(258.3 / 360.0, 0.895, 0.663, 1.0),
+        GameOutputLogLevel::Trace => hsla(198.6 / 360.0, 0.887, 0.484, 1.0),
+        GameOutputLogLevel::Other => hsla(0.0, 0.5, 0.5, 1.0),
+    }
+}
 
 struct CachedShapedLogLevels {
     fatal: Arc<ShapedLine>,
@@ -393,56 +405,17 @@ impl GameOutput {
             let font_size = text_style.font_size.to_pixels(window.rem_size());
             let text_system = window.text_system();
 
+            let shape = |level: GameOutputLogLevel| {
+                self.shape_log_level(level.name(), level_color(level), text_system, &text_style, font_size)
+            };
             let levels = CachedShapedLogLevels {
-                fatal: self.shape_log_level(
-                    GameOutputLogLevel::Fatal.name(),
-                    hsla(0.0, 0.737, 0.418, 1.0),
-                    text_system,
-                    &text_style,
-                    font_size,
-                ), // red-700
-                error: self.shape_log_level(
-                    GameOutputLogLevel::Error.name(),
-                    hsla(0.0, 0.842, 0.602, 1.0),
-                    text_system,
-                    &text_style,
-                    font_size,
-                ), // red-500
-                warn: self.shape_log_level(
-                    GameOutputLogLevel::Warn.name(),
-                    hsla(24.6 / 360.0, 0.95, 0.531, 1.0),
-                    text_system,
-                    &text_style,
-                    font_size,
-                ), // orange-500
-                info: self.shape_log_level(
-                    GameOutputLogLevel::Info.name(),
-                    hsla(83.7 / 360.0, 0.805, 0.443, 1.0),
-                    text_system,
-                    &text_style,
-                    font_size,
-                ), // lime-500
-                debug: self.shape_log_level(
-                    GameOutputLogLevel::Debug.name(),
-                    hsla(258.3 / 360.0, 0.895, 0.663, 1.0),
-                    text_system,
-                    &text_style,
-                    font_size,
-                ), // violet-500
-                trace: self.shape_log_level(
-                    GameOutputLogLevel::Trace.name(),
-                    hsla(198.6 / 360.0, 0.887, 0.484, 1.0),
-                    text_system,
-                    &text_style,
-                    font_size,
-                ), // sky-500
-                other: self.shape_log_level(
-                    GameOutputLogLevel::Other.name(),
-                    hsla(0.0, 0.5, 0.5, 1.0),
-                    text_system,
-                    &text_style,
-                    font_size,
-                ),
+                fatal: shape(GameOutputLogLevel::Fatal),
+                error: shape(GameOutputLogLevel::Error),
+                warn: shape(GameOutputLogLevel::Warn),
+                info: shape(GameOutputLogLevel::Info),
+                debug: shape(GameOutputLogLevel::Debug),
+                trace: shape(GameOutputLogLevel::Trace),
+                other: shape(GameOutputLogLevel::Other),
             };
 
             self.level_column_width = levels
@@ -775,7 +748,7 @@ fn collect_box_cells(
 
 /// The runs to shape the stretch `from..to` of a line with: the colours its codes asked for,
 /// with a search match drawn over the top of them.
-fn segment_runs(
+pub(crate) fn segment_runs(
     from: usize,
     to: usize,
     spans: &[Span],

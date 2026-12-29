@@ -598,7 +598,7 @@ dependencies = [
 
 [[package]]
 name = "auth"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "chrono",
  "httparse",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "backend"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "anyhow",
  "auth",
@@ -952,7 +952,7 @@ dependencies = [
 
 [[package]]
 name = "bridge"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "atomic-time",
  "atomic_enum",
@@ -1393,7 +1393,7 @@ dependencies = [
 
 [[package]]
 name = "command"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "directories",
  "junction",
@@ -2622,7 +2622,7 @@ dependencies = [
 
 [[package]]
 name = "frontend"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "anyhow",
  "atomic-time",
@@ -5014,7 +5014,7 @@ dependencies = [
 
 [[package]]
 name = "nbt"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -5907,7 +5907,7 @@ dependencies = [
 
 [[package]]
 name = "pandora_launcher"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "backend",
  "backtrace",
@@ -7349,7 +7349,7 @@ dependencies = [
 
 [[package]]
 name = "schema"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "chrono",
  "enum-map",
@@ -8294,7 +8294,7 @@ dependencies = [
 
 [[package]]
 name = "t"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "indexmap 2.14.0",
  "serde",
@@ -9189,7 +9189,7 @@ dependencies = [
 
 [[package]]
 name = "video"
-version = "5.2.0"
+version = "5.2.1"
 dependencies = [
  "anyhow",
  "gif 0.14.2",

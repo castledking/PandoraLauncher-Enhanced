@@ -40,9 +40,16 @@ pub(super) async fn import_servers(backend: Arc<BackendState>, paths: Vec<Arc<Pa
         overall.set_total(paths.len());
         let mut failures = Vec::new();
         for source in paths {
+            if progress.has_requested_cancel() {
+                break;
+            }
             let label = source.file_name().unwrap_or(source.as_os_str()).to_string_lossy();
             let copy = progress.push_tracker(format!("Importing server {label}").into());
-            let result = import_server(&source, &servers_dir, &copy);
+            let result = import_server(&source, &servers_dir, &copy, &progress);
+            if progress.has_requested_cancel() {
+                copy.set_finished(ProgressTrackerFinishType::Fast);
+                break;
+            }
             copy.set_finished(ProgressTrackerFinishType::from_err(result.is_err()));
             overall.add_count(1);
             if let Err(error) = result {
@@ -62,7 +69,7 @@ pub(super) async fn import_servers(backend: Arc<BackendState>, paths: Vec<Arc<Pa
     }
 }
 
-fn import_server(source: &Path, servers_dir: &Path, progress: &ProgressTracker) -> Result<()> {
+fn import_server(source: &Path, servers_dir: &Path, progress: &ProgressTracker, modal: &ModalAction) -> Result<()> {
     let source = source.canonicalize()?;
     let source_info = fs::read(source.join("server.json")).context("Reading server.json")?;
     let metadata: AtLauncherServer = serde_json::from_slice(&source_info).context("Parsing server.json")?;
@@ -94,6 +101,7 @@ fn import_server(source: &Path, servers_dir: &Path, progress: &ProgressTracker) 
         crate::fs::copy_server_content(&source, &game_dir, &|copied, total| {
             progress.set_total(total as usize);
             progress.set_count(copied as usize);
+            !modal.has_requested_cancel()
         })
         .context("Copying server files")?;
 
@@ -237,8 +245,12 @@ mod tests {
 
         let destination = root.0.join("Pandora/servers");
         let progress = ModalAction::default().push_tracker("Import".into());
-        import_server(&scan.server_paths[0], &destination, &progress).unwrap();
-        import_server(&scan.server_paths[0], &destination, &progress).unwrap();
+        import_server(&scan.server_paths[0], &destination, &progress, &ModalAction::default()).unwrap();
+        import_server(&scan.server_paths[0], &destination, &progress, &ModalAction::default()).unwrap();
+        assert_eq!(fs::read_dir(&destination).unwrap().count(), 2);
+        let cancelled = ModalAction::default();
+        cancelled.request_cancel.cancel();
+        assert!(import_server(&source, &destination, &progress, &cancelled).is_err());
         assert_eq!(fs::read_dir(&destination).unwrap().count(), 2);
         let server_dir = destination.join("Fabric Survival");
         let config: InstanceConfiguration =
@@ -286,7 +298,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, source.join("world")).unwrap();
 
         let progress = ModalAction::default().push_tracker("Import".into());
-        let result = import_server(&source, &destination, &progress).unwrap_err();
+        let result = import_server(&source, &destination, &progress, &ModalAction::default()).unwrap_err();
         assert!(format!("{result:#}").contains("points outside the server folder"));
         assert_eq!(fs::read_dir(&destination).unwrap().count(), 0);
         assert!(source.join("world").is_dir());

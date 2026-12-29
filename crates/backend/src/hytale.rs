@@ -407,6 +407,7 @@ impl BackendState {
                 crate::fs::copy_content_recursive(&files.server_dir, &server_dir, false, &|done, total| {
                     tracker.set_total(total as usize);
                     tracker.set_count(done as usize);
+                    true
                 })?;
                 // A copy rather than a hard link: the official launcher may rewrite its Assets.zip
                 // when it updates, and the server should keep the one it was imported with

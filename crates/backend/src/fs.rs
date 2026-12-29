@@ -333,14 +333,14 @@ pub fn copy_content_recursive(
     from: &Path,
     to: &Path,
     strict: bool,
-    progress: &dyn Fn(u64, u64),
+    progress: &dyn Fn(u64, u64) -> bool,
 ) -> std::io::Result<()> {
     copy_content(from, to, strict, true, progress)
 }
 
 /// Copy a self-contained server. The imported server can update its own files without
 /// writing back to ATLauncher or to another directory through a symlink.
-pub(crate) fn copy_server_content(from: &Path, to: &Path, progress: &dyn Fn(u64, u64)) -> std::io::Result<()> {
+pub(crate) fn copy_server_content(from: &Path, to: &Path, progress: &dyn Fn(u64, u64) -> bool) -> std::io::Result<()> {
     copy_content(from, to, true, false, progress)
 }
 
@@ -349,7 +349,7 @@ fn copy_content(
     to: &Path,
     strict: bool,
     allow_external_links: bool,
-    progress: &dyn Fn(u64, u64),
+    progress: &dyn Fn(u64, u64) -> bool,
 ) -> std::io::Result<()> {
     let from = from.canonicalize()?;
     if !from.is_dir() {
@@ -425,7 +425,10 @@ fn copy_content(
             }
         }
     }
-    (progress)(0, total_bytes);
+    let should_continue = (progress)(0, total_bytes);
+    if !should_continue {
+        return Err(std::io::ErrorKind::Interrupted.into());
+    }
 
     for directory in directories {
         _ = std::fs::create_dir(to.join(directory));
@@ -441,7 +444,10 @@ fn copy_content(
                 }
             },
         }
-        (progress)(copied_bytes, total_bytes);
+        let should_continue = (progress)(copied_bytes, total_bytes);
+        if !should_continue {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
     }
     if strict && copied_bytes != total_bytes {
         return Err(Error::new(
@@ -570,7 +576,7 @@ pub fn rename_with_fallback_across_devices(from: &Path, to: &Path) -> std::io::R
                 _ = std::fs::remove_file(from);
             } else if file_type.is_dir() {
                 std::fs::create_dir(to)?;
-                if let Err(err) = copy_content_recursive(from, to, true, &|_, _| {}) {
+                if let Err(err) = copy_content_recursive(from, to, true, &|_, _| true) {
                     _ = std::fs::remove_dir_all(to);
                     return Err(err);
                 } else {

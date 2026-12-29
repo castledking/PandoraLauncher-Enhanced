@@ -304,6 +304,13 @@ pub fn play(data: &DataEntities, instance: &Instance, window: &mut Window, cx: &
         cx.notify();
         let request = Request::Play {
             instance: id.clone(),
+            home: instance.home.clone(),
+            options: InterfaceConfig::get(cx)
+                .workspace
+                .horizon_play
+                .get(&instance.home)
+                .cloned()
+                .unwrap_or_default(),
             account: account.map(|account| account.uuid),
         };
         Some(state.send(request, game.clone(), cx))

@@ -3,6 +3,7 @@
 pub mod discover;
 mod launcher;
 pub mod list;
+mod options;
 
 use gpui::{prelude::*, *};
 use gpui_component::{

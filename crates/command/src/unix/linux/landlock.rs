@@ -280,7 +280,21 @@ pub fn spawn(
     // Well-behaved temp users land in the sandboxed temp dir above instead.
     let tmp_mask = handled
         & (WRITE_FILE | REMOVE_DIR | REMOVE_FILE | MAKE_DIR | MAKE_REG | MAKE_SOCK | MAKE_FIFO | MAKE_SYM | TRUNCATE);
-    extra_rules.push((PathBuf::from("/tmp"), tmp_mask));
+    if sandbox.private_tmp {
+        // A native client creates these JVMs itself, so there is no java
+        // argv here. JAVA_TOOL_OPTIONS is read by each child VM.
+        let mut options = command
+            .env
+            .get(&crate::PandoraArg::from("JAVA_TOOL_OPTIONS"))
+            .map(|v| v.0.to_os_string())
+            .unwrap_or_default();
+        options.push(" -Djava.io.tmpdir=\"");
+        options.push(&sandbox_tmp);
+        options.push("\"");
+        command.env("JAVA_TOOL_OPTIONS", options);
+    } else {
+        extra_rules.push((PathBuf::from("/tmp"), tmp_mask));
+    }
     extra_rules.push((PathBuf::from("/dev/shm"), tmp_mask | (handled & (READ_FILE | WRITE_FILE))));
 
     for path in DEV_BINDS {
@@ -415,6 +429,46 @@ mod tests {
     const PROBE_ENV: &str = "PANDORA_LANDLOCK_RESOLVED_PROBE";
 
     #[test]
+    fn native_client_children_cannot_read_or_change_a_sibling_in_tmp() {
+        if !available() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("pandora-landlock-child-{}", std::process::id()));
+        let game = root.join("game");
+        let other = root.join("other");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(&other, "original").unwrap();
+        let mut command = PandoraCommand::new("/bin/sh");
+        command.current_dir(&game);
+        command.arg("-c");
+        command.arg(
+            r#"exec /bin/sh -c '
+            test -n "$JAVA_TOOL_OPTIONS" || exit 1
+            echo mine > own || exit 2
+            cat ../other 2>/dev/null && exit 3
+            (echo changed > ../other) 2>/dev/null && exit 4
+            exit 0'
+        "#,
+        );
+        let child = spawn(
+            command,
+            PandoraSandbox {
+                private_tmp: true,
+                allow_read: vec![],
+                allow_write: vec![game.clone().into()],
+                is_jvm: false,
+                grant_network_access: true,
+                sandbox_dir: root.join("scratch").into(),
+            },
+            &mut SpawnContext::default(),
+        )
+        .unwrap();
+        assert!(child.process.wait().unwrap().success());
+        assert_eq!(std::fs::read_to_string(game.join("own")).unwrap(), "mine\n");
+        assert_eq!(std::fs::read_to_string(other).unwrap(), "original");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn resolved_socket_reachable_under_landlock() {
         if std::env::var_os(PROBE_ENV).is_some() {
             // Child mode (re-exec of this test binary under the Landlock
@@ -448,6 +502,7 @@ mod tests {
         let mut child = spawn(
             command,
             PandoraSandbox {
+                private_tmp: false,
                 allow_read: vec![exe.into()],
                 allow_write: vec![],
                 is_jvm: false,
@@ -504,6 +559,7 @@ mod tests {
         let mut child = spawn(
             command,
             PandoraSandbox {
+                private_tmp: false,
                 allow_read: vec![],
                 allow_write: vec![],
                 is_jvm: false,

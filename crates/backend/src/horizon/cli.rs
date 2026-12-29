@@ -32,6 +32,7 @@ const CANCELLED: &str = "Cancelled";
 
 pub struct Horizon {
     pub path: PathBuf,
+    pub java_home: Option<PathBuf>,
     pub action: ModalAction,
 }
 
@@ -63,6 +64,14 @@ struct Authentication {
 impl Horizon {
     fn command<S: AsRef<str>>(&self, args: &[S]) -> Command {
         let mut command = Command::new(&self.path);
+        if self.path.ends_with("skyline")
+            && let Some(home) = self.path.parent()
+        {
+            command.env("SKYLINE_HOME", home);
+        }
+        if let Some(java) = &self.java_home {
+            command.env("HORIZON_JAVA_HOME", java).env("HORIZON_1710_JAVA_HOME", java);
+        }
         command.args(args.iter().map(AsRef::as_ref)).stdin(Stdio::null());
         // What it starts can be stopped along with it then
         #[cfg(unix)]
@@ -251,10 +260,21 @@ impl Horizon {
     }
 
     /// Plays until the game exits. The modal action finishes as soon as the game has started.
-    pub async fn play(&self, args: &[String], account: Option<Uuid>, context: &Context) -> Result<(), String> {
+    pub async fn play(
+        &self,
+        args: &[String],
+        account: Option<Uuid>,
+        context: &Context,
+        guard: Option<(&str, &std::path::Path)>,
+    ) -> Result<(), String> {
         self.ready_account(account).await?;
         let mut met = Vec::new();
         let mut game = loop {
+            // Sign-in and preparation can take minutes. Recheck the wrapper
+            // immediately before each attempt, including a retry after setup.
+            if let Some((id, home)) = guard {
+                self.check_sandbox(id, home).await?;
+            }
             match self.start_game(args, context).await {
                 Ok(game) => break game,
                 Err(error) => self.meet(&error, &mut met, account).await?,
@@ -693,10 +713,12 @@ mod tests {
         let context = Context {
             client: reqwest::Client::new(),
             temp_dir: dir.join("temp").into(),
+            java_home: None,
             send: bridge::handle::create_pair().3,
         };
         let horizon = Horizon {
             path,
+            java_home: None,
             action: ModalAction::default(),
         };
         (dir, horizon, context)
@@ -848,6 +870,56 @@ echo '{"imported":"local-skyline","prepared":false}'"#,
     }
 
     #[cfg(unix)]
+    #[tokio::test]
+    async fn launch_options_refuse_stale_instances_and_preserve_the_external_wrapper() {
+        use bridge::horizon::PlayOptions;
+        let (dir, horizon, _) = fake(
+            r#"
+case "$*" in
+"--json instance list") echo '[{"id":"a","name":"A","home":"/game/a"}]';;
+"--json instance launch -- a") echo '{"instance":"a","wrapper":"nice","env":{"A":"1"},"pre_launch":"","post_exit":""}';;
+*) test "$4" = '--env=A="one two" B="0"' && test "$5" = -- && test "$6" = a || exit 1
+echo '{"instance":"a","wrapper":"nice","env":{"A":"one two","B":"0"},"pre_launch":"","post_exit":""}';;
+esac
+"#,
+        );
+        let home = std::path::Path::new("/game/a");
+        assert!(horizon.launch_settings("a", std::path::Path::new("/elsewhere/a")).await.is_err());
+        let settings = horizon.launch_settings("a", home).await.unwrap();
+        assert_eq!(settings.environment, "A=1");
+        assert!(!settings.sandbox);
+        assert!(horizon.check_sandbox("a", home).await.is_err());
+        let options = PlayOptions::default();
+        let mut stale = settings.clone();
+        stale.environment.clear();
+        assert!(horizon.save_launch_settings("a", home, &stale, "", &options).await.is_err());
+        horizon
+            .save_launch_settings("a", home, &settings, "A=one two\nB=0", &options)
+            .await
+            .unwrap();
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert_eq!(calls.matches("--env=").count(), 1);
+        assert!(!calls.contains("--wrapper="));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skyline_wrapper_always_receives_its_own_home_and_selected_java() {
+        let (dir, mut horizon, _) =
+            fake("printf '%s|%s|%s' \"$SKYLINE_HOME\" \"$HORIZON_JAVA_HOME\" \"$HORIZON_1710_JAVA_HOME\"");
+        let wrapper = dir.join("skyline");
+        std::fs::rename(&horizon.path, &wrapper).unwrap();
+        horizon.path = wrapper;
+        horizon.java_home = Some("/managed java".into());
+        assert_eq!(
+            horizon.query(&["--version"]).await.unwrap(),
+            format!("{}|/managed java|/managed java", dir.display()).as_bytes()
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
     const PLAYER: Uuid = Uuid::from_u128(7);
 
     /// Signed out, unprepared and without Minecraft on the computer, like a new installation.
@@ -898,7 +970,7 @@ esac
             action.request_cancel.cancel();
             code
         });
-        horizon.play(&play_args(), Some(PLAYER), &context).await.unwrap();
+        horizon.play(&play_args(), Some(PLAYER), &context, None).await.unwrap();
         assert_eq!(watch.await.unwrap().as_deref(), Some("ABCD1234"));
         assert!(horizon.action.get_error_message().is_none());
         assert!(dir.join("stopped").exists(), "stopping lets the game close itself");
@@ -927,7 +999,7 @@ esac
     async fn a_need_that_stays_is_an_error_rather_than_a_loop() {
         let (dir, horizon, context) = fake(&NEW_INSTALLATION.replace("; touch prepared", ""));
         std::fs::write(dir.join("signed-in"), "").unwrap();
-        let error = horizon.play(&play_args(), Some(PLAYER), &context).await.unwrap_err();
+        let error = horizon.play(&play_args(), Some(PLAYER), &context, None).await.unwrap_err();
         assert_eq!(error, "nightly-1 is not prepared yet.");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -936,7 +1008,7 @@ esac
     #[tokio::test]
     async fn signing_in_as_someone_else_doesnt_play_as_them() {
         let (dir, horizon, context) = fake(NEW_INSTALLATION);
-        let error = horizon.play(&play_args(), Some(Uuid::from_u128(8)), &context).await.unwrap_err();
+        let error = horizon.play(&play_args(), Some(Uuid::from_u128(8)), &context, None).await.unwrap_err();
         assert!(error.contains("signed in to Horizon as Player"), "{error}");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -948,7 +1020,7 @@ esac
         for done in ["signed-in", "prepared", "crash"] {
             std::fs::write(dir.join(done), "").unwrap();
         }
-        let error = horizon.play(&play_args(), Some(PLAYER), &context).await.unwrap_err();
+        let error = horizon.play(&play_args(), Some(PLAYER), &context, None).await.unwrap_err();
         assert_eq!(error, "Horizon closed unexpectedly. The graphics card was lost.");
         assert!(horizon.action.get_finished_at().is_some(), "it had started");
         std::fs::remove_dir_all(dir).unwrap();
@@ -979,7 +1051,7 @@ esac
             }
             action.request_cancel.cancel();
         });
-        horizon.play(&play_args(), Some(PLAYER), &context).await.unwrap();
+        horizon.play(&play_args(), Some(PLAYER), &context, None).await.unwrap();
         assert!(dir.join("saved").exists(), "it isn't over before the game has closed itself");
         std::fs::remove_dir_all(dir).unwrap();
     }

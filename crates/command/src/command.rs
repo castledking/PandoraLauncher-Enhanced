@@ -230,6 +230,10 @@ pub struct PandoraSandbox {
 
     #[cfg(target_os = "linux")]
     pub sandbox_dir: Arc<Path>,
+    /// A game that launches its own JVMs must direct their temp files to
+    /// its private directory instead of allowing writes across /tmp.
+    #[cfg(target_os = "linux")]
+    pub private_tmp: bool,
     #[cfg(windows)]
     pub name: Arc<OsStr>,
     #[cfg(windows)]

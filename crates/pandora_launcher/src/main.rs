@@ -31,6 +31,8 @@ struct Cli {
     internal_set_traverse_acls: Option<Vec<std::ffi::OsString>>,
 }
 
+#[cfg(target_os = "linux")]
+mod horizon_sandbox;
 pub mod panic;
 
 /// How long a launcher that's restarting into an update waits for the old one to exit.
@@ -42,6 +44,17 @@ const HAND_OVER_WAIT: Duration = Duration::from_secs(10);
 fn main() {
     // SAFETY: nothing else is running yet
     unsafe { bridge::launcher::init() };
+
+    // Horizon starts this as its game wrapper. Never acquire the UI lock
+    // or change the working directory it selected for this instance.
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--horizon-sandbox")) {
+        let code = horizon_sandbox::run(std::env::args_os().skip(2)).unwrap_or_else(|error| {
+            eprintln!("Couldn’t start the Horizon sandbox. {error}");
+            1
+        });
+        std::process::exit(code);
+    }
 
     let restarting = std::env::var_os(bridge::launcher::RESTART_ENV).is_some();
     // SAFETY: nothing else is running yet. Removed so the games we start don't inherit it

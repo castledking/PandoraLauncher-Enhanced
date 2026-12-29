@@ -2,7 +2,10 @@
 //! install registry files ourselves. In particular a native mod can run arbitrary code.
 mod cli;
 mod find;
+mod options;
 mod registry;
+mod skyline;
+pub use skyline::skyline_launcher;
 
 use std::{path::Path, sync::Arc};
 
@@ -17,6 +20,7 @@ use cli::{Horizon, parse};
 
 pub struct Context {
     pub client: reqwest::Client,
+    pub java_home: Option<std::path::PathBuf>,
     pub temp_dir: Arc<Path>,
     pub send: FrontendHandle,
 }
@@ -35,7 +39,10 @@ fn kind_arg(kind: Kind) -> &'static str {
 fn args(request: &Request) -> Result<Vec<String>, String> {
     let owned = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
     Ok(match request {
-        Request::OpenLauncher | Request::SignIn(_) => Vec::new(),
+        Request::OpenLauncher
+        | Request::SignIn(_)
+        | Request::LaunchSettings { .. }
+        | Request::SaveLaunchSettings { .. } => Vec::new(),
         Request::Instances => owned(&["--json", "instance", "list"]),
         Request::CreateInstance { name, version: None } => owned(&["instance", "create", "--", name]),
         Request::CreateInstance { name, version: Some(_) } => owned(&["--json", "instance", "create", "--", name]),
@@ -63,11 +70,17 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
         },
         Request::RenameInstance { id, name } => owned(&["instance", "rename", "--", id, name]),
         Request::DeleteInstance { id, .. } => owned(&["instance", "delete", "--", id]),
-        Request::Play { instance, account } => {
+        Request::Play {
+            instance,
+            account,
+            options,
+            ..
+        } => {
             let mut args = owned(&["play", &format!("--instance={instance}")]);
             if let Some(account) = account {
                 args.push(format!("--account={account}"));
             }
+            args.extend(options::game_args(&options.arguments)?);
             args
         },
         Request::Servers => owned(&["--json", "servers", "list"]),
@@ -196,6 +209,7 @@ async fn respond(
 
     let horizon = Horizon {
         path: find::launcher(chosen)?,
+        java_home: context.java_home.clone(),
         action: modal_action.clone(),
     };
     let arguments = args(&request)?;
@@ -246,7 +260,27 @@ async fn respond(
             let imported = parse::<Imported>(&horizon.query(&arguments).await?)?;
             return Ok(Response::Imported(imported.imported));
         },
-        Request::Play { account, .. } => horizon.play(&arguments, *account, &context).await?,
+        Request::LaunchSettings { id, home } => {
+            return Ok(Response::LaunchSettings(horizon.launch_settings(id, home).await?));
+        },
+        Request::SaveLaunchSettings {
+            id,
+            home,
+            previous,
+            environment,
+            options,
+        } => {
+            horizon.save_launch_settings(id, home, previous, environment, options).await?;
+        },
+        Request::Play {
+            instance,
+            home,
+            options,
+            account,
+        } => {
+            let guard = options.sandbox.then_some((instance.as_str(), home.as_path()));
+            horizon.play(&arguments, *account, &context, guard).await?;
+        },
         Request::Instances => {
             return Ok(Response::Instances {
                 entries: instances(&horizon.query(&arguments).await?)?,
@@ -312,6 +346,8 @@ mod tests {
     fn play_names_the_instance_and_the_account_pandora_shows() {
         let play = |account| Request::Play {
             instance: "my-world".into(),
+            home: "world".into(),
+            options: Default::default(),
             account,
         };
         assert_eq!(args(&play(None)).unwrap(), ["play", "--instance=my-world"]);

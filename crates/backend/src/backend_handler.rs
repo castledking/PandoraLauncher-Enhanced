@@ -2113,7 +2113,25 @@ impl BackendState {
                 modal_action,
                 channel,
             } => {
+                let launcher = crate::horizon::skyline_launcher(launcher);
+                let java_home = if bridge::launcher::flatpak_id().is_some()
+                    && matches!(request, bridge::horizon::Request::Play { .. })
+                    && launcher.as_ref().is_some_and(|path| path.ends_with("skyline"))
+                {
+                    // Like server provisioning, runtime resolution isn't Send.
+                    match self.skyline_java(&modal_action).await {
+                        Ok(home) => Some(home),
+                        Err(error) => {
+                            modal_action.set_finished_with_error(error.as_str().into());
+                            _ = channel.send(Err(error));
+                            return;
+                        },
+                    }
+                } else {
+                    None
+                };
                 let context = crate::horizon::Context {
+                    java_home,
                     client: self.http_client_provider.redirecting(),
                     temp_dir: self.directories.temp_dir.clone(),
                     send: self.send.clone(),

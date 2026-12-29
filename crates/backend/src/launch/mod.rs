@@ -2973,6 +2973,8 @@ impl LaunchContext {
                     grant_network_access: self.configuration.sandbox_network_access,
                     #[cfg(target_os = "linux")]
                     sandbox_dir: self.sandbox_dir.clone(),
+                    #[cfg(target_os = "linux")]
+                    private_tmp: false,
                     #[cfg(windows)]
                     name: Arc::from(OsStr::new("PandoraInstanceSandbox")),
                     #[cfg(windows)]

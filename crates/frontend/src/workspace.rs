@@ -174,6 +174,7 @@ pub struct WorkspaceNavigation {
     pub show_horizon: bool,
     pub horizon_launcher: Option<std::path::PathBuf>,
     pub horizon_target: Option<String>,
+    pub horizon_play: std::collections::BTreeMap<std::path::PathBuf, bridge::horizon::PlayOptions>,
 }
 
 impl Default for WorkspaceNavigation {
@@ -197,6 +198,7 @@ impl Default for WorkspaceNavigation {
             show_horizon: true,
             horizon_launcher: None,
             horizon_target: None,
+            horizon_play: Default::default(),
         }
     }
 }

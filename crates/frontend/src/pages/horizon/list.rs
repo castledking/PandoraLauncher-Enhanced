@@ -469,6 +469,16 @@ fn menu_items(menu: PopupMenu, item: &Item, data: &DataEntities, cx: &App) -> Po
                 let data = data.clone();
                 move |_, window, cx| rename(&instance, &data, window, cx)
             }))
+            .item(
+                PopupMenuItem::new(t::horizon::launch_options())
+                    .icon(PandoraIcon::Settings2)
+                    .disabled(status != InstanceStatus::NotRunning)
+                    .on_click({
+                        let instance = instance.clone();
+                        let data = data.clone();
+                        move |_, window, cx| super::options::open(&data, &instance, window, cx)
+                    }),
+            )
             .when(instance.takes_content() && !data.horizon.read(cx).versions.is_empty(), |menu| {
                 let instance = instance.clone();
                 let data = data.clone();
@@ -536,7 +546,15 @@ fn remove(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
         },
         Item::Server(server) => Request::ForgetServer(server.dir.clone()),
     };
-    horizon::change(data, request, t::horizon::change_error(), false, window, cx, |_, _, _| {});
+    let home = match &request {
+        Request::DeleteInstance { home, .. } => Some(home.clone()),
+        _ => None,
+    };
+    horizon::change(data, request, t::horizon::change_error(), false, window, cx, move |_, _, cx| {
+        if let Some(home) = home {
+            InterfaceConfig::get_mut(cx).workspace.horizon_play.remove(&home);
+        }
+    });
 }
 
 fn menu_button(index: usize, item: &Item, data: &DataEntities, size: gpui_component::Size) -> impl IntoElement {

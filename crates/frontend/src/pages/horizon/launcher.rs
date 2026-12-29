@@ -26,13 +26,7 @@ use crate::{
 // Skyline's wrapper sets the game and launcher homes. Starting the binary beside it
 // directly would use the stock installation's instances and accounts.
 fn skyline() -> Option<PathBuf> {
-    if !cfg!(target_os = "linux") {
-        return None;
-    }
-    let home = std::env::var_os("SKYLINE_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .or_else(|| Some(directories::BaseDirs::new()?.home_dir().join(".local/share/skyline")))?;
+    let home = bridge::horizon::skyline_home()?;
     let wrapper = home.join("skyline");
     wrapper.is_file().then_some(wrapper)
 }

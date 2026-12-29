@@ -1,10 +1,43 @@
 //! The official launcher owns Horizon's instances, authentication and server runtime.
 use std::{path::PathBuf, sync::Arc};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::instance::InstanceStatus;
+
+/// Skyline installs a user wrapper even when the system command is installed.
+/// Flatpak's own XDG_DATA_HOME points at a different, empty installation.
+pub fn skyline_home() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let absolute = |key| std::env::var_os(key).map(PathBuf::from).filter(|p| p.is_absolute());
+    let data = if crate::launcher::flatpak_id().is_some() {
+        absolute("HOST_XDG_DATA_HOME")
+    } else {
+        absolute("XDG_DATA_HOME")
+    };
+    absolute("SKYLINE_HOME").or_else(|| {
+        let home = directories::BaseDirs::new()?.home_dir().join(".local/share");
+        let root = data.map(|d| d.join("skyline")).filter(|d| d.join("skyline").is_file());
+        Some(root.unwrap_or_else(|| home.join("skyline")))
+    })
+}
+
+#[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PlayOptions {
+    pub arguments: String,
+    /// Refuse to play if another launcher has removed our wrapper.
+    pub sandbox: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LaunchSettings {
+    pub environment: String,
+    pub sandbox: bool,
+}
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct Instance {
@@ -128,6 +161,17 @@ pub enum ServerAction {
 
 #[derive(Debug, Clone)]
 pub enum Request {
+    LaunchSettings {
+        id: String,
+        home: PathBuf,
+    },
+    SaveLaunchSettings {
+        id: String,
+        home: PathBuf,
+        previous: LaunchSettings,
+        environment: String,
+        options: PlayOptions,
+    },
     OpenLauncher,
     Instances,
     SignIn(Option<Uuid>),
@@ -156,6 +200,8 @@ pub enum Request {
     /// cancelling it stops the preparations or the game.
     Play {
         instance: String,
+        home: PathBuf,
+        options: PlayOptions,
         /// Pandora's selected Microsoft account, for Horizon to play as.
         account: Option<Uuid>,
     },
@@ -189,6 +235,7 @@ pub enum Request {
 }
 
 pub enum Response {
+    LaunchSettings(LaunchSettings),
     Instances {
         entries: Vec<Instance>,
         // Older launchers may not report installed versions.

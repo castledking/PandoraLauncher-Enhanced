@@ -26,6 +26,15 @@ finish-args:
   # Mods and packs downloaded in a browser can be dragged in from Downloads. Anywhere else needs
   # the file picker, which goes through the portal
   - --filesystem=xdg-download:ro
+  # Skyline keeps the per-user launcher, its profiles and games together.
+  # The Java bridges only need to read their preinstalled runtime files.
+  - --filesystem=~/.local/share/skyline/skyline:ro
+  - --filesystem=~/.local/share/skyline/horizon-launcher:ro
+  - --filesystem=~/.local/share/skyline/game
+  - --filesystem=~/.local/share/skyline/launcher
+  - --filesystem=~/.cache/horizon-120:ro
+  - --filesystem=~/.cache/horizon-121:ro
+  - --filesystem=~/.cache/horizon-1710:ro
   # Import auto-detection looks for other launchers' data. When those launchers are Flatpaks
   # themselves, their data lives in their own sandbox folder on the host; read-only access lets
   # the sandboxed Pandora see it. The whole app folder is granted rather than only its data

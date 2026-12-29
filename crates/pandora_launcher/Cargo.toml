@@ -20,6 +20,9 @@ log.workspace = true
 humantime.workspace = true
 command.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tempfile = "3"
+
 [dev-dependencies]
 serde_json.workspace = true
 tempfile = "3"

@@ -19,6 +19,26 @@ In **Horizon → Instances**, open **Launcher**. On Linux, **Use installed Skyli
 
 Pandora remembers the launcher you picked. Skyline’s installer handles its Java bridge and mod setup. The version picker lists installed builds only.
 
+### Skyline in Flatpak
+
+Install Skyline first, then restart Pandora and select **Launcher → Use installed Skyline**. The Flatpak can read the installer’s user wrapper and binary under `~/.local/share/skyline` and write to the `game` and `launcher` folders there. The three mod runtime folders under `~/.cache` (`horizon-120`, `horizon-121` and `horizon-1710`) are read-only. These permissions apply to the entire Flatpak, including games you start without instance sandboxing.
+
+Pandora uses the user wrapper even if you previously selected Skyline’s system shortcut to `/opt/skyline`. It prepares managed Java 25 when starting Skyline. You can set `HORIZON_JAVA_HOME` to a Java installation visible inside the Flatpak. For a custom Skyline location, grant access to that installation in Flatpak and set `SKYLINE_HOME` to the same directory. The launcher does not request permission to execute commands on the host.
+
+## Launch options
+
+Open an instance’s **☰ → Launch options** menu. These settings also work with Quickplay.
+
+- **Game arguments** apply to launches from Pandora. Separate arguments with spaces and quote values containing spaces, for example `--world "My world"`. Pandora passes each argument to Horizon separately. There is no shell expansion.
+- **Environment variables** are saved by Horizon for that instance. Enter one assignment per line, for example `HORIZON_ACQUIRE_FENCE=0`. Spaces after the equals sign are literal. Remove a line to remove the override. Only use settings you trust and keep secrets out of this field.
+- **Sandbox game and Java processes** is optional on Linux. Create a separate instance to use it. The main Horizon folder contains other instances and cannot be isolated this way.
+
+### What the sandbox covers
+
+Pandora uses Bubblewrap and xdg-dbus-proxy on native Linux and Landlock inside Flatpak. The game, its existing wrapper and its child JVMs can write to their instance and private temporary files. They can read the game resources and runtime files. Network and display access remain available. The launcher, sign-in, preparation, native mod builds and servers are outside this per-game sandbox. Only install trusted builds and mods.
+
+Enabling the sandbox sets Pandora as the instance’s outer game wrapper in Horizon. Remove pre-launch and post-exit commands first. Turn sandboxing off before moving or removing Pandora or starting that instance from outside the Flatpak. This restores the previous wrapper. If an installer resets the wrapper, reopen **Launch options** and save again. Pandora checks the wrapper before each sandboxed start and stops if it has changed or isolation is unavailable.
+
 ## Play
 
 **Launch** on the Quickplay page starts the instance played last, and **Start** on the Instances page starts any of them. Whatever is missing is set up on the way, with its progress shown and a way to cancel:
@@ -32,6 +52,6 @@ Pandora remembers the launcher you picked. Skyline’s installer handles its Jav
 - **Servers** creates, starts, stops, restarts and backs up servers. **Manage** opens a running server's web panel. Creating one requires agreeing to the Minecraft EULA. Servers keep running after Pandora is closed.
 - **Discover** searches the [Horizon registry](https://github.com/horizon-rust/horizon/blob/main/docs/mod-browser.md) for mods, resource packs, shaders and modpacks, and installs them into the chosen instance. Before anything is installed, Horizon says whether it fits the version. A modpack becomes an instance of its own.
 
-Many mods are native code: they are compiled into the game and run with full access to the computer, outside Pandora's sandbox. Pandora asks before installing one. Native mods inside a modpack stay off until they are allowed in the Horizon Launcher.
+Many mods contain native code. They are compiled into the game and run with its permissions. Pandora asks before installing one. Native mods inside a modpack stay off until they are allowed in the Horizon Launcher.
 
-Mods from Modrinth and CurseForge are made for Minecraft and don't work in Horizon. Pandora's Flatpak can't start programs outside its sandbox, so it may not be able to use the launcher.
+Mods from Modrinth and CurseForge are made for Minecraft and don't work in Horizon.

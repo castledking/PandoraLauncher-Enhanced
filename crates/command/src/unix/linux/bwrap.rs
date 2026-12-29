@@ -1,6 +1,6 @@
 use std::{
     ffi::{OsStr, OsString},
-    io::{Error, ErrorKind},
+    io::{Error, ErrorKind, Read},
     os::fd::{AsRawFd, FromRawFd, RawFd},
     path::{Path, PathBuf},
 };
@@ -430,12 +430,15 @@ pub fn spawn(
 }
 
 pub struct DbusProxy {
+    // xdg-dbus-proxy exits on EOF. Keep the pipe for as long as the proxy.
+    _ready: Option<std::io::PipeReader>,
     session_bus_proxy: Option<PathBuf>,
 }
 
 fn start_dbus_proxy(sandbox_dir: &Path, context: &mut SpawnContext) -> std::io::Result<DbusProxy> {
     let Some(session_bus_address) = std::env::var_os("DBUS_SESSION_BUS_ADDRESS") else {
         return Ok(DbusProxy {
+            _ready: None,
             session_bus_proxy: None,
         });
     };
@@ -449,6 +452,11 @@ fn start_dbus_proxy(sandbox_dir: &Path, context: &mut SpawnContext) -> std::io::
     let session_bus_proxy = proxy_path.join("session.sock");
 
     let mut command = PandoraCommand::new(proxy_executable.as_os_str().to_os_string());
+    // Wait for the socket before bwrap tries to bind it. Particularly
+    // important for short-lived wrappers starting their first sandbox.
+    let (mut ready, writer) = std::io::pipe()?;
+    command.arg(format!("--fd={}", writer.as_raw_fd()));
+    command.pass_fds.push(writer.into());
     command.arg(session_bus_address);
     command.arg(session_bus_proxy.clone().into_os_string());
     command.arg("--filter");
@@ -463,7 +471,19 @@ fn start_dbus_proxy(sandbox_dir: &Path, context: &mut SpawnContext) -> std::io::
 
     _ = crate::unix::unix_spawn::spawn(command, context)?;
 
+    let mut poll = libc::pollfd {
+        fd: ready.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    // Bound the wait on the shared spawning thread. Closing the pipe also
+    // stops a proxy that only finishes starting after the timeout.
+    if cvt(unsafe { libc::poll(&mut poll, 1, 5000) })? == 0 {
+        return Err(Error::new(ErrorKind::TimedOut, "D-Bus proxy did not start"));
+    }
+    ready.read_exact(&mut [0])?;
     Ok(DbusProxy {
+        _ready: Some(ready),
         session_bus_proxy: Some(session_bus_proxy),
     })
 }

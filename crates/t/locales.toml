@@ -7509,6 +7509,32 @@ en = "Hytale account"
 en = "No recent instances"
 [horizon.open]
 en = "Open Horizon Launcher"
+[horizon.launcher]
+en = "Launcher"
+[horizon.automatic]
+en = "Find Horizon automatically"
+[horizon.skyline]
+en = "Use installed Skyline"
+[horizon.sign_in]
+en = "Sign in with Microsoft"
+[horizon.signed_in]
+en = "Signed in to Horizon"
+[horizon.version]
+en = "Game version"
+[horizon.change_version]
+en = "Change game version"
+[horizon.import_build]
+en = "Import game build"
+[horizon.base_version]
+en = "Installed base version"
+[horizon.no_base]
+en = "Install a base version in the launcher before importing a build."
+[horizon.trust_build]
+en = "This unsigned program can access your files and run with your permissions. Importing it can change the selected game version in the launcher. Continue only if you trust its source."
+[horizon.trust_import]
+en = "Trust and import"
+[horizon.imported]
+en = "Imported ${version: &str}"
 [horizon.checking]
 en = "Looking for Horizon…"
 [horizon.set_up]
@@ -7573,6 +7599,12 @@ en = "Add mods"
 en = "Give it a name"
 [horizon.instances.name_example]
 en = "My Horizon world"
+[instance.launcher_managed]
+en = "Managed by the game launcher. This installation can’t be deleted here."
+[horizon.instance_actions]
+en = "Instance actions"
+[horizon.server_actions]
+en = "Server actions"
 [horizon.instances.delete_desc]
 en = "Its worlds, mods and settings go to the trash with it."
 
@@ -7581,11 +7613,11 @@ en = "Create a Horizon server for you and your friends."
 [horizon.servers.panel]
 en = "Web panel"
 [horizon.servers.panel_desc]
-en = "See the console, players and settings of a running server in your browser."
+en = "Manage the console, players and settings in your browser."
 [horizon.servers.friends]
 en = "Play together"
 [horizon.servers.friends_desc]
-en = "You’re its operator from the start, and pick who else is."
+en = "You start as an operator and can appoint other operators."
 [horizon.servers.backups]
 en = "Backups"
 [horizon.servers.backups_desc]
@@ -7699,7 +7731,7 @@ en = "Get the Hytale Launcher"
 [hytale.client.set_up_server]
 en = "Set up a server"
 [hytale.client.installed_by]
-en = "Installed by the official launcher"
+en = "Official installation"
 [hytale.client.play_button]
 en = "Play"
 [hytale.client.folder]

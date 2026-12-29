@@ -83,7 +83,7 @@ impl CapesPage {
         });
     }
 
-    fn set_ears(&mut self, saved: Vec<SavedEars>, cx: &mut Context<Self>) {
+    pub(super) fn set_ears(&mut self, saved: Vec<SavedEars>, cx: &mut Context<Self>) {
         let views = std::mem::take(&mut self.ears.views);
         self.ears.views = saved
             .iter()
@@ -94,6 +94,7 @@ impl CapesPage {
                 (ears.file.clone(), known.unwrap_or_else(new))
             })
             .collect();
+        cx.default_global::<super::LibraryPreview>().ears = Some(saved.clone());
         self.ears.saved = Some(saved);
         // They may have been changed or deleted
         let worn = self.ears.worn.clone().filter(|file| self.ears.find(file).is_some());

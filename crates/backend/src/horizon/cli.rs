@@ -214,7 +214,7 @@ impl Horizon {
     }
 
     /// Makes sure Horizon can play as `wanted`, or as anyone when Pandora has no account.
-    async fn ready_account(&self, wanted: Option<Uuid>) -> Result<(), String> {
+    pub(super) async fn ready_account(&self, wanted: Option<Uuid>) -> Result<(), String> {
         let tracker = self.action.push_tracker("Checking your Horizon sign-in".into());
         let accounts = self.accounts().await;
         tracker.set_finished(ProgressTrackerFinishType::Fast);
@@ -701,6 +701,152 @@ mod tests {
         };
         (dir, horizon, context)
     }
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_only_targets_the_custom_instance_that_was_confirmed() {
+        use bridge::horizon::Request;
+
+        // Renaming the main profile or giving another instance the name Horizon
+        // must not change which one is protected.
+        let script = r#"
+case "$*" in
+"--json instance list") echo '[
+  {"id":"horizon","name":"Renamed","home":"game"},
+  {"id":"other-default","kind":"default","name":"Main","home":"other"},
+  {"id":"a","kind":"own","name":"Horizon","home":"game/instances/a"}
+]';;
+"instance delete -- "*) echo "$4" > removed;;
+*) exit 1;;
+esac"#;
+        for (id, home, allowed) in [
+            ("horizon", "game", false),
+            ("other-default", "other", false),
+            ("a", "different/instances/a", false),
+            ("missing", "game/instances/missing", false),
+            ("a", "game/instances/a", true),
+        ] {
+            let (dir, horizon, context) = fake(script);
+            let request = Request::DeleteInstance {
+                id: id.into(),
+                home: home.into(),
+            };
+            let result = crate::horizon::run(Some(horizon.path), request, context, horizon.action).await;
+            assert_eq!(result.is_ok(), allowed);
+            let deleted = std::fs::read_to_string(dir.join("removed")).ok();
+            assert_eq!(deleted.as_deref(), allowed.then_some("a\n"));
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skyline_can_sign_in_without_starting_a_game() {
+        use bridge::horizon::{Request, Response};
+        let (dir, horizon, context) = fake(NEW_INSTALLATION);
+        let result =
+            crate::horizon::run(Some(horizon.path), Request::SignIn(Some(PLAYER)), context, horizon.action).await;
+        assert!(matches!(result, Ok(Response::Done)));
+        let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert_eq!(
+            calls.lines().collect::<Vec<_>>(),
+            ["--json account list", "account sign-in", "--json account list"]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lists_old_and_imported_builds_and_tolerates_launchers_without_versions() {
+        use bridge::horizon::{Request, Response};
+        for supported in [true, false] {
+            let (dir, horizon, context) = fake(
+                r#"
+case "$*" in
+"--json instance list") echo '[{"id":"world","name":"World","home":"world"}]';;
+"--json versions --installed") [ -f supports-versions ] || exit 1
+    echo '{"installed":["new","old","imported-local"]}';;
+*) exit 1;;
+esac"#,
+            );
+            if supported {
+                std::fs::write(dir.join("supports-versions"), "").unwrap();
+            }
+            let result = crate::horizon::run(Some(horizon.path), Request::Instances, context, horizon.action).await;
+            let Ok(Response::Instances { entries, versions }) = result else {
+                panic!("expected instances")
+            };
+            assert_eq!(entries[0].id, "world");
+            if supported {
+                assert_eq!(versions.unwrap(), ["new", "old", "imported-local"]);
+            } else {
+                assert_eq!(versions, None);
+            }
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn creates_then_pins_only_the_returned_instance() {
+        use bridge::horizon::{Request, Response};
+        let (dir, horizon, context) = fake(
+            r#"
+case "$*" in
+"--json instance create -- My world") echo '{"id":"my-world-2"}';;
+"instance version -- my-world-2 0.2.98") touch pinned;;
+*) exit 1;;
+esac"#,
+        );
+        let request = Request::CreateInstance {
+            name: "My world".into(),
+            version: Some("0.2.98".into()),
+        };
+        let result = crate::horizon::run(Some(horizon.path), request, context, horizon.action).await;
+        assert!(matches!(result, Ok(Response::Done)));
+        assert!(dir.join("pinned").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_pin_reports_that_the_instance_already_exists() {
+        use bridge::horizon::Request;
+        let (dir, horizon, context) = fake(
+            r#"
+case "$*" in
+"--json instance create -- Test") echo '{"id":"test"}';;
+*) echo "Version removed" >&2; exit 1;;
+esac"#,
+        );
+        let request = Request::CreateInstance {
+            name: "Test".into(),
+            version: Some("old".into()),
+        };
+        let result = crate::horizon::run(Some(horizon.path), request, context, horizon.action).await;
+        assert!(matches!(result, Err(e) if e.contains("was created") && e.contains("Version removed")));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn import_uses_the_chosen_base_and_keeps_paths_intact() {
+        use bridge::horizon::{Request, Response};
+        let (dir, horizon, context) = fake(
+            r#"
+[ "$#" = 6 ] && [ "$3" = "--version=older" ] && [ "$4" = "--trust-unsigned" ] && [ "$5" = "--" ] && [ "$6" = "/my files/build.zip" ] || exit 1
+echo '{"imported":"local-skyline","prepared":false}'"#,
+        );
+        let request = |trust_unsigned| Request::ImportBuild {
+            path: "/my files/build.zip".into(),
+            base: "older".into(),
+            trust_unsigned,
+        };
+        assert!(crate::horizon::args(&request(false)).is_err());
+        let result = crate::horizon::run(Some(horizon.path), request(true), context, horizon.action).await;
+        assert!(matches!(result, Ok(Response::Imported(tag)) if tag == "local-skyline"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[cfg(unix)]
     const PLAYER: Uuid = Uuid::from_u128(7);
 

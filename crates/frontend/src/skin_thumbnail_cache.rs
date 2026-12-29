@@ -1,4 +1,4 @@
-use std::{collections::{VecDeque}, sync::Arc};
+use std::{collections::VecDeque, sync::Arc};
 
 use gpui::{App, AppContext, Context, Entity, RenderImage, Task};
 use rustc_hash::FxHashMap;
@@ -17,29 +17,29 @@ enum ThumbnailState {
     Ready(Arc<RenderImage>, Arc<RenderImage>), // (front, back)
 }
 
-struct QueueEntry {
+#[derive(Clone, Eq, PartialEq, Hash)]
+struct SkinKey {
     skin: UniqueBytes,
     variant: SkinVariant,
 }
 
 #[derive(Clone, Eq, PartialEq, Hash)]
 struct CapeThumbnailKey {
-    skin: UniqueBytes,
+    skin: SkinKey,
     cape_url: Arc<str>,
 }
 
 struct CapeQueueEntry {
     key: CapeThumbnailKey,
-    variant: SkinVariant,
     cape: UniqueBytes,
 }
 
 pub struct SkinThumbnailCache {
-    cache: FxHashMap<UniqueBytes, ThumbnailState>,
+    cache: FxHashMap<SkinKey, ThumbnailState>,
     cape_cache: FxHashMap<CapeThumbnailKey, ThumbnailState>,
-    insertion_order: VecDeque<UniqueBytes>,
+    insertion_order: VecDeque<SkinKey>,
     cape_insertion_order: VecDeque<CapeThumbnailKey>,
-    queue: VecDeque<QueueEntry>,
+    queue: VecDeque<SkinKey>,
     cape_queue: VecDeque<CapeQueueEntry>,
     render_task: Option<Task<()>>,
     cape_render_task: Option<Task<()>>,
@@ -81,17 +81,18 @@ impl SkinThumbnailCache {
         variant: SkinVariant,
         cx: &mut Context<Self>,
     ) -> Option<(Arc<RenderImage>, Arc<RenderImage>)> {
-        match self.cache.get(skin) {
+        let key = SkinKey {
+            skin: skin.clone(),
+            variant,
+        };
+        match self.cache.get(&key) {
             Some(ThumbnailState::Ready(front, back)) => return Some((front.clone(), back.clone())),
             Some(ThumbnailState::Pending) => return None,
             None => {},
         }
 
-        self.cache.insert(skin.clone(), ThumbnailState::Pending);
-        self.queue.push_back(QueueEntry {
-            skin: skin.clone(),
-            variant,
-        });
+        self.cache.insert(key.clone(), ThumbnailState::Pending);
+        self.queue.push_back(key);
         self.maybe_start_render(cx);
         None
     }
@@ -105,7 +106,10 @@ impl SkinThumbnailCache {
         cx: &mut Context<Self>,
     ) -> Option<Arc<RenderImage>> {
         let key = CapeThumbnailKey {
-            skin: skin.clone(),
+            skin: SkinKey {
+                skin: skin.clone(),
+                variant,
+            },
             cape_url,
         };
 
@@ -118,7 +122,6 @@ impl SkinThumbnailCache {
         self.cape_cache.insert(key.clone(), ThumbnailState::Pending);
         self.cape_queue.push_back(CapeQueueEntry {
             key,
-            variant,
             cape: cape.clone(),
         });
         self.maybe_start_cape_render(cx);
@@ -162,8 +165,8 @@ impl SkinThumbnailCache {
 
             let _ = this.update(cx, |cache, cx| {
                 if let Ok(Some((front, back))) = result {
-                    cache.cache.insert(entry.skin.clone(), ThumbnailState::Ready(front, back));
-                    cache.insertion_order.push_back(entry.skin.clone());
+                    cache.cache.insert(entry.clone(), ThumbnailState::Ready(front, back));
+                    cache.insertion_order.push_back(entry.clone());
 
                     while cache.insertion_order.len() > MAX_CACHE_SIZE {
                         if let Some(oldest) = cache.insertion_order.pop_front() {
@@ -174,7 +177,7 @@ impl SkinThumbnailCache {
                         }
                     }
                 } else {
-                    cache.cache.remove(&entry.skin);
+                    cache.cache.remove(&entry);
                 }
 
                 cache.render_task = None;
@@ -200,8 +203,8 @@ impl SkinThumbnailCache {
                 let cape = entry.cape.clone();
                 async move {
                     let mut renderer = crate::component::skin_renderer::SkinRenderer::new(
-                        Some(Arc::from(skin.to_vec().into_boxed_slice())),
-                        entry.variant == SkinVariant::Slim,
+                        Some(Arc::from(skin.skin.to_vec().into_boxed_slice())),
+                        skin.variant == SkinVariant::Slim,
                     );
                     renderer.update_cape(Some(Arc::from(cape.to_vec().into_boxed_slice())));
                     let result = renderer.render_to_buffer_with_params_ext(
@@ -244,5 +247,25 @@ impl SkinThumbnailCache {
                 cx.notify();
             });
         }));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identical_pixels_can_have_different_arm_models() {
+        let key = |variant| SkinKey {
+            skin: UniqueBytes::new(b"same skin"),
+            variant,
+        };
+        assert!(key(SkinVariant::Slim) == key(SkinVariant::Slim));
+        assert!(key(SkinVariant::Slim) != key(SkinVariant::Classic));
+        let cape = |variant| CapeThumbnailKey {
+            skin: key(variant),
+            cape_url: "same cape".into(),
+        };
+        assert!(cape(SkinVariant::Slim) != cape(SkinVariant::Classic));
     }
 }

@@ -28,6 +28,7 @@ pub struct DataEntities {
     pub hytale_servers: Entity<HytaleServerEntries>,
     pub hytale_account: Entity<HytaleAccountEntry>,
     pub horizon: Entity<HorizonState>,
+    pub skin_thumbnails: Entity<crate::skin_thumbnail_cache::SkinThumbnailCache>,
     pub metadata: Entity<FrontendMetadata>,
     pub accounts: Entity<AccountEntries>,
     pub backend_handle: BackendHandle,

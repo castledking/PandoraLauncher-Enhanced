@@ -202,6 +202,7 @@ pub fn start(
             hytale_servers,
             hytale_account,
             horizon,
+            skin_thumbnails: skin_thumbnail_cache::SkinThumbnailCache::new(cx),
             metadata,
             backend_handle,
             accounts,

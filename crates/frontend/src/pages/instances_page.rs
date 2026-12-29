@@ -70,7 +70,7 @@ impl Page for InstancesPage {
     }
 
     fn on_glass(&self, cx: &App) -> bool {
-        !self.scrollable(cx)
+        !self.scrollable(cx) || crate::component::glass::has_background(cx)
     }
 
     fn scrollable(&self, cx: &App) -> bool {

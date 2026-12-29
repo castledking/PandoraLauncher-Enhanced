@@ -11,7 +11,10 @@ use crate::{
         shrinking_text::ShrinkingText,
     },
     data_asset_loader::DataAssetLoader,
-    entity::{DataEntities, account::AccountExt},
+    entity::{
+        DataEntities,
+        account::{AccountExt, AccountPreview},
+    },
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     pages::{
@@ -21,14 +24,12 @@ use crate::{
     },
     png_render_cache::ImageTransformation,
     skin_renderer::determine_skin_variant,
-    skin_thumbnail_cache::SkinThumbnailCache,
     ui::PageType,
 };
 use bridge::{
     message::{AccountCapesResult, AccountSkinResult, MessageToBackend, SkinDestination, UrlOrFile},
     modal_action::ModalAction,
 };
-use futures::FutureExt;
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt,
@@ -38,7 +39,6 @@ use gpui_component::{
     notification::{Notification, NotificationType},
     popover::Popover,
     scroll::ScrollableElement,
-    skeleton::Skeleton,
     spinner::Spinner,
     v_flex,
 };
@@ -77,7 +77,6 @@ pub struct SkinsPage {
     copy_skin_input: Entity<InputState>,
     add_from_file_task: Task<()>,
     data: DataEntities,
-    skin_thumbnail_cache: Entity<SkinThumbnailCache>,
     hovering_skin_idx: Option<usize>,
 }
 
@@ -140,7 +139,8 @@ impl SkinsPage {
             skin_editor_page::open_in_editor(page.selected_skin.clone(), variant, window, cx);
         })
         .detach();
-        Self {
+        cx.observe(&data.skin_thumbnails, |_, _, cx| cx.notify()).detach();
+        let mut page = Self {
             shown_account: data.accounts.read(cx).selected_account_uuid,
             account_skins: FxHashMap::default(),
             account_capes: FxHashMap::default(),
@@ -159,9 +159,19 @@ impl SkinsPage {
             copy_skin_input: cx.new(|cx| InputState::new(window, cx)),
             add_from_file_task: Task::ready(()),
             data: data.clone(),
-            skin_thumbnail_cache: SkinThumbnailCache::new(cx),
             hovering_skin_idx: None,
+        };
+        // Paint the last successful preview on frame one, then check for changes made elsewhere.
+        let preview = cx.default_global::<AccountPreview>().clone();
+        if let (Some(uuid), Some(skin)) = (page.shown_account, preview.skin) {
+            page.account_skins.insert(uuid, skin);
+            if let Some(capes) = preview.capes {
+                page.account_capes.insert(uuid, capes);
+            }
+            page.show_own(false, cx);
+            page.request_account_skin(uuid, cx);
         }
+        page
     }
 
     fn can_request_account_skin(&self, uuid: Uuid) -> bool {
@@ -182,7 +192,9 @@ impl SkinsPage {
     fn try_on(&mut self, skin: UniqueBytes, variant: SkinVariant, cx: &mut Context<Self>) {
         self.select_skin(skin, variant, cx);
         let account = self.data.accounts.read(cx).selected_account_uuid;
-        self.keep_selected_skin = account.is_some_and(|account| !self.account_skins.contains_key(&account));
+        self.keep_selected_skin = account.is_some_and(|account| {
+            !self.account_skins.contains_key(&account) || self.request_account_skin_for == Some(account)
+        });
     }
 
     /// Adds skins to the library, and capes and ears to those on the capes page.
@@ -280,10 +292,15 @@ impl SkinsPage {
         self.keep_selected_skin = false;
         self.optifine_cape_in_preview = false;
         // What came of that is only waited for while its account is selected
-        if let Some(applied) = self.applying_to_account.take() {
-            self.account_skins.remove(&applied);
-            self.account_capes.remove(&applied);
-        }
+        self.applying_to_account = None;
+        self.account_skins.clear();
+        self.account_capes.clear();
+        self.request_account_skin = None;
+        self.request_account_skin_for = None;
+        self.pending_login = None;
+        self.selected_cape = None;
+        self.active_cape = None;
+        self.player_model_widget.update(cx, |widget, cx| widget.set_cape(cx, None));
         self.show_own(false, cx);
     }
 
@@ -291,6 +308,8 @@ impl SkinsPage {
     /// long as they aren't known, that's the default skin without a cape.
     fn show_own(&mut self, keep_skin: bool, cx: &mut Context<Self>) {
         let account = self.shown_account;
+        // A background refresh must not undo a cape the user just tried on.
+        let keep_cape = self.applying_to_account.is_none() && self.selected_cape != self.active_cape;
         self.active_cape = match account.and_then(|account| self.account_capes.get(&account)) {
             Some(AccountCapesResult::Success { capes }) => {
                 let active = capes.iter().find(|cape| cape.state == SkinState::Active);
@@ -298,21 +317,20 @@ impl SkinsPage {
             },
             _ => None,
         };
-        self.selected_cape = self.active_cape.clone();
-        self.pending_apply_cape = self.selected_cape.is_some();
+        if !keep_cape && self.selected_cape != self.active_cape {
+            self.selected_cape = self.active_cape.clone();
+            self.pending_apply_cape = self.selected_cape.is_some();
+            self.player_model_widget.update(cx, |widget, cx| widget.set_cape(cx, None));
+        }
 
         if keep_skin {
-            self.player_model_widget.update(cx, |widget, cx| widget.set_cape(cx, None));
             return;
         }
         let (skin, variant) = match account.and_then(|account| self.account_skins.get(&account)) {
             Some(AccountSkinResult::Success { skin, variant }) => (skin.clone(), *variant),
             _ => (None, SkinVariant::Classic),
         };
-        self.selected_skin = skin.unwrap_or_else(|| DEFAULT_SKIN.clone());
-        let skin = self.selected_skin.clone();
-        self.player_model_widget
-            .update(cx, |widget, cx| widget.set_skin_and_cape(cx, skin, variant, None));
+        self.select_skin(skin.unwrap_or_else(|| DEFAULT_SKIN.clone()), variant, cx);
     }
 
     fn request_account_skin(&mut self, uuid: Uuid, cx: &mut Context<Self>) {
@@ -329,6 +347,7 @@ impl SkinsPage {
             result: send2,
         });
 
+        let initial_variant = self.player_model_widget.read(cx).get_variant();
         self.request_account_skin_for = Some(uuid);
         self.request_account_skin = Some(cx.spawn(async move |page, cx| {
             let skin_result = recv.await;
@@ -337,6 +356,9 @@ impl SkinsPage {
             let _ = page.update(cx, move |page, cx| {
                 let is_current_account = page.data.accounts.read(cx).selected_account_uuid == Some(uuid);
 
+                if let Ok(skin) = &skin_result {
+                    cx.default_global::<AccountPreview>().remember(uuid, skin, capes_result.as_ref().ok());
+                }
                 if let Ok(skin_result) = skin_result {
                     page.account_skins.insert(uuid, skin_result);
                 }
@@ -345,7 +367,9 @@ impl SkinsPage {
                 }
                 if is_current_account {
                     let loaded = matches!(page.account_skins.get(&uuid), Some(AccountSkinResult::Success { .. }));
-                    let keep_skin = !loaded || std::mem::take(&mut page.keep_selected_skin);
+                    let tried_on = std::mem::take(&mut page.keep_selected_skin)
+                        || page.player_model_widget.read(cx).get_variant() != initial_variant;
+                    let keep_skin = !loaded || (page.applying_to_account.is_none() && tried_on);
                     page.show_own(keep_skin, cx);
                 }
                 if page.applying_to_account == Some(uuid) {
@@ -383,8 +407,12 @@ impl Render for SkinsPage {
         }
 
         let account = self.data.accounts.read(cx).selected_account.clone();
-        self.player_model_widget
-            .update(cx, |widget, cx| widget.show_name_of(account.as_ref(), cx));
+        let loading = account.as_ref().is_some_and(|a| !a.offline && !self.account_skins.contains_key(&a.uuid))
+            && !self.keep_selected_skin;
+        self.player_model_widget.update(cx, |widget, cx| {
+            widget.loading_skin = loading;
+            widget.show_name_of(account.as_ref(), cx);
+        });
 
         let theme = cx.theme();
         let button_bg = theme.tokens.button.background;
@@ -393,7 +421,6 @@ impl Render for SkinsPage {
         let radius = theme.radius;
         let list_active = theme.list_active;
         let list_active_border = theme.list_active_border;
-        let secondary_skeleton = theme.secondary_foreground.opacity(0.5);
 
         if self.pending_apply_cape
             && let Some((_, cape_url)) = &self.selected_cape
@@ -496,6 +523,7 @@ impl Render for SkinsPage {
                                                     cape: page.selected_cape.as_ref().map(|(id, _)| *id),
                                                 });
                                             }
+                                            cx.default_global::<AccountPreview>().invalidate();
                                             page.applying_to_account = Some(uuid);
                                             page.request_account_skin(uuid, cx);
                                             cx.notify();
@@ -599,14 +627,6 @@ impl Render for SkinsPage {
                                 }),
                         )
                     } else {
-                        const TRANSFORM: ImageTransformation = ImageTransformation::CropAndScale {
-                            min_x: 1,
-                            min_y: 1,
-                            width: 10,
-                            height: 16,
-                            scale: 5,
-                        };
-
                         let cape_buttons = capes
                             .iter()
                             .enumerate()
@@ -656,11 +676,10 @@ impl Render for SkinsPage {
                                     });
 
                                 let uri: SharedUri = SharedString::new(cape.url.clone()).into();
-                                let bytes =
-                                    cx.fetch_asset::<DataAssetLoader>(&Resource::Uri(uri)).0.now_or_never().flatten();
+                                let bytes = window.use_asset::<DataAssetLoader>(&Resource::Uri(uri), cx).flatten();
                                 if let Some(bytes) = bytes {
                                     let variant = self.player_model_widget.read(cx).get_variant();
-                                    let thumbnail = self.skin_thumbnail_cache.update(cx, |cache, cx| {
+                                    let thumbnail = self.data.skin_thumbnails.update(cx, |cache, cx| {
                                         cache.get_cape_or_queue(
                                             &self.selected_skin,
                                             variant,
@@ -674,12 +693,12 @@ impl Render for SkinsPage {
                                     if let Some(img) = thumbnail {
                                         button.child(gpui::img(img).w(thumb_w).h(thumb_h))
                                     } else {
-                                        button.child(Skeleton::new().w(thumb_w).h(thumb_h).bg(secondary_skeleton))
+                                        button.child(div().w(thumb_w).h(thumb_h))
                                     }
                                 } else {
                                     let thumb_w = px(crate::skin_thumbnail_cache::THUMB_WIDTH as f32);
                                     let thumb_h = px(crate::skin_thumbnail_cache::THUMB_HEIGHT as f32);
-                                    button.child(Skeleton::new().w(thumb_w).h(thumb_h).bg(secondary_skeleton))
+                                    button.child(div().w(thumb_w).h(thumb_h))
                                 }
                             })
                             .collect::<Vec<_>>();
@@ -930,14 +949,14 @@ impl Render for SkinsPage {
                 let hovering = self.hovering_skin_idx == Some(i);
                 let skin_child: AnyElement = if show_3d {
                     let thumbnails =
-                        self.skin_thumbnail_cache.update(cx, |cache, cx| cache.get_or_queue(skin, variant, cx));
+                        self.data.skin_thumbnails.update(cx, |cache, cx| cache.get_or_queue(skin, variant, cx));
                     let thumb_w = px(crate::skin_thumbnail_cache::THUMB_WIDTH as f32);
                     let thumb_h = px(crate::skin_thumbnail_cache::THUMB_HEIGHT as f32);
                     if let Some((front, back)) = thumbnails {
                         let img = if hovering { back } else { front };
                         gpui::img(img).w(thumb_w).h(thumb_h).into_any_element()
                     } else {
-                        Skeleton::new().w(thumb_w).h(thumb_h).bg(secondary_skeleton).into_any_element()
+                        div().w(thumb_w).h(thumb_h).into_any_element()
                     }
                 } else {
                     // Sized like the 3D thumbnails. Left unsized, the cached image fills a box
@@ -1022,7 +1041,7 @@ impl Render for SkinsPage {
                                 } else {
                                     crate::skin_renderer::determine_skin_variant(&skin).unwrap_or(SkinVariant::Classic)
                                 };
-                                page.select_skin(skin.clone(), variant, cx);
+                                page.try_on(skin.clone(), variant, cx);
                             })
                         })
                         .on_hover(cx.listener(move |page, hovered: &bool, _, cx| {

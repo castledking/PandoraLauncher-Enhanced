@@ -213,8 +213,6 @@ struct Open {
     ears: Option<Entity<Session>>,
     /// A skin the editor hands back for the skins page to select.
     selected: Option<(UniqueBytes, SkinVariant)>,
-    /// The account's skin, once that's known.
-    wearer: Option<(UniqueBytes, SkinVariant)>,
 }
 
 impl Global for Open {}
@@ -259,12 +257,12 @@ pub fn take_selected(cx: &mut App) -> Option<(UniqueBytes, SkinVariant)> {
 
 /// Who capes and ears are shown on.
 pub fn wearer(cx: &mut App) -> (UniqueBytes, SkinVariant) {
-    let wearer = cx.default_global::<Open>().wearer.clone();
-    wearer.unwrap_or_else(|| (DEFAULT_SKIN.clone(), SkinVariant::Classic))
-}
-
-pub fn set_wearer(wearer: Option<(UniqueBytes, SkinVariant)>, cx: &mut App) {
-    cx.default_global::<Open>().wearer = wearer;
+    match &cx.default_global::<crate::entity::account::AccountPreview>().skin {
+        Some(bridge::message::AccountSkinResult::Success { skin, variant }) => {
+            (skin.clone().unwrap_or_else(|| DEFAULT_SKIN.clone()), *variant)
+        },
+        _ => (DEFAULT_SKIN.clone(), SkinVariant::Classic),
+    }
 }
 
 /// Goes ahead with something that replaces what's open in an editor, asking first if that would lose

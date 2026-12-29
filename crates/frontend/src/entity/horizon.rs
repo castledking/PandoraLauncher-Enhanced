@@ -35,6 +35,11 @@ pub struct HorizonState {
     backend: BackendHandle,
     pub connection: Connection,
     pub instances: Vec<Instance>,
+    pub versions: Vec<String>,
+    /// Drop delayed list responses after switching between installations.
+    generation: u64,
+    changes: usize,
+    refresh_pending: bool,
     pub servers: Vec<Server>,
     pub registry: Registry,
     refreshing: bool,
@@ -57,6 +62,10 @@ impl HorizonState {
             backend,
             connection: Connection::Checking,
             instances: Vec::new(),
+            versions: Vec::new(),
+            generation: 0,
+            changes: 0,
+            refresh_pending: false,
             servers: Vec::new(),
             registry: Registry::Unloaded,
             refreshing: false,
@@ -86,10 +95,14 @@ impl HorizonState {
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, Answer, &mut Context<Self>) + 'static,
     ) {
+        let generation = self.generation;
         let answer = self.send(request, ModalAction::default(), cx);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             _ = this.update(cx, |this, cx| {
+                if generation != this.generation {
+                    return;
+                }
                 then(this, answer, cx);
                 cx.notify();
             });
@@ -99,19 +112,24 @@ impl HorizonState {
 
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.refreshing {
+            self.refresh_pending = true;
             return;
         }
         self.refreshing = true;
         self.ask(Request::Instances, cx, |this, answer, cx| {
             this.refreshing = false;
             match answer {
-                Ok(Response::Instances { entries, .. }) => {
+                Ok(Response::Instances { entries, versions }) => {
+                    this.versions = versions.unwrap_or_default();
                     this.connection = Connection::Ready;
                     this.instances = entries;
                     this.refresh_servers(cx);
                 },
                 Ok(_) => {},
                 Err(error) => this.connection = Connection::Missing(error.into()),
+            }
+            if std::mem::take(&mut this.refresh_pending) {
+                this.refresh(cx);
             }
         });
     }
@@ -121,10 +139,14 @@ impl HorizonState {
             return;
         }
         self.refreshing_servers = true;
+        let generation = self.generation;
         let answer = self.send(Request::Servers, ModalAction::default(), cx);
         cx.spawn(async move |this, cx| {
             let answer = answer.await;
             _ = this.update(cx, |this, cx| {
+                if generation != this.generation {
+                    return;
+                }
                 this.refreshing_servers = false;
                 // This runs every few seconds, mostly to find that nothing has changed
                 if let Ok(Response::Servers(servers)) = answer
@@ -222,12 +244,26 @@ impl HorizonState {
         }
     }
 
+    pub fn can_switch(&self) -> bool {
+        self.games.is_empty() && self.changes == 0
+    }
+
     /// Uses a launcher the user picked, or with `None` whichever is found.
     pub fn use_launcher(&mut self, launcher: Option<PathBuf>, cx: &mut Context<Self>) {
+        if !self.can_switch() {
+            return;
+        }
         let workspace = &mut InterfaceConfig::get_mut(cx).workspace;
         workspace.horizon_launcher = launcher;
         workspace.horizon_target = None;
         self.connection = Connection::Checking;
+        self.generation += 1;
+        self.refresh_pending = false;
+        self.refreshing_servers = false;
+        if matches!(self.registry, Registry::Loading) {
+            self.registry = Registry::Unloaded;
+        }
+        self.versions.clear();
         self.instances.clear();
         self.servers.clear();
         self.installed.clear();
@@ -302,6 +338,7 @@ pub fn change(
     then: impl FnOnce(Response, &mut Window, &mut App) + 'static,
 ) {
     let modal_action = ModalAction::default();
+    let signing_in = matches!(request, Request::SignIn(_));
     let working = match &request {
         Request::Manage { dir, action } => Some((dir.clone(), *action)),
         _ => None,
@@ -311,6 +348,7 @@ pub fn change(
         _ => None,
     };
     let answer = data.horizon.update(cx, |state, cx| {
+        state.changes += 1;
         if let Some((dir, action)) = &working {
             state.working.insert(dir.clone(), *action);
         }
@@ -320,7 +358,9 @@ pub fn change(
         cx.notify();
         state.send(request, modal_action.clone(), cx)
     });
-    if progress {
+    if signing_in {
+        generic::show_modal(window, cx, t::horizon::sign_in().into(), error_title.into(), modal_action.clone());
+    } else if progress {
         generic::show_notification(window, cx, error_title.into(), modal_action.clone());
     }
 
@@ -329,6 +369,7 @@ pub fn change(
         .spawn(cx, async move |cx| {
             let answer = answer.await;
             _ = state.update(cx, |state, cx| {
+                state.changes -= 1;
                 if let Some((dir, _)) = &working {
                     state.working.remove(dir);
                 }

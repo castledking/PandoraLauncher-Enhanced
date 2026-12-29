@@ -35,11 +35,34 @@ fn kind_arg(kind: Kind) -> &'static str {
 fn args(request: &Request) -> Result<Vec<String>, String> {
     let owned = |args: &[&str]| args.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
     Ok(match request {
-        Request::OpenLauncher => Vec::new(),
+        Request::OpenLauncher | Request::SignIn(_) => Vec::new(),
         Request::Instances => owned(&["--json", "instance", "list"]),
-        Request::CreateInstance(name) => owned(&["instance", "create", "--", name]),
+        Request::CreateInstance { name, version: None } => owned(&["instance", "create", "--", name]),
+        Request::CreateInstance { name, version: Some(_) } => owned(&["--json", "instance", "create", "--", name]),
+        Request::SetVersion { id, version } => owned(&["instance", "version", "--", id, version]),
+        Request::ImportBuild {
+            path,
+            base,
+            trust_unsigned,
+        } => {
+            if !trust_unsigned {
+                return Err("Confirm that you trust this unsigned build before importing it.".into());
+            }
+            let file = path.to_str().filter(|_| path.is_absolute()).ok_or("Invalid build path")?;
+            if base.is_empty() {
+                return Err("Choose an installed base version.".into());
+            }
+            owned(&[
+                "--json",
+                "import-build",
+                &format!("--version={base}"),
+                "--trust-unsigned",
+                "--",
+                file,
+            ])
+        },
         Request::RenameInstance { id, name } => owned(&["instance", "rename", "--", id, name]),
-        Request::DeleteInstance(id) => owned(&["instance", "delete", "--", id]),
+        Request::DeleteInstance { id, .. } => owned(&["instance", "delete", "--", id]),
         Request::Play { instance, account } => {
             let mut args = owned(&["play", &format!("--instance={instance}")]);
             if let Some(account) = account {
@@ -127,9 +150,9 @@ struct Versions {
     installed: Vec<String>,
 }
 
-async fn has_version(horizon: &Horizon) -> Option<bool> {
+async fn versions(horizon: &Horizon) -> Option<Vec<String>> {
     let output = horizon.query(&["--json", "versions", "--installed"]).await.ok()?;
-    Some(!parse::<Versions>(&output).ok()?.installed.is_empty())
+    Some(parse::<Versions>(&output).ok()?.installed)
 }
 
 /// Runs one request. The modal action always ends up finished, with the error if there is one, so
@@ -178,11 +201,56 @@ async fn respond(
     let arguments = args(&request)?;
     match &request {
         Request::OpenLauncher => horizon.open()?,
+        Request::SignIn(account) => horizon.ready_account(*account).await?,
+        Request::DeleteInstance { id, home } => {
+            // A menu can outlive a refresh or an installation switch. IDs are local to a launcher.
+            let current = instances(&horizon.query(&["--json", "instance", "list"]).await?)?;
+            if !current.iter().any(|i| i.id == *id && i.home == *home && i.can_delete()) {
+                return Err("This instance is protected or has changed. Check the instance list and try again.".into());
+            }
+            horizon.query(&arguments).await?;
+        },
+        Request::CreateInstance {
+            version: Some(version), ..
+        } => {
+            // Pin the returned ID. Horizon can change the name to make it unique.
+            let created = horizon.query(&arguments).await?;
+            let pin = async {
+                #[derive(Deserialize)]
+                struct Created {
+                    id: String,
+                }
+                let id = parse::<Created>(&created)?.id;
+                if id.is_empty() {
+                    return Err("Horizon returned no instance ID.".to_owned());
+                }
+                let arguments = args(&Request::SetVersion {
+                    id,
+                    version: version.clone(),
+                })?;
+                horizon.query(&arguments).await.map(drop)
+            }
+            .await;
+            pin.map_err(|error| {
+                format!(
+                    "The instance was created, but couldn’t be set to {version}. \
+                     Change its version from the instance menu. {error}"
+                )
+            })?;
+        },
+        Request::ImportBuild { .. } => {
+            #[derive(Deserialize)]
+            struct Imported {
+                imported: String,
+            }
+            let imported = parse::<Imported>(&horizon.query(&arguments).await?)?;
+            return Ok(Response::Imported(imported.imported));
+        },
         Request::Play { account, .. } => horizon.play(&arguments, *account, &context).await?,
         Request::Instances => {
             return Ok(Response::Instances {
                 entries: instances(&horizon.query(&arguments).await?)?,
-                has_version: has_version(&horizon).await,
+                versions: versions(&horizon).await,
             });
         },
         Request::Servers => return Ok(Response::Servers(parse(&horizon.query(&arguments).await?)?)),
@@ -325,7 +393,11 @@ mod tests {
             ["instance", "rename", "--", "my-world", "--help"]
         );
         assert_eq!(
-            args(&Request::DeleteInstance("my-world".into())).unwrap(),
+            args(&Request::DeleteInstance {
+                id: "my-world".into(),
+                home: "instances/my-world".into()
+            })
+            .unwrap(),
             ["instance", "delete", "--", "my-world"]
         );
         let install = args(&Request::Install {

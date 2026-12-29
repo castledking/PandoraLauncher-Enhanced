@@ -15,6 +15,7 @@ pub struct Instance {
     #[serde(default)]
     pub kind: String,
     /// The version it's pinned to. Without one it plays the newest installed.
+    pub version: Option<String>,
     pub version_label: Option<String>,
     #[serde(default)]
     pub selected: bool,
@@ -26,6 +27,11 @@ pub struct Instance {
 }
 
 impl Instance {
+    /// The launcher's main profile can be renamed. Older launchers omit the kind.
+    pub fn can_delete(&self) -> bool {
+        self.kind != "default" && self.id != "horizon" && self.java.is_none()
+    }
+
     /// Whether registry content can go in it. A modpack's content is the pack's own.
     pub fn takes_content(&self) -> bool {
         self.kind != "pack" && self.java.is_none()
@@ -124,12 +130,28 @@ pub enum ServerAction {
 pub enum Request {
     OpenLauncher,
     Instances,
-    CreateInstance(String),
+    SignIn(Option<Uuid>),
+    CreateInstance {
+        name: String,
+        version: Option<String>,
+    },
+    SetVersion {
+        id: String,
+        version: String,
+    },
+    ImportBuild {
+        path: PathBuf,
+        base: String,
+        trust_unsigned: bool,
+    },
     RenameInstance {
         id: String,
         name: String,
     },
-    DeleteInstance(String),
+    DeleteInstance {
+        id: String,
+        home: PathBuf,
+    },
     /// Resolves once the game has exited. The modal action finishes when it has started, and
     /// cancelling it stops the preparations or the game.
     Play {
@@ -170,8 +192,9 @@ pub enum Response {
     Instances {
         entries: Vec<Instance>,
         // Older launchers may not report installed versions.
-        has_version: Option<bool>,
+        versions: Option<Vec<String>>,
     },
+    Imported(String),
     Servers(Vec<Server>),
     Registry(Arc<[Project]>),
     Installed(Vec<Installed>),

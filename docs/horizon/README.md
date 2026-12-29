@@ -8,6 +8,17 @@ Install the [Horizon Launcher](https://playhorizon.dev/download), then open **Ho
 
 Pandora finds the launcher on the executable search path, in `~/.local/bin`, or where its installer put it. If it's somewhere else, **Choose the launcher** on the Instances page points Pandora to it.
 
+## Skyline and older versions
+
+In **Horizon → Instances**, open **Launcher**. On Linux, **Use installed Skyline** selects the wrapper installed by [Skyline](https://github.com/Antsahw/Skyline) at `~/.local/share/skyline/skyline` or `$SKYLINE_HOME/skyline`. For a different location, use **Choose the launcher** and select the `skyline` wrapper. It sets the folders for Skyline’s accounts, game and instances. Selecting the binary beside it would open the ordinary Horizon folders.
+
+- **Sign in with Microsoft** checks the selected account with that launcher and opens its sign-in flow if needed. Starting a game still does this automatically.
+- **Create Instance → Game version** offers every installed version reported by the launcher, including older and imported builds. Leave **Newest version** selected to follow updates. Use **Change game version** in an existing instance’s menu to change the pin.
+- **Import game build** takes a local Horizon client executable or ZIP. Install a compatible base version in the launcher first. Check the file and base before choosing **Trust and import**. Unsigned code can run with your permissions. Horizon may select the imported build for its current instance.
+- **Find Horizon automatically** returns to normal launcher discovery. If the system command also opens Skyline, use **Choose the launcher** to point to a separate Horizon installation.
+
+Pandora remembers the launcher you picked. Skyline’s installer handles its Java bridge and mod setup. The version picker lists installed builds only.
+
 ## Play
 
 **Launch** on the Quickplay page starts the instance played last, and **Start** on the Instances page starts any of them. Whatever is missing is set up on the way, with its progress shown and a way to cancel:

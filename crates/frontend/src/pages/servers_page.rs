@@ -86,14 +86,12 @@ impl Page for ServersPage {
     }
 
     fn on_glass(&self, cx: &App) -> bool {
-        !self.scrollable(cx) && !self.server_table.read(cx).delegate().show_empty_state(cx)
+        !self.scrollable(cx) || crate::component::glass::has_background(cx)
     }
 
     fn scrollable(&self, cx: &App) -> bool {
-        match InterfaceConfig::get(cx).servers_view_mode {
-            ViewMode::Cards => true,
-            ViewMode::List | ViewMode::Compact => false,
-        }
+        InterfaceConfig::get(cx).servers_view_mode == ViewMode::Cards
+            || self.server_table.read(cx).delegate().show_empty_state(cx)
     }
 }
 
@@ -104,7 +102,9 @@ impl Render for ServersPage {
         if self.server_table.read(cx).delegate().show_empty_state(cx) {
             return div()
                 .relative()
-                .size_full()
+                .w_full()
+                .min_h_full()
+                .flex_shrink_0()
                 .child(background())
                 .child(render_empty_state(cx))
                 .into_any_element();

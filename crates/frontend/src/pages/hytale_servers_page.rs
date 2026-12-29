@@ -150,11 +150,12 @@ impl Page for HytaleServersPage {
     }
 
     fn on_glass(&self, cx: &App) -> bool {
-        !self.scrollable(cx) && !self.table.read(cx).delegate().items.is_empty()
+        !self.scrollable(cx) || crate::component::glass::has_background(cx)
     }
 
     fn scrollable(&self, cx: &App) -> bool {
         InterfaceConfig::get(cx).hytale_servers_view_mode == ViewMode::Cards
+            || self.table.read(cx).delegate().items.is_empty()
     }
 }
 

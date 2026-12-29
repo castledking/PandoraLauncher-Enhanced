@@ -82,6 +82,7 @@ pub struct PlayerModelWidget {
     last_render: Instant,
     /// Where the model was right-clicked, while the menu that opens is up.
     layers_menu: Option<Point<Pixels>>,
+    pub loading_skin: bool,
 }
 
 /// Asks for the shown skin to be opened in the skin editor.
@@ -124,6 +125,7 @@ impl PlayerModelWidget {
             last_drag: None,
             last_render: Instant::now(),
             layers_menu: None,
+            loading_skin: false,
         }
     }
 
@@ -160,20 +162,6 @@ impl PlayerModelWidget {
 
     pub fn get_variant(&self) -> SkinVariant {
         self.variant
-    }
-
-    pub fn set_skin_and_cape(
-        &mut self,
-        cx: &mut App,
-        skin: UniqueBytes,
-        variant: SkinVariant,
-        cape: Option<UniqueBytes>,
-    ) {
-        self.variant = variant;
-        let mut state = self.player_model_state.as_mut(cx);
-        state.skin = skin;
-        state.variant = variant;
-        state.cape = cape;
     }
 
     fn on_yaw_changed(&mut self, _: Entity<SliderState>, event: &SliderEvent, cx: &mut Context<Self>) {
@@ -295,7 +283,20 @@ impl PlayerModelWidget {
         v_flex()
             .items_center()
             .id("player_model_widget")
-            .child(player)
+            .when_else(
+                self.loading_skin,
+                |view| {
+                    view.child(
+                        div()
+                            .size_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(gpui_component::spinner::Spinner::new()),
+                    )
+                },
+                |view| view.child(player),
+            )
             .cursor_grab()
             .on_mouse_down(MouseButton::Left, cx.listener(|widget, _, _, _| widget.last_drag = None))
             .on_drag(RotatingModel, |_, _, _, cx| cx.new(|_| RotatingModel))

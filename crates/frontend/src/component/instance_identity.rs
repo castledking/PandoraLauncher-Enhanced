@@ -7,6 +7,18 @@ use crate::{
     pages::servers_page::platform_icon, png_render_cache,
 };
 
+/// Marks installations that belong to the game's own launcher.
+pub(crate) fn managed_installation(index: usize, cx: &App) -> impl IntoElement {
+    div()
+        .id(("managed-installation", index))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .text_color(cx.theme().muted_foreground)
+        .child(Icon::new(PandoraIcon::Lock).size_3())
+        .tooltip(|window, cx| Tooltip::new(t::instance::launcher_managed()).build(window, cx))
+}
+
 pub(crate) fn select_icon(id: InstanceID, backend_handle: &BackendHandle, window: &mut Window, cx: &mut App) {
     let backend_handle = backend_handle.clone();
     modals::select_icon::open_select_icon(

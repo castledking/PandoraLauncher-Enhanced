@@ -18,7 +18,12 @@ use gpui_component::{
 use schema::game::GameId;
 
 use crate::{
-    component::{glass::glass_card, instance_identity::card_size, responsive_grid::ResponsiveGrid, welcome::Welcome},
+    component::{
+        glass::glass_card,
+        instance_identity::{card_size, managed_installation},
+        responsive_grid::ResponsiveGrid,
+        welcome::Welcome,
+    },
     entity::DataEntities,
     icon::PandoraIcon,
     pages::{
@@ -126,12 +131,23 @@ fn render_card(index: usize, install: &HytaleInstall, cx: &App) -> impl IntoElem
         .rounded(theme.radius_lg)
         .child(glass_card(cx))
         .child(
-            h_flex().w_full().gap_2().child(default_server_icon(px(56.), cx)).child(
+            h_flex().w_full().gap_2().child(default_server_icon(px(64.), cx)).child(
                 v_flex()
                     .w_full()
                     .min_w_0()
                     .gap_0p5()
-                    .child(div().truncate().font_semibold().child(format!("{} {channel}", GameId::Hytale.name())))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_semibold()
+                                    .child(format!("{} {channel}", GameId::Hytale.name())),
+                            )
+                            .child(managed_installation(index, cx)),
+                    )
                     .children(version)
                     .child(line(t::hytale::client::installed_by().into())),
             ),
@@ -170,6 +186,10 @@ impl Page for HytaleInstancesPage {
             .label(t::hytale::client::open_launcher())
             .on_click(|_, _, cx| open_hytale_launcher(cx));
         Some(h_flex().child(open).into_any_element())
+    }
+
+    fn on_glass(&self, cx: &App) -> bool {
+        crate::component::glass::has_background(cx)
     }
 
     fn scrollable(&self, _: &App) -> bool {

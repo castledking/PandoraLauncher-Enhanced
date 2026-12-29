@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 use bridge::{
     account::Account,
     capes::community_url,
-    message::{AccountSkinResult, MessageToBackend, SkinDestination},
+    message::{MessageToBackend, SkinDestination},
     modal_action::ModalAction,
 };
 use gpui::{prelude::*, *};
@@ -31,7 +31,7 @@ use crate::{
         player_model::{DEFAULT_YAW, PlayerModelState},
         player_model_widget::{PlayerModelWidget, PlayerPage},
     },
-    entity::DataEntities,
+    entity::{DataEntities, account::AccountPreview},
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     minecraft_capes,
@@ -80,6 +80,15 @@ enum Added {
     /// Something else, with its name.
     Picture(String, Vec<u8>),
 }
+
+/// Keep decoded local files between page visits. We still check the folders for edits.
+#[derive(Default, Clone)]
+struct LibraryPreview {
+    capes: Option<Vec<SavedCape>>,
+    ears: Option<Vec<cape_library::SavedEars>>,
+}
+
+impl Global for LibraryPreview {}
 
 pub struct CapesPage {
     data: DataEntities,
@@ -149,6 +158,13 @@ impl CapesPage {
             _subscriptions: subscriptions,
         };
         this.ears.set_skin(&this.model.read(cx).skin.clone(), cx);
+        let cached = cx.default_global::<LibraryPreview>().clone();
+        if let Some(capes) = cached.capes {
+            this.set_library(capes, cx);
+        }
+        if let Some(ears) = cached.ears {
+            this.set_ears(ears, cx);
+        }
         this.show_last_saved(cx);
         this.dress_as_account(cx);
         this
@@ -166,21 +182,31 @@ impl CapesPage {
             return;
         }
         self.wearer = account;
+        self.dress(cx);
         let Some(account) = account else {
-            self.dress(None, cx);
+            self._loading_skin = Task::ready(());
             return;
         };
+        let loading = cx.default_global::<AccountPreview>().skin.is_none();
+        self.player.update(cx, |player, _| player.loading_skin = loading);
         let (result, skin) = tokio::sync::oneshot::channel();
         self.data.backend_handle.send(MessageToBackend::GetAccountSkin { account, result });
         self._loading_skin = cx.spawn(async move |this, cx| {
-            if let Ok(AccountSkinResult::Success { skin, variant }) = skin.await {
-                _ = this.update(cx, |this, cx| this.dress(skin.map(|skin| (skin, variant)), cx));
-            }
+            let result = skin.await;
+            _ = this.update(cx, |this, cx| {
+                if this.wearer != Some(account) {
+                    return;
+                }
+                if let Ok(skin) = result {
+                    cx.default_global::<AccountPreview>().remember(account, &skin, None);
+                }
+                this.dress(cx);
+            });
         });
     }
 
-    fn dress(&mut self, wearer: Option<(UniqueBytes, schema::minecraft_profile::SkinVariant)>, cx: &mut Context<Self>) {
-        skin_editor::set_wearer(wearer, cx);
+    fn dress(&mut self, cx: &mut Context<Self>) {
+        self.player.update(cx, |player, _| player.loading_skin = false);
         let (skin, variant) = skin_editor::wearer(cx);
         self.ears.set_skin(&skin, cx);
         self.model.update(cx, |model, cx| {
@@ -222,6 +248,7 @@ impl CapesPage {
                 (cape.file.clone(), known.unwrap_or_else(|| CapeView::new(cape.preview.clone(), cx)))
             })
             .collect();
+        cx.default_global::<LibraryPreview>().capes = Some(capes.clone());
         self.capes = Some(capes);
 
         // The one that's worn may have been changed or deleted

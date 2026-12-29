@@ -1,11 +1,12 @@
 //! Horizon's workspace. The official launcher manages the game, its sign-in, the signed registry
 //! and the servers; these pages show what it says and ask it for changes.
 pub mod discover;
+mod launcher;
 pub mod list;
 
 use gpui::{prelude::*, *};
 use gpui_component::{
-    Sizable,
+    Disableable, Sizable,
     button::{Button, ButtonVariants},
     spinner::Spinner,
 };
@@ -35,6 +36,7 @@ fn not_connected(data: &DataEntities, cx: &App) -> Option<AnyElement> {
     let choose = {
         let data = data.clone();
         Button::new("horizon-choose")
+            .disabled(!state.can_switch())
             .large()
             .icon(PandoraIcon::FolderOpen)
             .label(t::horizon::welcome::choose())
@@ -58,6 +60,7 @@ fn not_connected(data: &DataEntities, cx: &App) -> Option<AnyElement> {
                 .on_click(|_, _, cx| cx.open_url(DOWNLOAD_PAGE)),
         )
         .action(choose)
+        .action(launcher::menu(data, cx))
         .into_any_element(),
     )
 }

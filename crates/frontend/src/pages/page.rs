@@ -8,7 +8,7 @@ pub trait Page: Sized + Render {
 
     fn scrollable(&self, cx: &App) -> bool;
 
-    /// Whether the page is a pane of glass up to its edges, so that what's above it is as well.
+    /// Whether to draw the page toolbar on glass.
     fn on_glass(&self, _: &App) -> bool {
         false
     }

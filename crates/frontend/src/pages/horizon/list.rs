@@ -13,7 +13,7 @@ use gpui_component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
-    select::{SelectEvent, SelectState},
+    select::{Select, SelectEvent, SelectState},
     table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
     v_flex,
 };
@@ -24,7 +24,7 @@ use crate::{
     component::{
         error_alert::ErrorAlert,
         glass::glass_card,
-        instance_identity::{card_size, icon_size, name_button},
+        instance_identity::{card_size, icon_size, managed_installation, name_button},
         instance_list::{delete_menu_item, folder_button},
         list_order::{self, ListOrder},
         named_dropdown::{NamedDropdown, NamedDropdownItem},
@@ -179,11 +179,7 @@ impl Page for HorizonListPage {
         if super::not_connected(&self.data, cx).is_some() {
             return None;
         }
-        let data = self.data.clone();
-        let open = Button::new("horizon-open")
-            .icon(PandoraIcon::ExternalLink)
-            .label(t::horizon::open())
-            .on_click(move |_, window, cx| horizon::open_launcher(&data, window, cx));
+        let open = super::launcher::menu(&self.data, cx);
         let list = self.table.read(cx).delegate();
         let summary = (self.kind == ListKind::Servers && !list.items.is_empty()).then(|| {
             let running = list.items.iter().filter(|item| item.status(&self.data, cx) == InstanceStatus::Running);
@@ -194,7 +190,7 @@ impl Page for HorizonListPage {
     }
 
     fn on_glass(&self, cx: &App) -> bool {
-        !self.scrollable(cx)
+        !self.scrollable(cx) || crate::component::glass::has_background(cx)
     }
 
     fn scrollable(&self, cx: &App) -> bool {
@@ -268,7 +264,7 @@ impl Item {
 }
 
 fn version_label(instance: &Instance) -> SharedString {
-    match &instance.version_label {
+    match instance.version_label.as_ref().or(instance.version.as_ref()) {
         Some(version) => version.clone().into(),
         None => t::horizon::instances::newest_version().into(),
     }
@@ -307,14 +303,21 @@ fn item_icon(item: &Item, view: ViewMode, cx: &App) -> AnyElement {
 }
 
 /// The name, which renames an instance when it's clicked. Horizon has no way to rename a server.
-fn item_name(index: usize, item: &Item, data: &DataEntities) -> AnyElement {
+fn item_name(index: usize, item: &Item, data: &DataEntities, cx: &App) -> AnyElement {
     match item {
         Item::Instance(instance) => {
+            let managed = !instance.can_delete();
             let instance = instance.clone();
             let data = data.clone();
-            name_button(("rename-instance", index), instance.name.clone().into(), move |window, cx| {
+            let name = name_button(("rename-instance", index), instance.name.clone().into(), move |window, cx| {
                 rename(&instance, &data, window, cx)
-            })
+            });
+            h_flex()
+                .min_w_0()
+                .gap_1p5()
+                .child(name)
+                .when(managed, |row| row.child(managed_installation(index, cx)))
+                .into_any_element()
         },
         Item::Server(server) => div()
             .min_w_0()
@@ -456,16 +459,27 @@ fn menu_items(menu: PopupMenu, item: &Item, data: &DataEntities, cx: &App) -> Po
         Item::Instance(_) => t::horizon::open_folder(),
         Item::Server(_) => t::server::action::open_folder(),
     })
+    .icon(PandoraIcon::FolderOpen)
     .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx));
     let menu = menu.item(open_folder);
     match item {
         Item::Instance(instance) => menu
-            .item(PopupMenuItem::new(t::common::rename()).on_click({
+            .item(PopupMenuItem::new(t::common::rename()).icon(PandoraIcon::Pencil).on_click({
                 let instance = instance.clone();
                 let data = data.clone();
                 move |_, window, cx| rename(&instance, &data, window, cx)
             }))
-            .when(can_remove(item), |menu| {
+            .when(instance.takes_content() && !data.horizon.read(cx).versions.is_empty(), |menu| {
+                let instance = instance.clone();
+                let data = data.clone();
+                menu.item(
+                    PopupMenuItem::new(t::horizon::change_version())
+                        .icon(PandoraIcon::Layers)
+                        .disabled(status != InstanceStatus::NotRunning)
+                        .on_click(move |_, window, cx| super::launcher::change_version(&data, &instance, window, cx)),
+                )
+            })
+            .when(instance.can_delete(), |menu| {
                 let label = t::instance::delete();
                 menu.separator()
                     .item(remove_item(label, status == InstanceStatus::NotRunning, item, data))
@@ -511,7 +525,15 @@ fn remove_item(label: &'static str, possible: bool, item: &Item, data: &DataEnti
 
 fn remove(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
     let request = match item {
-        Item::Instance(instance) => Request::DeleteInstance(instance.id.clone()),
+        Item::Instance(instance) => {
+            if !instance.can_delete() || item.status(data, cx) != InstanceStatus::NotRunning {
+                return;
+            }
+            Request::DeleteInstance {
+                id: instance.id.clone(),
+                home: instance.home.clone(),
+            }
+        },
         Item::Server(server) => Request::ForgetServer(server.dir.clone()),
     };
     horizon::change(data, request, t::horizon::change_error(), false, window, cx, |_, _, _| {});
@@ -524,12 +546,11 @@ fn menu_button(index: usize, item: &Item, data: &DataEntities, size: gpui_compon
         .ghost()
         .with_size(size)
         .icon(PandoraIcon::Menu)
+        .tooltip(match item {
+            Item::Instance(_) => t::horizon::instance_actions(),
+            Item::Server(_) => t::horizon::server_actions(),
+        })
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| menu_items(menu, &item, &data, cx))
-}
-
-/// Horizon keeps the instance it came with.
-fn can_remove(item: &Item) -> bool {
-    !matches!(item, Item::Instance(instance) if instance.kind == "default")
 }
 
 fn open_remove_dialog(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
@@ -552,7 +573,24 @@ fn open_remove_dialog(item: &Item, data: &DataEntities, window: &mut Window, cx:
         let data = data.clone();
         dialog
             .title(SharedString::from(title.clone()))
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(description))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .text_sm()
+                            .child(Icon::new(PandoraIcon::FolderOpen).size_4().flex_shrink_0())
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_ellipsis_start()
+                                    .child(item.folder().display().to_string()),
+                            ),
+                    )
+                    .child(div().text_sm().text_color(cx.theme().muted_foreground).child(description)),
+            )
             .footer(
                 h_flex()
                     .w_full()
@@ -615,7 +653,7 @@ fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> 
                     .w_full()
                     .gap_0p5()
                     .pr_6()
-                    .child(div().min_w_0().font_semibold().child(item_name(index, item, data)))
+                    .child(div().min_w_0().font_semibold().child(item_name(index, item, data, cx)))
                     .children(details),
             ),
         )
@@ -699,6 +737,8 @@ impl HorizonList {
         let mut columns = Vec::from_iter(icons);
         columns.extend([
             list_order::controls_column(cx),
+            // Keep the actions reachable even if the metadata needs horizontal scrolling.
+            column("menu", "", 34.).fixed_left().resizable(false).selectable(false).p_0(),
             column("name", t::instance::name(), 220.).sortable(),
         ]);
         columns.extend(match kind {
@@ -711,7 +751,6 @@ impl HorizonList {
                 column("folder", t::horizon::folder(), 320.).sortable(),
             ],
         });
-        columns.push(column("menu", "", 44.).resizable(false));
         list_order::apply_widths(&mut columns, InterfaceConfig::get(cx).column_widths.get(Self::widths_key(kind)));
         columns
     }
@@ -829,7 +868,7 @@ impl TableDelegate for HorizonList {
                     .into_any_element()
             },
             ("icon", _) => cell().pl(ICON_INSET).justify_center().child(item_icon(item, view, cx)).into_any_element(),
-            ("name", _) => cell().gap_2().child(item_name(row, item, &self.data)).into_any_element(),
+            ("name", _) => cell().gap_2().child(item_name(row, item, &self.data, cx)).into_any_element(),
             ("version", Item::Instance(instance)) => text(version_label(instance)),
             ("playtime", Item::Instance(instance)) => text(playtime_label(instance)),
             ("status", _) => cell().child(status_pill(item.status(&self.data, cx), cx)).into_any_element(),
@@ -844,6 +883,7 @@ struct CreateState {
     data: DataEntities,
     kind: ListKind,
     name: Entity<InputState>,
+    version: Option<super::launcher::VersionSelect>,
     operator: Entity<InputState>,
     accept_eula: bool,
     _subscriptions: Vec<Subscription>,
@@ -878,6 +918,8 @@ fn open_create(kind: ListKind, data: &DataEntities, window: &mut Window, cx: &mu
         CreateState {
             data: data.clone(),
             kind,
+            version: (kind == ListKind::Instances && !data.horizon.read(cx).versions.is_empty())
+                .then(|| super::launcher::versions(data, None, true, window, cx)),
             _subscriptions: vec![cx.subscribe(&name, repaint), cx.subscribe(&operator, repaint)],
             name,
             operator,
@@ -912,6 +954,9 @@ fn open_create(kind: ListKind, data: &DataEntities, window: &mut Window, cx: &mu
                             let server = matches!(request, Request::CreateServer { .. });
                             let error = match server {
                                 true => t::server::create::error(),
+                                false if matches!(request, Request::CreateInstance { version: Some(_), .. }) => {
+                                    t::horizon::change_error()
+                                },
                                 false => t::horizon::instances::create_error(),
                             };
                             horizon::change(&data, request, error, server, window, cx, |_, _, _| {});
@@ -926,7 +971,10 @@ impl CreateState {
     fn request(&self, cx: &App) -> (DataEntities, Request) {
         let name = self.name.read(cx).value().trim().to_owned();
         let request = match self.kind {
-            ListKind::Instances => Request::CreateInstance(name),
+            ListKind::Instances => Request::CreateInstance {
+                name,
+                version: self.version.as_ref().and_then(|v| v.read(cx).selected_value().cloned()).flatten(),
+            },
             ListKind::Servers => Request::CreateServer {
                 name,
                 operator: self.operator.read(cx).value().trim().to_owned(),
@@ -948,7 +996,15 @@ impl CreateState {
         let named = !self.name.read(cx).value().trim().is_empty();
         let name = field(t::instance::name(), &self.name, None);
         if self.kind == ListKind::Instances {
-            return (t::instance::create(), t::instance::create(), named, name.into_any_element());
+            let body = v_flex().gap_4().child(name).when_some(self.version.as_ref(), |body, version| {
+                body.child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_sm().font_medium().child(t::horizon::version()))
+                        .child(Select::new(version).w_full()),
+                )
+            });
+            return (t::instance::create(), t::instance::create(), named, body.into_any_element());
         }
 
         let eula = h_flex()
@@ -988,5 +1044,21 @@ impl CreateState {
             .into_any_element();
         let ready = named && operator_named && self.accept_eula;
         (t::server::create::title(), t::server::create::action(), ready, body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Instance, version_label};
+
+    #[test]
+    fn shows_the_pinned_tag_even_without_a_display_label() {
+        let mut instance: Instance = serde_json::from_str(
+            r#"{"id":"test","name":"Test","home":"test","version":"0.2.98","version_label":null}"#,
+        )
+        .unwrap();
+        assert_eq!(version_label(&instance).as_ref(), "0.2.98");
+        instance.version_label = Some("Skyline".into());
+        assert_eq!(version_label(&instance).as_ref(), "Skyline");
     }
 }

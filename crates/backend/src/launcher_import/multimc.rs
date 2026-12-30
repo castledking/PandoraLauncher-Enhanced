@@ -340,6 +340,10 @@ async fn import_accounts_from_multimc(
                     tracker.add_count(1);
 
                     if let Some(account) = accounts.accounts.get_mut(&profile.id) {
+                        if account.offline {
+                            account.offline_skin = None;
+                            account.head = None;
+                        }
                         account.offline = false;
                         account.username = profile.name.clone();
                     } else {
@@ -349,6 +353,7 @@ async fn import_accounts_from_multimc(
                                 username: profile.name.clone(),
                                 offline: false,
                                 head: None,
+                                offline_skin: None,
                             },
                         );
                     }

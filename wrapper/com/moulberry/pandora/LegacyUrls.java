@@ -29,6 +29,13 @@ class LegacyUrls extends URLStreamHandler implements URLStreamHandlerFactory {
     private boolean login;
     /** Finds the skins and capes of games up to 1.7.5, which ask for them by player name. */
     private boolean skins;
+    private String offlinePlayer;
+    private byte[] offlineTexture;
+
+    void offlineSkin(String player, byte[] png, boolean slim) throws IOException {
+        this.offlineTexture = LegacySkins.toOldLayout(png, slim);
+        this.offlinePlayer = player;
+    }
 
     LegacyUrls() throws MalformedURLException {
         this.http = new URL("http://" + OLD_HOST);
@@ -43,7 +50,7 @@ class LegacyUrls extends URLStreamHandler implements URLStreamHandlerFactory {
     }
 
     void install(String mainClass) throws ReflectiveOperationException {
-        if (!this.login && !this.skins) {
+        if (!this.login && !this.skins && this.offlinePlayer == null) {
             return;
         }
         // Quilt owns the JVM's single URL factory to load its virtual file systems.
@@ -68,10 +75,16 @@ class LegacyUrls extends URLStreamHandler implements URLStreamHandlerFactory {
 
     @Override
     protected URLConnection openConnection(URL url, Proxy proxy) throws IOException {
-        if (this.skins) {
+        if (this.skins || this.offlinePlayer != null) {
             LegacySkins.Texture texture = LegacySkins.requested(url);
             if (texture != null) {
-                return new LegacySkins.Connection(url, texture, proxy);
+                if (texture.player.equalsIgnoreCase(this.offlinePlayer)) {
+                    // Never get the cape of an online namesake.
+                    return new LegacySkins.Connection(url, texture, proxy, this.offlineTexture);
+                }
+                if (this.skins) {
+                    return new LegacySkins.Connection(url, texture, proxy, null);
+                }
             }
         }
 

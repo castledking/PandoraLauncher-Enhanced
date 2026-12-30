@@ -247,12 +247,14 @@ class LegacySkins {
     static class Connection extends HttpURLConnection {
         private final Texture texture;
         private final Proxy proxy;
+        private final byte[] local;
         private byte[] png;
 
-        Connection(URL url, Texture texture, Proxy proxy) {
+        Connection(URL url, Texture texture, Proxy proxy, byte[] local) {
             super(url);
             this.texture = texture;
             this.proxy = proxy;
+            this.local = local;
         }
 
         @Override
@@ -260,7 +262,7 @@ class LegacySkins {
             if (this.connected) {
                 return;
             }
-            this.png = fetch(this.texture, this.proxy);
+            this.png = this.local == null ? fetch(this.texture, this.proxy) : (this.texture.cape ? null : this.local);
             this.responseCode = this.png == null ? HTTP_NOT_FOUND : HTTP_OK;
             this.responseMessage = this.png == null ? "Not Found" : "OK";
             this.connected = true;

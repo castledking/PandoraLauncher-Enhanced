@@ -68,6 +68,7 @@ mod defaults;
 pub use defaults::apply_global_launch_defaults;
 pub mod hooks;
 mod legacy;
+pub(crate) mod offline_skin;
 
 #[cfg(target_os = "linux")]
 mod linux_display;
@@ -3061,8 +3062,24 @@ impl LaunchContext {
         if version_order(&self.configuration.minecraft_version) < (1, 7, 0) {
             stdin_arguments.push_str("legacy\nlogin\n");
         }
-        if self.configuration.old_skins && finds_skins_by_name(&self.configuration.minecraft_version) {
-            stdin_arguments.push_str("legacy\nskins\n");
+        if finds_skins_by_name(&self.configuration.minecraft_version) {
+            if self.configuration.old_skins {
+                stdin_arguments.push_str("legacy\nskins\n");
+            }
+            if let Some(skin) = &self.login_info.offline_skin {
+                use base64::{Engine, engine::general_purpose::STANDARD};
+                // Keep the image off the command line, just like the other wrapper inputs.
+                stdin_arguments.push_str("offlineSkin\n");
+                stdin_arguments.push_str(&STANDARD.encode(self.login_info.username.as_bytes()));
+                stdin_arguments.push('\n');
+                stdin_arguments.push_str(if skin.variant == schema::minecraft_profile::SkinVariant::Slim {
+                    "slim\n"
+                } else {
+                    "classic\n"
+                });
+                stdin_arguments.push_str(&STANDARD.encode(&*skin.png));
+                stdin_arguments.push('\n');
+            }
         }
 
         stdin_arguments.push_str("launch\n");

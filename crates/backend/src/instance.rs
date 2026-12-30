@@ -50,6 +50,8 @@ pub struct Instance {
     pub stats: Persistent<InstanceStats>,
 
     pub launch_keepalive: Option<KeepAliveHandle>,
+    /// Keep the local files until all games using this instance have exited.
+    pub(crate) local_skins: Vec<crate::launch::offline_skin::LocalSkin>,
     pub processes: Vec<PandoraProcess>,
     pub closing_processes: Vec<(PandoraProcess, Instant)>,
     session_started_at: Option<Instant>,
@@ -1082,6 +1084,7 @@ impl Instance {
             stats,
 
             launch_keepalive: None,
+            local_skins: Vec::new(),
             processes: Vec::new(),
             closing_processes: Vec::new(),
             session_started_at: None,

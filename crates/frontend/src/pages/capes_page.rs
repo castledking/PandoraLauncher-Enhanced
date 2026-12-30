@@ -216,6 +216,9 @@ impl CapesPage {
     fn dress_as_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let account = self.account(cx).map(|account| account.uuid);
         if self.wearer == account {
+            if account.is_none() {
+                self.dress(cx);
+            }
             return;
         }
         self.reset = PreviewReset::Available;

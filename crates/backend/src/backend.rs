@@ -772,6 +772,9 @@ impl BackendState {
             }
 
             self.restore_mods_folder_if_stopped(instance);
+            if !instance.local_skins.is_empty() && instance.is_stopped() {
+                instance.local_skins.clear();
+            }
             if (instance.rename_folder_when_stopped || instance.delete_when_stopped.is_some()) && instance.is_stopped() {
                 deferred_changes.push(instance.id);
             }
@@ -2131,6 +2134,7 @@ impl BackendState {
                             uuid,
                             username: account.username.clone(),
                             access_token: None,
+                            offline_skin: account.offline_skin.clone(),
                         });
                     }
                     Some((uuid, account.username.clone()))
@@ -2150,6 +2154,7 @@ impl BackendState {
                     uuid,
                     username,
                     access_token: None,
+                    offline_skin: None,
                 });
             }
 
@@ -2160,6 +2165,7 @@ impl BackendState {
             uuid: profile.id,
             username: profile.name.clone(),
             access_token: Some(access_token),
+            offline_skin: None,
         })
     }
 }

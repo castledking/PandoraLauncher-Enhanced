@@ -2450,18 +2450,12 @@ impl BackendState {
                 modal_action.set_finished();
             },
             MessageToBackend::AddOfflineAccount { name, uuid } => {
-                let mut account_info = self.account_info.write();
-                self.minecraft_capes.forget(uuid);
-                account_info.modify(|account_info| {
-                    account_info.accounts.insert(
-                        uuid,
-                        BackendAccount {
-                            username: name,
-                            offline: true,
-                            head: None,
-                        },
-                    );
-                    account_info.selected_account = Some(uuid);
+                self.account_info.write().modify(|info| {
+                    if let Err(error) = info.add_offline(name, uuid) {
+                        self.send.send_error(error);
+                    } else {
+                        self.minecraft_capes.forget(uuid);
+                    }
                 });
             },
             MessageToBackend::SelectAccount { uuid } => {
@@ -2693,6 +2687,13 @@ impl BackendState {
                 crate::launcher_import::import_from_other_launcher(self, launcher, import_job, modal_action).await;
             },
             MessageToBackend::GetAccountSkin { account, result } => {
+                if let Some(local) = self.account_info.read().get_ref().accounts.get(&account).filter(|a| a.offline) {
+                    _ = result.send(AccountSkinResult::Success {
+                        skin: local.offline_skin.as_ref().map(|s| s.png.clone()),
+                        variant: local.offline_skin.as_ref().map_or(SkinVariant::Classic, |s| s.variant),
+                    });
+                    return;
+                }
                 let backend = self.clone();
                 tokio::task::spawn(async move {
                     let Some(account) = backend.get_minecraft_profile(account).await else {
@@ -2710,7 +2711,17 @@ impl BackendState {
                     }
                 });
             },
+            MessageToBackend::SetOfflineSkin { account, skin } => {
+                self.account_info.write().modify(|info| {
+                    if let Err(error) = info.set_offline_skin(account, skin) {
+                        self.send.send_error(error);
+                    }
+                });
+            },
             MessageToBackend::SetAccountSkin { account, skin, variant } => {
+                if self.account_info.read().get_ref().accounts.get(&account).is_none_or(|a| a.offline) {
+                    return;
+                }
                 let Some((_, access_token)) = self.noninteractive_login_flow(account).await else {
                     self.send.send_error("Unable to get access token");
                     return;
@@ -2772,6 +2783,10 @@ impl BackendState {
                 }
             },
             MessageToBackend::GetAccountCapes { account, result } => {
+                if self.account_info.read().get_ref().accounts.get(&account).is_some_and(|a| a.offline) {
+                    _ = result.send(AccountCapesResult::Success { capes: Vec::new() });
+                    return;
+                }
                 let backend = self.clone();
                 tokio::task::spawn(async move {
                     let Some(account) = backend.get_minecraft_profile(account).await else {
@@ -2783,6 +2798,9 @@ impl BackendState {
                 });
             },
             MessageToBackend::SetAccountCape { account, cape } => {
+                if self.account_info.read().get_ref().accounts.get(&account).is_none_or(|a| a.offline) {
+                    return;
+                }
                 let Some((_, access_token)) = self.noninteractive_login_flow(account).await else {
                     self.send.send_error("Unable to get access token");
                     return;
@@ -3307,6 +3325,19 @@ impl BackendState {
         }
         modal_action.clear_trackers();
 
+        // Use the account chosen for this instance, never a failed Microsoft login.
+        // Legacy clients receive the texture directly through the launch wrapper.
+        let mut local_skin = None;
+        if let Some(skin) = &login_info.offline_skin
+            && configuration.loader != Loader::Vanilla
+            && !schema::server::finds_skins_by_name(&configuration.minecraft_version)
+        {
+            match crate::launch::offline_skin::LocalSkin::install(&dot_minecraft, &login_info.username, skin) {
+                Ok(file) => local_skin = Some(file),
+                Err(err) => self.send.send_warning(format!("Could not prepare the offline skin: {err}")),
+            }
+        }
+
         let launch_tracker = modal_action.push_tracker("Launching".into());
         let result = self
             .launcher
@@ -3373,6 +3404,7 @@ impl BackendState {
                 child.stdout.take();
 
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
+                    instance.local_skins.extend(local_skin);
                     instance.processes.push(child.process);
                     instance.post_exit_hook = post_exit_hook;
                     instance.update_session();
@@ -3792,7 +3824,9 @@ impl BackendState {
         let mut account_info = self.account_info.write();
 
         let info = account_info.get();
-        if info.accounts.contains_key(&profile.id) && (!select || info.selected_account == Some(profile.id)) {
+        if info.accounts.get(&profile.id).is_some_and(|a| !a.offline)
+            && (!select || info.selected_account == Some(profile.id))
+        {
             drop(account_info);
             if let Some(skin) = profile.active_skin().cloned() {
                 SkinManager::update_account(self, profile.id, skin.url);
@@ -3801,7 +3835,7 @@ impl BackendState {
         }
 
         account_info.modify(|info| {
-            if !info.accounts.contains_key(&profile.id) {
+            if info.accounts.get(&profile.id).is_none_or(|a| a.offline) {
                 let account = BackendAccount::new_from_profile(profile);
                 info.accounts.insert(profile.id, account);
             }

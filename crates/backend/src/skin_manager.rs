@@ -63,6 +63,26 @@ fn head_of(skin: &DynamicImage) -> Option<UniqueBytes> {
     Some(UniqueBytes::new(&png))
 }
 
+/// Check the dimensions before decoding, including when a skin came from the account file.
+pub(crate) fn decode_offline_skin(skin: &bridge::account::OfflineSkin) -> Result<DynamicImage, &'static str> {
+    const INVALID: &str = "Choose a 64×64 or 64×32 PNG skin.";
+    if skin.png.len() > 1024 * 1024 {
+        return Err("Choose a PNG skin no larger than 1 MiB.");
+    }
+    if skin.variant == SkinVariant::Other {
+        return Err(INVALID);
+    }
+    let reader = image::ImageReader::with_format(Cursor::new(&*skin.png), image::ImageFormat::Png);
+    if !matches!(reader.into_dimensions(), Ok((64, 32 | 64))) {
+        return Err(INVALID);
+    }
+    image::load_from_memory_with_format(&skin.png, image::ImageFormat::Png).map_err(|_| INVALID)
+}
+
+pub(crate) fn offline_head(skin: &bridge::account::OfflineSkin) -> Result<UniqueBytes, &'static str> {
+    head_of(&decode_offline_skin(skin)?).ok_or("Could not create the offline account icon.")
+}
+
 impl SkinManager {
     fn create_skin(&mut self, image: RgbaImage, bytes: &[u8]) -> UniqueBytes {
         if let Some(cached) = self.skin_cache.get(&image) {
@@ -169,7 +189,7 @@ impl SkinManager {
                         let head = head.clone();
                         drop(skin_manager);
                         backend.account_info.write().modify(move |account_info| {
-                            if let Some(account) = account_info.accounts.get_mut(&account) {
+                            if let Some(account) = account_info.accounts.get_mut(&account).filter(|a| !a.offline) {
                                 account.head = Some(head);
                             }
                         });
@@ -196,7 +216,7 @@ impl SkinManager {
             return;
         };
         backend.account_info.write().modify(|account_info| {
-            if let Some(account) = account_info.accounts.get_mut(&account) {
+            if let Some(account) = account_info.accounts.get_mut(&account).filter(|a| !a.offline) {
                 account.head = Some(head);
             }
         });
@@ -291,7 +311,7 @@ impl SkinManager {
             let mut account_info = account_info.write();
             account_info.modify(move |info| {
                 for uuid in accounts {
-                    if let Some(account) = info.accounts.get_mut(&uuid) {
+                    if let Some(account) = info.accounts.get_mut(&uuid).filter(|a| !a.offline) {
                         account.head = Some(head_png.clone());
                     }
                 }

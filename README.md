@@ -44,6 +44,12 @@ The release bundle can be updated by installing the next release's `.flatpak`. F
 
 ![Pandora Enhanced skins](https://castled.codes/assets/PE/skins.png)
 
+Sign in with Microsoft first. Then select an offline account, open **Skins**, choose a 64×64 or 64×32 PNG, pick **Classic** or **Slim**, and click **Apply Changes**. Pandora saves a copy for that account even if you later remove the library entry. **Reset** discards pending changes. **Use default skin** clears the saved copy.
+
+For modern Minecraft, use the **CustomSkinLoader** button on the Skins page to install [the mod](https://modrinth.com/mod/customskinloader) in each compatible instance, then restart the game. If another skin appears, move `LocalSkin` to the top of `loadlist` in the instance’s `.minecraft/CustomSkinLoader/CustomSkinLoader.json` while the game is closed. Pandora leaves existing [local skin files](https://github.com/xfl03/MCCustomSkinLoader#local-skin) untouched.
+
+Minecraft 1.7.5 and earlier can display your offline skin through Pandora’s [legacy support](docs/legacy-minecraft.md). In either case the change is local to your client. Other players won’t receive your skin from Pandora.
+
 ### Appearance settings
 
 ![Pandora Enhanced appearance settings](https://castled.codes/assets/PE/settings.png)

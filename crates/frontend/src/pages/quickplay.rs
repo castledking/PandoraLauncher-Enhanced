@@ -168,12 +168,34 @@ impl QuickplayPage {
         }
     }
 
-    /// Puts the selected account's skin and cape on the model. Offline accounts, no account and
-    /// hidden skins get the default skin, as does an account whose skin can't be fetched.
+    /// Offline skins come directly from the account. Never look up a namesake online.
     fn sync_skin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let hide_skins = InterfaceConfig::get(cx).hide_skins;
         let account = self.data.accounts.read(cx).selected_account.clone();
-        let wanted = account.filter(|account| !account.offline && !hide_skins).map(|account| account.uuid);
+        let visible = account.filter(|_| !hide_skins);
+        if let Some(account) = visible.as_ref().filter(|a| a.offline) {
+            self.skin_account = None;
+            self.skin_request = None;
+            self.skin_timeout = None;
+            self.pending_cape = None;
+            self.skin_ready = true;
+            let (skin, variant) = account
+                .offline_skin
+                .as_ref()
+                .map(|s| (&s.png, s.variant))
+                .unwrap_or((&DEFAULT_SKIN, SkinVariant::Classic));
+            let model = self.model.read(cx);
+            if model.skin != *skin || model.variant != variant || model.cape.is_some() {
+                self.model.update(cx, |model, cx| {
+                    model.skin = skin.clone();
+                    model.variant = variant;
+                    model.cape = None;
+                    cx.notify();
+                });
+            }
+            return;
+        }
+        let wanted = visible.map(|account| account.uuid);
 
         if self.skin_account != Some(wanted) {
             self.skin_account = Some(wanted);

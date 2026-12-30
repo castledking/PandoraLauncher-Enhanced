@@ -8,7 +8,7 @@ use gpui::{App, Entity, SharedString};
 use uuid::Uuid;
 
 /// Last confirmed appearance, shared by Skins, Capes and the editor. Only the current
-/// online account may populate it, even if an earlier request finishes late.
+/// online account may populate it asynchronously. Local skins arrive with the account itself.
 #[derive(Default, Clone)]
 pub struct AccountPreview {
     account: Option<Uuid>,
@@ -25,6 +25,26 @@ impl AccountPreview {
                 account,
                 ..Self::default()
             };
+        }
+    }
+
+    fn select_account(&mut self, account: Option<&Account>) {
+        if let Some(local) = account.filter(|a| a.offline) {
+            // No online request (even one with the same UUID) can replace this preview.
+            *self = Self {
+                skin: Some(AccountSkinResult::Success {
+                    skin: local.offline_skin.as_ref().map(|s| s.png.clone()),
+                    variant: local
+                        .offline_skin
+                        .as_ref()
+                        .map_or(schema::minecraft_profile::SkinVariant::Classic, |s| s.variant),
+                }),
+                ..Self::default()
+            };
+        } else if account.is_none() {
+            *self = Self::default();
+        } else {
+            self.select(account.map(|a| a.uuid));
         }
     }
 
@@ -58,8 +78,7 @@ impl AccountEntries {
         entity.update(cx, |entries, cx| {
             entries.selected_account =
                 selected_account.and_then(|uuid| accounts.iter().find(|acc| acc.uuid == uuid).cloned());
-            let online = entries.selected_account.as_ref().filter(|a| !a.offline).map(|a| a.uuid);
-            cx.default_global::<AccountPreview>().select(online);
+            cx.default_global::<AccountPreview>().select_account(entries.selected_account.as_ref());
             entries.accounts = accounts;
             entries.selected_account_uuid = selected_account;
             cx.notify();
@@ -92,6 +111,37 @@ pub fn redact_username(username: &str, redacted: bool) -> SharedString {
 mod tests {
     use super::*;
     use schema::{minecraft_profile::SkinVariant, unique_bytes::UniqueBytes};
+
+    #[test]
+    fn offline_preview_is_local_even_if_an_old_online_request_finishes() {
+        let uuid = Uuid::from_u128(2);
+        let local = Account {
+            uuid,
+            username: "Local".into(),
+            offline: true,
+            head: None,
+            offline_skin: Some(bridge::account::OfflineSkin {
+                png: UniqueBytes::new(b"local"),
+                variant: SkinVariant::Slim,
+            }),
+        };
+        let mut preview = AccountPreview::default();
+        preview.select(Some(uuid));
+        let online = AccountSkinResult::Success {
+            skin: None,
+            variant: SkinVariant::Classic,
+        };
+        let capes = AccountCapesResult::Success { capes: Vec::new() };
+        preview.remember(uuid, &online, Some(&capes));
+        preview.select_account(Some(&local));
+        preview.remember(uuid, &online, Some(&capes));
+        assert!(matches!(&preview.skin, Some(AccountSkinResult::Success {
+            skin: Some(skin), variant: SkinVariant::Slim,
+        }) if &**skin == b"local"));
+        assert!(preview.capes.is_none());
+        preview.select_account(None);
+        assert!(preview.skin.is_none());
+    }
 
     #[test]
     fn preview_survives_navigation_but_never_crosses_accounts() {

@@ -32,7 +32,7 @@ pub enum SkinState {
     Inactive,
 }
 
-#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, Eq, PartialEq, Hash, Deserialize, serde::Serialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum SkinVariant {
     Classic,

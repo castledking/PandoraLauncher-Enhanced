@@ -1,5 +1,7 @@
 package com.moulberry.pandora;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Scanner;
 import java.util.List;
 import java.util.ArrayList;
@@ -27,6 +29,11 @@ public class LaunchWrapper {
                 System.out.println(System.getProperty(value));
             } else if (command.equals("legacy")) {
                 legacyUrls.enable(value);
+            } else if (command.equals("offlineSkin")) {
+                String name = new String(Base64.getDecoder().decode(value), StandardCharsets.UTF_8);
+                boolean slim = scanner.nextLine().equals("slim");
+                byte[] png = Base64.getDecoder().decode(scanner.nextLine());
+                legacyUrls.offlineSkin(name, png, slim);
             } else if (command.equals("launch")) {
                 legacyUrls.install(value);
                 String[] argumentsArray = arguments.toArray(new String[0]);

@@ -788,6 +788,10 @@ pub enum MessageToBackend {
         account: Uuid,
         result: tokio::sync::oneshot::Sender<AccountSkinResult>,
     },
+    SetOfflineSkin {
+        account: Uuid,
+        skin: Option<crate::account::OfflineSkin>,
+    },
     SetAccountSkin {
         account: Uuid,
         skin: UniqueBytes,

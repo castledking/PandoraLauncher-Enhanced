@@ -27,6 +27,7 @@ use crate::{
     ui::PageType,
 };
 use bridge::{
+    account::OfflineSkin,
     message::{AccountCapesResult, AccountSkinResult, MessageToBackend, SkinDestination, UrlOrFile},
     modal_action::ModalAction,
 };
@@ -58,6 +59,8 @@ fn optifine_cape_url(username: &str) -> String {
 pub struct SkinsPage {
     /// The account whose things are on the player.
     shown_account: Option<Uuid>,
+    // Some(None) is an offline account using the default appearance.
+    shown_offline: Option<Option<OfflineSkin>>,
     account_skins: FxHashMap<Uuid, AccountSkinResult>,
     account_capes: FxHashMap<Uuid, AccountCapesResult>,
     pending_login: Option<ModalAction>,
@@ -142,6 +145,13 @@ impl SkinsPage {
         cx.observe(&data.skin_thumbnails, |_, _, cx| cx.notify()).detach();
         let mut page = Self {
             shown_account: data.accounts.read(cx).selected_account_uuid,
+            shown_offline: data
+                .accounts
+                .read(cx)
+                .selected_account
+                .as_ref()
+                .filter(|a| a.offline)
+                .map(|a| a.offline_skin.clone()),
             account_skins: FxHashMap::default(),
             account_capes: FxHashMap::default(),
             pending_login: None,
@@ -169,7 +179,9 @@ impl SkinsPage {
                 page.account_capes.insert(uuid, capes);
             }
             page.show_own(false, cx);
-            page.request_account_skin(uuid, cx);
+            if page.shown_offline.is_none() {
+                page.request_account_skin(uuid, cx);
+            }
         }
         page
     }
@@ -284,16 +296,24 @@ impl SkinsPage {
     /// Undresses the player when another account is selected, so nobody is given the skin of
     /// someone else.
     fn follow_account(&mut self, cx: &mut Context<Self>) {
-        let account = self.data.accounts.read(cx).selected_account_uuid;
-        if self.shown_account == account {
+        let entries = self.data.accounts.read(cx);
+        let account = entries.selected_account_uuid;
+        let offline = entries.selected_account.as_ref().filter(|a| a.offline).map(|a| a.offline_skin.clone());
+        if self.shown_account == account && self.shown_offline == offline {
             return;
         }
         self.shown_account = account;
+        self.shown_offline = offline;
         self.keep_selected_skin = false;
         self.optifine_cape_in_preview = false;
         // What came of that is only waited for while its account is selected
         self.applying_to_account = None;
         self.account_skins.clear();
+        if self.shown_offline.is_some()
+            && let (Some(uuid), Some(skin)) = (account, cx.default_global::<AccountPreview>().skin.clone())
+        {
+            self.account_skins.insert(uuid, skin);
+        }
         self.account_capes.clear();
         self.request_account_skin = None;
         self.request_account_skin_for = None;
@@ -445,17 +465,62 @@ impl Render for SkinsPage {
         if let Some(account) = selected_account {
             let uuid = account.uuid;
             let username = account.username(InterfaceConfig::get(cx).hide_usernames);
-            let optifine_url = optifine_cape_url(&account.username);
-            let optifine_uri: SharedUri = SharedString::new(optifine_url).into();
-            let optifine_cape = window.use_asset::<DataAssetLoader>(&Resource::Uri(optifine_uri), cx).flatten();
+            let offline = account.offline;
+            let optifine_cape = if offline {
+                None
+            } else {
+                let optifine_uri: SharedUri = SharedString::new(optifine_cape_url(&account.username)).into();
+                window.use_asset::<DataAssetLoader>(&Resource::Uri(optifine_uri), cx).flatten()
+            };
             if self.optifine_cape_in_preview {
                 self.player_model_widget.update(cx, |widget, cx| {
                     widget.set_cape(cx, optifine_cape.clone());
                 });
             }
-            if account.offline {
-                controls = t::skins::no_offline().into_any_element();
-            } else if self.applying_to_account == Some(uuid) {
+            if offline {
+                library = library.child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .mb_3()
+                        .flex_wrap()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(t::skins::offline_note()),
+                        )
+                        .child(
+                            Button::new("offline-skin-mod")
+                                .small()
+                                .icon(PandoraIcon::Download)
+                                .label("CustomSkinLoader")
+                                .tooltip(t::skins::offline_mod())
+                                .on_click(|_, window, cx| {
+                                    let page = PageType::ModrinthProject {
+                                        project_id: "idMHQ4n2".into(),
+                                        project_title: "CustomSkinLoader".into(),
+                                        install_for: None,
+                                    };
+                                    crate::root::switch_page(page, &[PageType::Skins], window, cx);
+                                }),
+                        )
+                        .when(account.offline_skin.is_some(), |row| {
+                            row.child(
+                                Button::new("offline-default").small().label(t::skins::offline_default()).on_click(
+                                    cx.listener(move |page, _, _, _| {
+                                        page.data.backend_handle.send(MessageToBackend::SetOfflineSkin {
+                                            account: uuid,
+                                            skin: None,
+                                        });
+                                    }),
+                                ),
+                            )
+                        }),
+                );
+            }
+            if self.applying_to_account == Some(uuid) {
                 if let Some(AccountSkinResult::Success { skin, variant }) = self.account_skins.get(&uuid) {
                     active_skin = skin.clone();
                     active_skin_variant = Some(*variant);
@@ -510,6 +575,16 @@ impl Render for SkinsPage {
                                     .disabled(!can_apply_changes)
                                     .on_click({
                                         cx.listener(move |page, _, _, cx| {
+                                            if offline {
+                                                page.data.backend_handle.send(MessageToBackend::SetOfflineSkin {
+                                                    account: uuid,
+                                                    skin: Some(OfflineSkin {
+                                                        png: page.selected_skin.clone(),
+                                                        variant: selected_variant,
+                                                    }),
+                                                });
+                                                return;
+                                            }
                                             if skin_changed {
                                                 page.data.backend_handle.send(MessageToBackend::SetAccountSkin {
                                                     account: uuid,

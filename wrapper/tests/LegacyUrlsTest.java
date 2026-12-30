@@ -26,7 +26,18 @@ public class LegacyUrlsTest {
             URLConnection connection = new URL("http://" + host + path).openConnection();
             check(connection.getURL().toString().equals("https://session.minecraft.net" + path), "legacy login");
         }
+        BufferedImage local = new BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB);
+        local.setRGB(8, 8, 0xff123456);
+        ByteArrayOutputStream stored = new ByteArrayOutputStream();
+        ImageIO.write(local, "png", stored);
+        urls.offlineSkin("player", stored.toByteArray(), false);
+        BufferedImage found = ImageIO.read(new URL(skin).openStream());
+        check(found.getHeight() == 32 && found.getRGB(8, 8) == 0xff123456, "local skin without remote lookup");
+        check(!(new URL(skin.replace("Player", "Other")).openConnection() instanceof LegacySkins.Connection),
+            "other players must still be opt-in");
         urls.enable("skins");
+        check(((java.net.HttpURLConnection) new URL("http://skins.minecraft.net/MinecraftCloaks/Player.png")
+            .openConnection()).getResponseCode() == 404, "no namesake cape");
         for (String url : new String[] {skin, "http://www.minecraft.net/skin/Player.png",
                 "http://skins.minecraft.net/MinecraftSkins/Player.png"}) {
             check(new URL(url).openConnection() instanceof LegacySkins.Connection, url);

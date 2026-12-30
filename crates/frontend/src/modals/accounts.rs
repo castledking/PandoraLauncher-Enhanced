@@ -306,6 +306,7 @@ impl Render for Accounts {
             )
             .child(
                 Button::new("add-offline")
+                    .disabled(accounts.is_empty())
                     .h_10()
                     .success()
                     .icon(PandoraIcon::Plus)

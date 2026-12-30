@@ -1,3 +1,4 @@
+mod complete;
 pub mod console_subpage;
 pub mod list_subpage;
 pub mod properties_nav;

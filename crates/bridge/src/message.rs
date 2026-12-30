@@ -475,6 +475,18 @@ pub enum MessageToBackend {
         id: InstanceID,
         command: Arc<str>,
     },
+    /// What a running server's `help` says, about the start of a command or with nothing about all of
+    /// them. It doesn't show in the console.
+    AskServerHelp {
+        id: InstanceID,
+        about: Arc<str>,
+        channel: tokio::sync::oneshot::Sender<Vec<String>>,
+    },
+    /// The names a server's commands take, for completing them.
+    GetServerNames {
+        id: InstanceID,
+        channel: tokio::sync::oneshot::Sender<ServerNames>,
+    },
     SubscribeServerConsole {
         id: InstanceID,
         channel:
@@ -1049,6 +1061,18 @@ pub enum QuickPlayLaunch {
     Singleplayer(OsString),
     Multiplayer(OsString),
     Realms(OsString),
+}
+
+/// The players a server knows, and the IDs of what its version and its mods have.
+#[derive(Debug, Default, Clone)]
+pub struct ServerNames {
+    pub players: Vec<String>,
+    pub items: Vec<String>,
+    pub blocks: Vec<String>,
+    pub entities: Vec<String>,
+    pub effects: Vec<String>,
+    pub enchantments: Vec<String>,
+    pub biomes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

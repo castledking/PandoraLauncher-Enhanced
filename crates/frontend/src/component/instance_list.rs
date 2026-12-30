@@ -659,7 +659,7 @@ impl TableDelegate for InstanceList {
     }
 
     fn column(&self, col_ix: usize, _cx: &App) -> gpui_component::table::Column {
-        self.columns[col_ix].clone()
+        self.order.column(&self.columns[col_ix])
     }
 
     fn has_columns(&self, row_ix: usize, _cx: &App) -> bool {

@@ -770,7 +770,7 @@ impl TableDelegate for HytaleServerList {
     }
 
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
-        self.columns[col_ix].clone()
+        self.order.column(&self.columns[col_ix])
     }
 
     fn render_th(

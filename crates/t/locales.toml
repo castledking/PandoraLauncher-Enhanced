@@ -5019,9 +5019,9 @@ tr = "Onayı atlamak için Shift tuşunu basılı tutarak profil silme düğmesi
 ru = "Удерживайте Shift при удалении экземпляра, чтобы пропустить подтверждение"
 hu = "Shift+Katt a példány törlése gombra, hogy átlépd a megerősítést"
 [settings.general.general.show_delete_button]
-en = "Show a delete button for instances"
+en = "Show a delete button for instances and servers"
 [settings.general.general.show_delete_button_desc]
-en = "Put a button to delete an instance or server beside its menu. It still asks first."
+en = "Show Delete beside the menu. With Quick delete enabled, Shift+click skips confirmation."
 [instance.order.edit]
 en = "Edit"
 [instance.order.edit_hint]

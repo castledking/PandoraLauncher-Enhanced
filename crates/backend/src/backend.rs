@@ -62,6 +62,11 @@ use crate::{
     skin_manager::SkinManager,
 };
 
+// Preserve errors for unreadable metadata and dangling symlinks.
+fn missing_instance_metadata(path: &Path) -> bool {
+    path.join("info_v1.json").symlink_metadata().is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+}
+
 #[derive(Clone)]
 pub struct HttpClientProvider {
     client: Arc<RwLock<reqwest::Client>>,
@@ -522,7 +527,9 @@ impl BackendState {
 
         paths_with_time.sort_by_key(|(_, time)| *time);
         for (path, _) in paths_with_time {
-            let instance = self.load_instance_from_path(&path, true, false);
+            // Other launchers' folders can still be imported. Silence missing metadata only
+            // during discovery, never when loading an instance we expect to exist.
+            let instance = self.load_instance_from_path(&path, !missing_instance_metadata(&path), false);
             if instance.is_none() {
                 self.file_watching.write().watch_filesystem(path.into(), WatchTarget::InvalidInstanceDir);
             }
@@ -563,12 +570,6 @@ impl BackendState {
             let instance_state = &mut *instance_state_guard;
 
             let Ok(mut instance) = instance else {
-                // A folder that isn't one of ours, such as a server that was put there by hand, isn't
-                // something that has gone wrong
-                if show_errors && path.is_dir() && !path.join("info_v1.json").exists() {
-                    log::warn!("Leaving out {path:?}, which has no info_v1.json");
-                    show_errors = false;
-                }
                 instance_state.instances.retain_mut(|existing| {
                     if &*existing.root_path == path {
                         self.send.send(MessageToFrontend::InstanceRemoved { id: existing.id });
@@ -2173,6 +2174,31 @@ impl BackendState {
             access_token: Some(access_token),
             offline_skin: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    #[test]
+    fn only_missing_metadata_is_quiet_during_discovery() {
+        let dir = std::env::temp_dir().join(format!("pandora-discovery-{}", Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        let _cleanup = scopeguard::guard(&dir, |path| {
+            _ = std::fs::remove_dir_all(path);
+        });
+        let info = dir.join("info_v1.json");
+        assert!(missing_instance_metadata(&dir));
+        std::fs::write(&info, b"broken").unwrap();
+        assert!(!missing_instance_metadata(&dir));
+        assert!(Instance::load_from_folder(&dir).is_err());
+        #[cfg(unix)]
+        {
+            std::fs::remove_file(&info).unwrap();
+            std::os::unix::fs::symlink(dir.join("missing"), &info).unwrap();
+            assert!(!missing_instance_metadata(&dir));
+        }
     }
 }
 

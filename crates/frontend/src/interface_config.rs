@@ -1356,6 +1356,24 @@ mod tests {
     }
 
     #[test]
+    fn old_configs_keep_handles_and_hide_delete_until_enabled() {
+        let mut config: InterfaceConfig = serde_json::from_str("{}").unwrap();
+        assert!(config.edit_lists);
+        assert!(!config.show_delete_button);
+        config.edit_lists = false;
+        config.show_delete_button = true;
+        config.horizon_instance_order = vec!["second".into(), "first".into()];
+        config.horizon_server_order = vec!["world".into()];
+
+        let saved: InterfaceConfig = serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert!(!saved.edit_lists);
+        assert!(saved.show_delete_button);
+        assert!(!saved.quick_delete_instance);
+        assert_eq!(saved.horizon_instance_order, ["second", "first"]);
+        assert_eq!(saved.horizon_server_order, ["world"]);
+    }
+
+    #[test]
     fn list_densities_and_manual_orders_are_independent_and_survive_restart() {
         let mut config: InterfaceConfig = serde_json::from_str(
             r#"{

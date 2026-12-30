@@ -152,7 +152,7 @@ impl ListLayout {
         }
     }
 
-    /// The menu is at the end of a row, with the button to delete after it.
+    /// Allow space for the optional delete button beside the menu.
     pub fn menu_width(self) -> f32 {
         if self.delete { 76. } else { 44. }
     }
@@ -285,6 +285,18 @@ impl ListOrder {
 
     pub fn sort_by(&mut self, column: &Column, direction: ColumnSort) {
         self.sort = (direction != ColumnSort::Default).then(|| (column.key.clone(), direction));
+    }
+
+    /// Table refreshes rebuild the headers. Restore the indicator by key even
+    /// when toggling the drag handles or icons shifts the column indices.
+    pub fn column(&self, column: &Column) -> Column {
+        let mut column = column.clone();
+        if let Some((key, direction)) = &self.sort
+            && column.key == *key
+        {
+            column.sort = Some(*direction);
+        }
+        column
     }
 
     pub fn clear(&mut self) {
@@ -513,6 +525,19 @@ mod tests {
         assert!(!move_item(&mut items, "A", "deleted", |item| item));
         assert!(!move_item(&mut items, "gone", "D", |item| item));
         assert_eq!(items, ["D", "B", "C", "A"]);
+    }
+
+    #[test]
+    fn refreshed_headers_follow_the_sorted_key_when_the_grip_disappears() {
+        let mut order = ListOrder::default();
+        let name = Column::new("name", "Name").sortable();
+        let version = Column::new("version", "Version").sortable();
+        order.sort_by(&name, ColumnSort::Ascending);
+        let columns = [name, version];
+        assert_eq!(order.column(&columns[0]).sort, Some(ColumnSort::Ascending));
+        assert_eq!(order.column(&columns[1]).sort, Some(ColumnSort::Default));
+        order.clear();
+        assert_eq!(order.column(&columns[0]).sort, Some(ColumnSort::Default));
     }
 
     #[test]

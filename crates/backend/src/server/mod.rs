@@ -1,4 +1,5 @@
 mod archive;
+mod help;
 mod list;
 mod poseidon;
 mod provision;
@@ -60,6 +61,8 @@ pub struct RunningServer {
 pub(crate) struct ServerConsole {
     pub(crate) history: std::collections::VecDeque<GameOutputMsg>,
     pub(crate) subscribers: Vec<UnboundedSender<GameOutputMsg>>,
+    /// An answer that's for completing a command rather than to be shown.
+    asking: Option<help::Asking>,
 }
 
 impl ServerConsole {
@@ -376,7 +379,15 @@ impl BackendState {
                         ));
                     }
 
-                    this.servers.console(id, |console| console.push(message));
+                    this.servers.console(id, |console| {
+                        let answer = message
+                            .text
+                            .first()
+                            .is_some_and(|line| console.asking.as_mut().is_some_and(|asking| asking.take(line)));
+                        if !answer {
+                            console.push(message);
+                        }
+                    });
                 }
 
                 // stdout closing means the server has exited

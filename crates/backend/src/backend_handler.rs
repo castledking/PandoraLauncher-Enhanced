@@ -1953,6 +1953,14 @@ impl BackendState {
             MessageToBackend::SendServerCommand { id, command } => {
                 self.send_server_command(id, &command);
             },
+            MessageToBackend::AskServerHelp { id, about, channel } => {
+                let this = self.clone();
+                tokio::spawn(async move { channel.send(this.ask_server_help(id, &about).await) });
+            },
+            MessageToBackend::GetServerNames { id, channel } => {
+                let this = self.clone();
+                tokio::task::spawn_blocking(move || channel.send(this.server_names(id)));
+            },
             MessageToBackend::SubscribeServerConsole { id, channel } => {
                 self.subscribe_server_console(id, channel);
             },

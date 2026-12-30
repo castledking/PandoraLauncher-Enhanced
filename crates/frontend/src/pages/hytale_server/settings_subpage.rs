@@ -783,21 +783,13 @@ impl Render for HytaleSettingsSubpage {
             .child(
                 h_flex()
                     .gap_4()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().text_sm().child(t::hytale::server::aot()))
-                            .children(
-                                // That there's none is always worth knowing
-                                if has_aot_cache {
-                                    crate::explained(t::hytale::server::aot_desc(), cx)
-                                } else {
-                                    Some(t::hytale::server::aot_absent())
-                                }
-                                .map(|text| div().text_xs().text_color(theme.muted_foreground).child(text)),
-                            ),
-                    )
+                    .child(v_flex().flex_1().min_w_0().child(div().text_sm().child(t::hytale::server::aot())).child(
+                        div().text_xs().text_color(theme.muted_foreground).child(if has_aot_cache {
+                            t::hytale::server::aot_desc()
+                        } else {
+                            t::hytale::server::aot_absent()
+                        }),
+                    ))
                     .child(Switch::new("hytale-aot").checked(self.use_aot_cache).on_click(cx.listener(
                         |this, value: &bool, _, cx| {
                             this.use_aot_cache = *value;

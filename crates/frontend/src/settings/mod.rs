@@ -1149,3 +1149,21 @@ fn create_settings(data: &DataEntities, window: &mut Window, cx: &mut App) -> Se
         last_query: None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::SettingItem;
+
+    #[test]
+    fn descriptions_switch_hides_hints_but_preserves_warnings_when_cloned() {
+        let mut item = SettingItem {
+            description: || "Hint",
+            ..Default::default()
+        };
+        assert_eq!(item.shown_description(true), Some("Hint"));
+        assert_eq!(item.shown_description(false), None);
+        item.always_described = true;
+        assert_eq!(item.clone().shown_description(false), Some("Hint"));
+        assert_eq!(SettingItem::default().shown_description(true), None);
+    }
+}

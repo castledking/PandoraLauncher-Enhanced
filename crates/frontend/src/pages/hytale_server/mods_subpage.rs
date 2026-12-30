@@ -818,7 +818,9 @@ impl Render for HytaleModsSubpage {
             .size_full()
             .gap_2()
             .child(header)
-            .child(div().ml_1().text_sm().text_color(theme.muted_foreground).child(description))
+            .when(!description.is_empty(), |page| {
+                page.child(div().ml_1().text_sm().text_color(theme.muted_foreground).child(description))
+            })
             .when(busy, |page| {
                 page.child(div().ml_1().child(note(false, t::hytale::mods::stop_to_change().into())))
             })

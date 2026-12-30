@@ -888,8 +888,8 @@ impl Render for ServerSettingsSubpage {
                             crate::modals::generic::show_notification(window, cx, "Could not create matching client".into(), modal_action);
                         }
                     }))
-                    .children(crate::explained(div().text_xs().text_color(theme.muted_foreground)
-                        .child("Installs exact Modrinth versions of enabled client-compatible mods. Unknown files require manual review."), cx))
+                    .child(div().text_xs().text_color(theme.muted_foreground)
+                        .child("Installs exact Modrinth versions of enabled client-compatible mods. Unknown files require manual review."))
             })
             .when_some(server.linked_instance.clone(), |this, linked| {
                 this.child(

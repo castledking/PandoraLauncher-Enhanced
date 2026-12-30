@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::{
     entity::instance::InstanceEntry,
     icon::PandoraIcon,
+    interface_config::InterfaceConfig,
     png_render_cache::{self, ImageTransformation},
     skin_thumbnail_cache::SkinThumbnailCache,
 };
@@ -644,6 +645,8 @@ impl Render for ServerListSubpage {
         let body = if empty {
             let searching = !query.is_empty();
             let editable = self.file.is_editable();
+            let show_body =
+                !searching && show_empty_body(self.file, InterfaceConfig::get(cx).show_settings_descriptions);
 
             div()
                 .size_full()
@@ -670,15 +673,14 @@ impl Render for ServerListSubpage {
                         } else {
                             empty_title(self.file)
                         }))
-                        .when(!searching, |this| {
-                            this.children(crate::explained(
+                        .when(show_body, |this| {
+                            this.child(
                                 div()
                                     .text_sm()
                                     .text_center()
                                     .text_color(theme.muted_foreground)
                                     .child(empty_body(self.file)),
-                                cx,
-                            ))
+                            )
                         })
                         // Only offered where there's something to add to. The user cache is
                         // written by the server, so an Add here would be a lie.
@@ -836,6 +838,11 @@ fn empty_title(file: ServerListFile) -> SharedString {
     }
 }
 
+// Keep access and permission warnings visible even when optional hints are hidden.
+fn show_empty_body(file: ServerListFile, descriptions: bool) -> bool {
+    descriptions || matches!(file, ServerListFile::Whitelist | ServerListFile::Operators)
+}
+
 fn empty_body(file: ServerListFile) -> SharedString {
     match file {
         ServerListFile::BannedPlayers => t::server::lists::empty_bans_body().into(),
@@ -843,5 +850,21 @@ fn empty_body(file: ServerListFile) -> SharedString {
         ServerListFile::Whitelist => t::server::lists::empty_whitelist_body().into(),
         ServerListFile::Operators => t::server::lists::empty_operators_body().into(),
         ServerListFile::UserCache => t::server::lists::empty_user_cache_body().into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ServerListFile::*, show_empty_body};
+
+    #[test]
+    fn hiding_hints_keeps_access_and_operator_warnings() {
+        for file in [Whitelist, Operators] {
+            assert!(show_empty_body(file, false));
+        }
+        for file in [BannedPlayers, BannedIps, UserCache] {
+            assert!(!show_empty_body(file, false));
+            assert!(show_empty_body(file, true));
+        }
     }
 }

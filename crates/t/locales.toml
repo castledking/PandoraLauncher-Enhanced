@@ -7156,7 +7156,7 @@ en = "Anyone can play on the server right now. Banning someone keeps them off wi
 [server.lists.empty_ips_body]
 en = "Blocked addresses cannot connect, whoever they are signed in as."
 [server.lists.empty_whitelist_body]
-en = "With nobody here, anyone can play on the server. Add names to restrict it to them."
+en = "Adding names only restricts access when the whitelist is enabled in the server properties."
 [server.lists.empty_operators_body]
 en = "Operators can run commands on the server, so they are worth adding carefully."
 [server.lists.empty_user_cache_body]

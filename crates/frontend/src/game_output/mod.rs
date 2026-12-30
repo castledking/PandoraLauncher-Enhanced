@@ -747,7 +747,7 @@ fn collect_box_cells(
 }
 
 /// The runs to shape the stretch `from..to` of a line with: the colours its codes asked for,
-/// with a search match drawn over the top of them.
+/// with a search match marked behind them.
 pub(crate) fn segment_runs(
     from: usize,
     to: usize,
@@ -783,10 +783,11 @@ pub(crate) fn segment_runs(
                 ..plain.clone()
             };
 
+            // See-through, so the text keeps its colour and still reads on it
             if highlight.is_some_and(|highlight| highlight.start <= start && end <= highlight.end) {
-                run.color = gpui::black();
-                run.background_color = Some(gpui::yellow());
-            } else if let Some(span) = spans.iter().find(|span| span.range.start <= start && end <= span.range.end) {
+                run.background_color = Some(gpui::yellow().opacity(0.25));
+            }
+            if let Some(span) = spans.iter().find(|span| span.range.start <= start && end <= span.range.end) {
                 if let Some(color) = span.style.color {
                     run.color = formatting::readable(color, text_style.color);
                 }

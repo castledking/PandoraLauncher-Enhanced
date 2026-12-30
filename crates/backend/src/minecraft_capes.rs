@@ -1,31 +1,84 @@
 //! Change a MinecraftCapes texture using the service's server verification flow.
 //! Only Mojang receives the Minecraft access token. The scoped MinecraftCapes token
-//! lives for a single operation and is never stored, logged or sent to the UI.
+//! stays in memory in the backend and is discarded when the account is removed.
+
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use bridge::capes::{MinecraftCapesChange as Change, MinecraftCapesError as Error};
 use reqwest::{Client, RequestBuilder, Response, StatusCode, header::ACCEPT, multipart};
+use rustc_hash::FxHashMap;
 use serde::Deserialize;
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::BackendState;
 
 const ACCOUNT: &str = "https://api.minecraftcapes.net/api/account";
 
+// MinecraftCapes grants 24 hours. Leave a margin for clock differences and slow uploads.
+const REUSE_FOR: Duration = Duration::from_secs(24 * 3600 - 5 * 60);
+
+struct Token {
+    value: String,
+    issued: Instant,
+}
+
+// Serialize changes for one account without holding the map lock during network I/O.
+type Slot = Arc<Mutex<Option<Token>>>;
+
+#[derive(Default)]
+pub(crate) struct Sessions(parking_lot::Mutex<FxHashMap<Uuid, Slot>>);
+
+impl Sessions {
+    pub fn forget(&self, account: Uuid) {
+        self.0.lock().remove(&account);
+    }
+
+    pub fn retain_online(&self, info: &crate::account::BackendAccountInfo) {
+        self.0.lock().retain(|id, _| info.accounts.get(id).is_some_and(|a| !a.offline));
+    }
+
+    fn slot(&self, account: Uuid) -> Slot {
+        self.0.lock().entry(account).or_default().clone()
+    }
+
+    fn current(&self, account: Uuid, slot: &Slot) -> bool {
+        self.0.lock().get(&account).is_some_and(|active| Arc::ptr_eq(active, slot))
+    }
+}
+
 impl BackendState {
     pub async fn change_minecraft_capes(&self, account: Uuid, change: Change) -> Result<(), Error> {
-        {
+        let selected = || {
             let accounts = self.account_info.read();
-            let accounts = accounts.get_ref();
-            if accounts.selected_account != Some(account) || accounts.accounts.get(&account).is_none_or(|a| a.offline) {
-                return Err(Error::NeedsLogin);
-            }
+            let info = accounts.get_ref();
+            info.selected_account == Some(account) && info.accounts.get(&account).is_some_and(|a| !a.offline)
+        };
+        if !selected() {
+            return Err(Error::NeedsLogin);
         }
+        let client = self.http_client_provider.client();
+        let slot = self.minecraft_capes.slot(account);
+        apply(
+            &client,
+            ACCOUNT,
+            &slot,
+            change,
+            || selected() && self.minecraft_capes.current(account, &slot),
+            async || self.verify_minecraft_capes(account, &client).await,
+        )
+        .await
+    }
+
+    async fn verify_minecraft_capes(&self, account: Uuid, client: &Client) -> Result<String, Error> {
         let (profile, access_token) = self.noninteractive_login_flow(account).await.ok_or(Error::NeedsLogin)?;
         if profile.id != account {
             return Err(Error::NeedsLogin);
         }
-        let client = self.http_client_provider.client();
-        apply(&client, ACCOUNT, &profile.name, change, async |server_id| {
+        verify(client, ACCOUNT, &profile.name, async |server_id| {
             self.join_session(&profile, &access_token, server_id)
                 .await
                 .map_err(|status| match status {
@@ -62,13 +115,12 @@ async fn send(request: RequestBuilder, refused: Error) -> Result<Response, Error
     }
 }
 
-async fn apply(
+async fn verify(
     client: &Client,
     account_url: &str,
     username: &str,
-    change: Change,
     join: impl AsyncFnOnce(&str) -> Result<(), Error>,
-) -> Result<(), Error> {
+) -> Result<String, Error> {
     let auth = format!("{account_url}/auth/server");
     let challenge: Challenge = send(client.get(&auth), Error::Verification)
         .await?
@@ -91,11 +143,48 @@ async fn apply(
         .json()
         .await
         .map_err(|_| Error::Unreachable)?;
-    let token = session
+    session
         .token
         .filter(|token| session.success && !token.trim().is_empty())
-        .ok_or(Error::Verification)?;
+        .ok_or(Error::Verification)
+}
 
+async fn apply(
+    client: &Client,
+    account_url: &str,
+    slot: &Mutex<Option<Token>>,
+    change: Change,
+    current: impl Fn() -> bool,
+    verify: impl AsyncFnOnce() -> Result<String, Error>,
+) -> Result<(), Error> {
+    let mut cached = slot.lock().await;
+    if !current() {
+        return Err(Error::NeedsLogin);
+    }
+    if let Some(token) = cached.as_ref().filter(|token| token.issued.elapsed() < REUSE_FOR) {
+        // Only a definite 401 warrants retrying a write. A timeout could mean it succeeded.
+        match write(client, account_url, &change, &token.value).await {
+            Err(Error::Verification) => {},
+            result => return result,
+        }
+    }
+    *cached = None;
+    if !current() {
+        return Err(Error::NeedsLogin);
+    }
+    let issued = Instant::now();
+    let value = verify().await?;
+    if !current() {
+        return Err(Error::NeedsLogin);
+    }
+    let result = write(client, account_url, &change, &value).await;
+    if result != Err(Error::Verification) {
+        *cached = Some(Token { value, issued });
+    }
+    result
+}
+
+async fn write(client: &Client, account_url: &str, change: &Change, token: &str) -> Result<(), Error> {
     let upload = |kind: &str, extension: &str, file: &[u8]| {
         let part = multipart::Part::bytes(file.to_vec())
             .file_name(format!("{kind}.{extension}"))
@@ -106,9 +195,9 @@ async fn apply(
             .multipart(multipart::Form::new().part("file", part))
     };
     let request = match change {
-        Change::Cape(file) => upload("cape", "png", &file),
-        Change::AnimatedCape(file) => upload("cape", "gif", &file),
-        Change::Ears(file) => upload("ears", "png", &file),
+        Change::Cape(file) => upload("cape", "png", file),
+        Change::AnimatedCape(file) => upload("cape", "gif", file),
+        Change::Ears(file) => upload("ears", "png", file),
         Change::RemoveCape => client.delete(format!("{account_url}/upload-cape")),
         Change::RemoveEars => client.delete(format!("{account_url}/upload-ears")),
     };
@@ -167,10 +256,21 @@ mod tests {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/api/account", server.local_addr().unwrap());
         let client = Client::builder().no_proxy().build().unwrap();
-        let change = apply(&client, &url, "Example", change, async |id| {
-            assert_eq!(id, "challenge-42");
-            join
-        });
+        let slot = Mutex::new(None);
+        let change = apply(
+            &client,
+            &url,
+            &slot,
+            change,
+            || true,
+            async || {
+                verify(&client, &url, "Example", async |id| {
+                    assert_eq!(id, "challenge-42");
+                    join
+                })
+                .await
+            },
+        );
         let serve = async {
             let mut requests = Vec::new();
             for (status, body) in replies {
@@ -184,7 +284,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn verifies_before_each_change_and_only_sends_the_scoped_token_with_the_change() {
+    async fn verifies_on_first_change_and_only_sends_the_scoped_token_with_the_change() {
         let file = || schema::unique_bytes::UniqueBytes::new(b"test texture");
         for (change, kind, extension) in [
             (Change::Cape(file()), "cape", "png"),
@@ -219,6 +319,107 @@ mod tests {
                 assert!(body.contains(&format!("Content-Type: image/{extension}\r\n\r\ntest texture\r\n")));
             }
         }
+    }
+
+    #[tokio::test]
+    async fn scoped_tokens_are_reused_until_expiry_and_isolated_by_account() {
+        let sessions = Sessions::default();
+        let first = Uuid::from_u128(1);
+        let second = Uuid::from_u128(2);
+        let slot = sessions.slot(first);
+        let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", server.local_addr().unwrap());
+        let client = Client::builder().no_proxy().build().unwrap();
+        let changes = async {
+            let login = async || Ok("initial".to_owned());
+            let (a, b) = tokio::join!(
+                biased;
+                apply(&client, &url, &slot, Change::RemoveCape, || true, login),
+                apply(&client, &url, &slot, Change::RemoveEars, || true, async || panic!("duplicate login")),
+            );
+            assert_eq!((a, b), (Ok(()), Ok(())));
+            assert!(sessions.slot(second).lock().await.is_none());
+            slot.lock().await.as_mut().unwrap().issued -= REUSE_FOR;
+            apply(&client, &url, &slot, Change::RemoveCape, || true, async || Ok("renewed".to_owned()))
+                .await
+                .unwrap();
+        };
+        let serve = async {
+            for expected in ["initial", "initial", "renewed"] {
+                let (headers, _) = respond(&server, 204, "").await;
+                assert!(headers.contains(&format!("authorization: bearer {expected}\r\n")));
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(changes, serve) })
+            .await
+            .unwrap();
+        sessions.forget(first);
+        assert!(!sessions.current(first, &slot));
+        assert!(sessions.slot(first).lock().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn only_unauthorized_cached_writes_retry_once() {
+        for (status, retry, expected) in [
+            (401, Some(204), Ok(())),
+            (401, Some(401), Err(Error::Verification)),
+            (403, None, Err(Error::Refused)),
+            (429, None, Err(Error::RateLimited)),
+            (503, None, Err(Error::Unreachable)),
+        ] {
+            let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", server.local_addr().unwrap());
+            let client = Client::builder().no_proxy().build().unwrap();
+            let slot = Mutex::new(Some(Token {
+                value: "old".into(),
+                issued: Instant::now(),
+            }));
+            let change = apply(
+                &client,
+                &url,
+                &slot,
+                Change::RemoveCape,
+                || true,
+                async || {
+                    assert!(retry.is_some());
+                    Ok("new".to_owned())
+                },
+            );
+            let serve = async {
+                let (headers, _) = respond(&server, status, "").await;
+                assert!(headers.contains("authorization: bearer old"));
+                if let Some(status) = retry {
+                    let (headers, _) = respond(&server, status, "").await;
+                    assert!(headers.contains("authorization: bearer new"));
+                }
+            };
+            let (result, _) = tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(change, serve) })
+                .await
+                .unwrap();
+            assert_eq!(result, expected);
+            assert_eq!(slot.lock().await.is_none(), retry == Some(401));
+        }
+    }
+
+    #[tokio::test]
+    async fn account_removal_during_verification_prevents_the_write() {
+        let sessions = Sessions::default();
+        let account = Uuid::nil();
+        let slot = sessions.slot(account);
+        let result = apply(
+            &Client::new(),
+            "invalid",
+            &slot,
+            Change::RemoveEars,
+            || sessions.current(account, &slot),
+            async || {
+                sessions.forget(account);
+                Ok("discard".to_owned())
+            },
+        )
+        .await;
+        assert_eq!(result, Err(Error::NeedsLogin));
+        assert!(slot.lock().await.is_none());
     }
 
     #[tokio::test]

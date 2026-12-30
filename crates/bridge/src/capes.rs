@@ -167,6 +167,13 @@ pub struct CapeFile {
     pub contents: UniqueBytes,
 }
 
+/// Both textures from the same MinecraftCapes profile.
+#[derive(Debug, Default)]
+pub struct MinecraftCapesOutfit {
+    pub cape: Option<UniqueBytes>,
+    pub ears: Option<UniqueBytes>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CapeFileError {
     NotFound,

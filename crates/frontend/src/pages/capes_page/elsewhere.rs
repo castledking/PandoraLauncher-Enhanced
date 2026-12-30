@@ -5,7 +5,8 @@ use std::{path::PathBuf, sync::Arc};
 use bridge::{
     account::Account,
     capes::{
-        CapeFileError, CapeSource, MinecraftCapesChange as Change, MinecraftCapesError as WearError, NoCapeSource,
+        CapeFileError, CapeSource, MinecraftCapesChange as Change, MinecraftCapesError as WearError,
+        MinecraftCapesOutfit, NoCapeSource,
     },
     handle::BackendHandle,
     message::MessageToBackend,
@@ -14,6 +15,7 @@ use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
+    checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState},
     notification::Notification,
@@ -23,8 +25,10 @@ use gpui_component::{
 use image::RgbaImage;
 
 use super::{
-    Added, CapesPage,
+    Added, CapesPage, Part, PreviewReset, Worn,
     dialogs::{buttons, confirm},
+    ears::WornEars,
+    warn,
 };
 use crate::{
     cape::{Cape, CapePreview, VIEW_SIZE},
@@ -209,6 +213,7 @@ struct WearDialog {
     has_overlay: bool,
     reduced: bool,
     upload: Option<Upload>,
+    still: bool,
     saving: bool,
     sending: bool,
     error: Option<&'static str>,
@@ -218,7 +223,100 @@ struct WearDialog {
     _asking: Task<()>,
 }
 
+#[derive(Default)]
+struct OutfitPreview {
+    cape: Option<Worn>,
+    ears: Option<WornEars>,
+}
+
+impl OutfitPreview {
+    /// Validate both textures before replacing either part of the preview.
+    fn read(outfit: MinecraftCapesOutfit) -> Option<Self> {
+        let cape = match outfit.cape {
+            Some(png) => {
+                let png = if png.starts_with(b"GIF") {
+                    cape_library::from_file(&png)?.into()
+                } else {
+                    Cape::read(&png)?;
+                    png
+                };
+                Some(Worn::Account(png))
+            },
+            None => None,
+        };
+        let ears = match outfit.ears {
+            Some(png) => Some(WornEars::Account(Arc::new(ears::read(&png)?))),
+            None => None,
+        };
+        Some(Self { cape, ears })
+    }
+}
+
 impl CapesPage {
+    fn restore_preview(&mut self, preview: OutfitPreview, keep: Option<Part>, cx: &mut Context<Self>) {
+        self.reset = if keep.is_none() {
+            PreviewReset::Restored
+        } else {
+            PreviewReset::Available
+        };
+        if keep != Some(Part::Cape) {
+            self.is_taken_off = preview.cape.is_none();
+            self.wear(preview.cape, cx);
+        }
+        if keep != Some(Part::Ears) {
+            self.put_on_ears(preview.ears, cx);
+        }
+    }
+
+    pub(super) fn reset_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.wearer else {
+            self.restore_preview(OutfitPreview::default(), None, cx);
+            return;
+        };
+        self.load_outfit(account, true, window, cx);
+    }
+
+    pub(super) fn load_outfit(
+        &mut self,
+        account: uuid::Uuid,
+        warn_on_failure: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (result, outfit) = tokio::sync::oneshot::channel();
+        self.data
+            .backend_handle
+            .send(MessageToBackend::GetMinecraftCapesOutfit { account, result });
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let preview = match outfit.await {
+                Ok(Ok(outfit)) => cx.background_executor().spawn(async move { OutfitPreview::read(outfit) }).await,
+                _ => None,
+            };
+            _ = this.update_in(cx, |this, window, cx| {
+                let PreviewReset::Loading { keep, .. } = this.reset else {
+                    return;
+                };
+                if this.wearer != Some(account) {
+                    return;
+                }
+                if let Some(preview) = preview {
+                    this.restore_preview(preview, keep, cx);
+                } else {
+                    this.reset = PreviewReset::Available;
+                    if warn_on_failure {
+                        warn(t::capes::wear::reset_failed(), window, cx);
+                    }
+                    cx.notify();
+                }
+            });
+        });
+        self.reset = PreviewReset::Loading {
+            _task: task,
+            keep: None,
+        };
+        cx.notify();
+    }
+
     pub(super) fn wear_in_game(&self, item: Item<'_>, window: &mut Window, cx: &mut Context<Self>) {
         let (name, has_overlay, face, reduced, selected, making) = match item {
             Item::Cape(cape) => {
@@ -265,6 +363,7 @@ impl CapesPage {
             reduced,
             selected,
             upload: None,
+            still: false,
             saving: false,
             sending: false,
             error: None,
@@ -347,14 +446,9 @@ impl WearDialog {
             }
         } else {
             let Some(upload) = &self.upload else { return };
-            if self.ears {
-                Change::Ears(upload.file.clone())
-            } else if upload.extension == "gif" {
-                Change::AnimatedCape(upload.file.clone())
-            } else {
-                Change::Cape(upload.file.clone())
-            }
+            upload.change(self.ears, self.still)
         };
+        let animated = matches!(change, Change::AnimatedCape(_));
         self.sending = true;
         self.error = None;
         cx.notify();
@@ -386,6 +480,7 @@ impl WearDialog {
                     Err(error) => {
                         this.error = Some(match error {
                             WearError::Verification => t::capes::wear::verification(),
+                            WearError::Refused if animated => t::capes::wear::animation_refused(),
                             WearError::Refused => t::capes::wear::refused(),
                             WearError::RateLimited => t::capes::wear::rate_limited(),
                             _ => t::capes::wear::unreachable(),
@@ -420,7 +515,7 @@ impl WearDialog {
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(upload) = &self.upload else { return };
-        let (file, extension) = (upload.file.clone(), upload.extension);
+        let (file, extension) = upload.file(self.still);
         let folder = if self.ears {
             cape_library::ears_folder(cx)
         } else {
@@ -475,6 +570,24 @@ impl Render for WearDialog {
             WornThere::Shown(view) => Some(texture_preview(view, size, t::capes::wear::now(), cx)),
             _ => None,
         };
+        let format = self.upload.as_ref().filter(|upload| upload.is_animated()).map(|_| {
+            let still = Checkbox::new("wear-first-frame")
+                .label(t::capes::wear::still())
+                .checked(self.still)
+                .disabled(self.sending || self.saving)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.still = *checked;
+                    this.error = None;
+                    if let Ok(view) = this.selected.clone().downcast::<CapeView>() {
+                        view.update(cx, |view, cx| view.play(!this.still, cx));
+                    }
+                    cx.notify();
+                }));
+            v_flex()
+                .gap_1()
+                .child(div().text_xs().text_color(muted).child(t::capes::wear::premium()))
+                .child(still)
+        });
         let direct = if let Some(account) = &self.account {
             let username = account.username(InterfaceConfig::get(cx).hide_usernames);
             let apply = Button::new("apply-minecraft-capes")
@@ -511,7 +624,10 @@ impl Render for WearDialog {
         };
         let notes = [
             self.has_overlay.then(t::capes::wear::overlay),
-            self.upload.as_ref().is_some_and(|upload| upload.is_faster).then(t::capes::wear::faster),
+            self.upload
+                .as_ref()
+                .is_some_and(|upload| upload.is_faster && !self.still)
+                .then(t::capes::wear::faster),
             self.reduced.then(t::capes::wear::reduced),
         ];
         let get_mod = Button::new("get-minecraft-capes")
@@ -553,11 +669,53 @@ impl Render for WearDialog {
                         .flex_1()
                         .min_w_0()
                         .gap_2()
+                        .children(format)
                         .child(direct)
                         .children(notes.into_iter().flatten().map(|note| div().text_xs().text_color(muted).child(note)))
                         .children(self.error.map(|error| div().text_color(cx.theme().danger).child(error))),
                 ),
             )
             .child(h_flex().gap_2().flex_wrap().child(get_mod).child(save).child(website))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MinecraftCapesOutfit, OutfitPreview, Worn, WornEars};
+    use schema::unique_bytes::UniqueBytes;
+
+    const CAPE: &[u8] = include_bytes!("../../../../../assets/capes/ember-keep.png");
+    const EARS: &[u8] = include_bytes!("../../../../../assets/ears/cat.png");
+
+    #[test]
+    fn reset_uses_only_the_textures_equipped_on_the_account() {
+        for cape in [None, Some(CAPE)] {
+            for ears in [None, Some(EARS)] {
+                let preview = OutfitPreview::read(MinecraftCapesOutfit {
+                    cape: cape.map(UniqueBytes::new),
+                    ears: ears.map(UniqueBytes::new),
+                })
+                .unwrap();
+                assert!(preview.cape == cape.map(|png| Worn::Account(UniqueBytes::new(png))));
+                match (preview.ears, ears) {
+                    (Some(WornEars::Account(image)), Some(png)) => assert_eq!(*image, crate::ears::read(png).unwrap()),
+                    (None, None) => {},
+                    _ => panic!("unexpected ears in the preview"),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reset_rejects_the_whole_outfit_if_one_texture_is_broken() {
+        for (cape, ears) in [(CAPE, &b"broken"[..]), (&b"broken"[..], EARS)] {
+            assert!(
+                OutfitPreview::read(MinecraftCapesOutfit {
+                    cape: Some(UniqueBytes::new(cape)),
+                    ears: Some(UniqueBytes::new(ears)),
+                })
+                .is_none()
+            );
+        }
     }
 }

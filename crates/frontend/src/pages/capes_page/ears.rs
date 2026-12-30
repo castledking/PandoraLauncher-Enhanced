@@ -30,12 +30,17 @@ use crate::{
     skin_editor,
 };
 
+pub(super) enum WornEars {
+    Mine(Arc<str>),
+    Account(Arc<RgbaImage>),
+}
+
 pub(super) struct Ears {
     /// All there are, once they've been read.
     saved: Option<Vec<SavedEars>>,
     views: FxHashMap<Arc<str>, Entity<EarsView>>,
-    /// The ones on the player in the preview, by their file.
-    pub worn: Option<Arc<str>>,
+    /// The ones on the player in the preview.
+    pub worn: Option<WornEars>,
     /// Whether what's said below the preview is about them, rather than the cape.
     pub are_picked: bool,
     face: Arc<RgbaImage>,
@@ -60,7 +65,10 @@ impl Ears {
 
     /// The ones to say something about below the preview.
     pub fn picked(&self) -> Option<&SavedEars> {
-        self.worn.as_ref().filter(|_| self.are_picked).and_then(|file| self.find(file))
+        match &self.worn {
+            Some(WornEars::Mine(file)) if self.are_picked => self.find(file),
+            _ => None,
+        }
     }
 
     /// Puts all of them on the head of the player with this skin.
@@ -97,19 +105,22 @@ impl CapesPage {
         cx.default_global::<super::LibraryPreview>().ears = Some(saved.clone());
         self.ears.saved = Some(saved);
         // They may have been changed or deleted
-        let worn = self.ears.worn.clone().filter(|file| self.ears.find(file).is_some());
-        self.put_on_ears(worn, cx);
+        if let Some(WornEars::Mine(file)) = &self.ears.worn {
+            let worn = self.ears.find(file).map(|ears| WornEars::Mine(ears.file.clone()));
+            self.put_on_ears(worn, cx);
+        } else {
+            cx.notify();
+        }
     }
 
-    fn put_on_ears(&mut self, worn: Option<Arc<str>>, cx: &mut Context<Self>) {
-        self.ears.are_picked &= worn.is_some();
+    pub(super) fn put_on_ears(&mut self, worn: Option<WornEars>, cx: &mut Context<Self>) {
+        self.ears.are_picked &= matches!(worn, Some(WornEars::Mine(_)));
+        let picture = match &worn {
+            Some(WornEars::Account(picture)) => Some(picture.clone()),
+            Some(WornEars::Mine(file)) => self.ears.find(file).map(|ears| ears.preview.clone()),
+            None => None,
+        };
         self.ears.worn = worn;
-        let picture = self
-            .ears
-            .worn
-            .as_ref()
-            .and_then(|file| self.ears.find(file))
-            .map(|ears| ears.preview.clone());
         self.model.update(cx, |model, cx| {
             // They're on top of the player, who has to make room for that
             model.offset = (0.0, if picture.is_some() { 2.0 } else { 0.0 });
@@ -121,12 +132,13 @@ impl CapesPage {
 
     /// Puts ears on that were just picked, or takes them off if they already had been.
     fn pick_ears(&mut self, file: Arc<str>, cx: &mut Context<Self>) {
+        self.reset.changed(super::Part::Ears);
         if self.ears.picked().is_some_and(|picked| picked.file == file) {
             self.put_on_ears(None, cx);
             return;
         }
         self.ears.are_picked = true;
-        self.put_on_ears(Some(file), cx);
+        self.put_on_ears(Some(WornEars::Mine(file)), cx);
         self.show_side(DEFAULT_YAW, cx);
     }
 
@@ -153,7 +165,8 @@ impl CapesPage {
 
     /// Wears ears that are still being read.
     pub(super) fn show_ears(&mut self, file: Arc<str>, cx: &mut Context<Self>) {
-        self.ears.worn = Some(file);
+        self.reset.changed(super::Part::Ears);
+        self.ears.worn = Some(WornEars::Mine(file));
         self.ears.are_picked = true;
         if InterfaceConfig::get(cx).collapse_ears_in_capes_page {
             InterfaceConfig::get_mut(cx).collapse_ears_in_capes_page = false;
@@ -252,20 +265,20 @@ impl CapesPage {
     /// What can be done with the ears that are picked.
     pub(super) fn ears_actions(&self, ears: &SavedEars, cx: &Context<Self>) -> Vec<AnyElement> {
         let button = |id: &'static str, label: &'static str, icon: PandoraIcon| Button::new(id).label(label).icon(icon);
-        let wear = button("wear-ears", t::capes::wear::action(), PandoraIcon::Cat)
-            .w_full()
-            .success()
-            .on_click(cx.listener({
-                let file = ears.file.clone();
-                move |this, _, window, cx| {
-                    if let Some(ears) = this.ears.find(&file) {
-                        this.wear_in_game(elsewhere::Item::Ears(ears, this.ears.face.clone()), window, cx);
-                    }
+        let wear = Button::new("wear-ears").icon(PandoraIcon::Cat).on_click(cx.listener({
+            let file = ears.file.clone();
+            move |this, _, window, cx| {
+                if let Some(ears) = this.ears.find(&file) {
+                    this.wear_in_game(elsewhere::Item::Ears(ears, this.ears.face.clone()), window, cx);
                 }
-            }));
+            }
+        }));
         let take_off = button("take-off-ears", t::capes::library::take_off(), PandoraIcon::EyeOff)
             .flex_1()
-            .on_click(cx.listener(|this, _, _, cx| this.put_on_ears(None, cx)));
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.reset.changed(super::Part::Ears);
+                this.put_on_ears(None, cx);
+            }));
         let rename = button("rename-ears", t::common::rename(), PandoraIcon::Pencil)
             .flex_1()
             .on_click(cx.listener({
@@ -284,7 +297,7 @@ impl CapesPage {
             move |_, window, cx| skin_editor_page::open_ears_in_editor(file.clone(), name.clone(), window, cx)
         });
         vec![
-            wear.into_any_element(),
+            self.wear_row(Some(wear), cx),
             h_flex().gap_2().child(edit).child(take_off).into_any_element(),
             h_flex().gap_2().child(rename).child(delete).into_any_element(),
         ]
@@ -326,7 +339,7 @@ impl CapesPage {
             let cards = saved.iter().map(|ears| {
                 let (file, name) = (ears.file.clone(), ears.name().to_owned());
                 let id = ElementId::Name(format!("ears-{file}").into());
-                let is_picked = self.ears.worn.as_ref() == Some(&file);
+                let is_picked = matches!(&self.ears.worn, Some(WornEars::Mine(worn)) if *worn == file);
                 card(id, is_picked, cx)
                     .children(self.ears.views.get(&file).cloned())
                     .child(caption(is_picked).text_sm().child(name))

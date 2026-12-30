@@ -2451,6 +2451,7 @@ impl BackendState {
             },
             MessageToBackend::AddOfflineAccount { name, uuid } => {
                 let mut account_info = self.account_info.write();
+                self.minecraft_capes.forget(uuid);
                 account_info.modify(|account_info| {
                     account_info.accounts.insert(
                         uuid,
@@ -2477,6 +2478,7 @@ impl BackendState {
             },
             MessageToBackend::DeleteAccount { uuid } => {
                 let mut account_info = self.account_info.write();
+                self.minecraft_capes.forget(uuid);
 
                 account_info.modify(|account_info| {
                     account_info.accounts.shift_remove(&uuid);
@@ -2863,6 +2865,12 @@ impl BackendState {
                         self.send.send_error("Failed to authenticate for OptiFine cape editor");
                     },
                 }
+            },
+            MessageToBackend::GetMinecraftCapesOutfit { account, result } => {
+                let client = self.http_client_provider.client();
+                tokio::spawn(async move {
+                    _ = result.send(crate::cape_sites::outfit(&client, account).await);
+                });
             },
             MessageToBackend::FetchCape { source, result } => {
                 let client = self.http_client_provider.client();
@@ -3657,6 +3665,7 @@ impl BackendState {
             Ok(login_result) => login_result,
             Err(ref err) => {
                 log::error!("Error logging in: {err}");
+                self.minecraft_capes.forget(account);
                 let _ = secret_storage.delete_credentials(account).await;
                 return None;
             },
@@ -3667,6 +3676,7 @@ impl BackendState {
             .insert(profile.id, CachedMinecraftProfile::new(profile.clone()));
 
         if profile.id != account {
+            self.minecraft_capes.forget(account);
             let _ = secret_storage.delete_credentials(account).await;
         }
 
@@ -3745,6 +3755,7 @@ impl BackendState {
                 log::error!("Error logging in: {err}");
 
                 if let Some(selected_account) = selected_account {
+                    self.minecraft_capes.forget(selected_account);
                     let _ = secret_storage.delete_credentials(selected_account).await;
                 }
 
@@ -3761,6 +3772,7 @@ impl BackendState {
         if let Some(selected_account) = selected_account
             && profile.id != selected_account
         {
+            self.minecraft_capes.forget(selected_account);
             let _ = secret_storage.delete_credentials(selected_account).await;
         }
 

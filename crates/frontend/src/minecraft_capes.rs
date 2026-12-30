@@ -10,6 +10,7 @@ use image::{
     codecs::gif::{GifEncoder, Repeat},
 };
 
+use bridge::capes::MinecraftCapesChange as Change;
 use schema::unique_bytes::UniqueBytes;
 
 use crate::{
@@ -29,10 +30,10 @@ const FRAME: u64 = 100;
 /// How many frames MinecraftCapes' own tools make at most.
 const MOST_FRAMES: u64 = 64;
 
-/// A file to upload to MinecraftCapes.
+/// Animated capes can also be worn as a still without MinecraftCapes Premium.
 pub struct Upload {
-    pub file: UniqueBytes,
-    pub extension: &'static str,
+    png: UniqueBytes,
+    gif: Option<UniqueBytes>,
     /// Whether it takes less time than the cape does, for all of it to be in there.
     pub is_faster: bool,
 }
@@ -42,22 +43,23 @@ impl Upload {
     pub fn ears(picture: &RgbaImage) -> Self {
         let reduced = image::imageops::resize(picture, ears::WIDTH, ears::HEIGHT, image::imageops::FilterType::Nearest);
         Self {
-            file: Picture::from_image(&reduced).to_png().into(),
-            extension: "png",
+            png: Picture::from_image(&reduced).to_png().into(),
+            gif: None,
             is_faster: false,
         }
     }
 
     pub fn new(cape: &Cape) -> Self {
+        let png = Picture::from_image(&seen_at(cape, Duration::ZERO)).to_png().into();
         let length = length(cape);
         if length == 0 {
             return Self {
-                file: Picture::from_image(&seen_at(cape, Duration::ZERO)).to_png().into(),
-                extension: "png",
+                png,
+                gif: None,
                 is_faster: false,
             };
         }
-        let count = ((length + FRAME / 2) / FRAME).clamp(1, MOST_FRAMES);
+        let count = ((length + FRAME / 2) / FRAME).clamp(2, MOST_FRAMES);
         let mut file = Vec::new();
         let mut encoder = GifEncoder::new_with_speed(&mut file, 10);
         encoder.set_repeat(Repeat::Infinite).expect("a Vec can be written to");
@@ -69,9 +71,30 @@ impl Upload {
         }
         drop(encoder);
         Self {
-            file: file.into(),
-            extension: "gif",
+            png,
+            gif: Some(file.into()),
             is_faster: length > (count + 1) * FRAME,
+        }
+    }
+
+    pub fn is_animated(&self) -> bool {
+        self.gif.is_some()
+    }
+
+    pub fn file(&self, still: bool) -> (UniqueBytes, &'static str) {
+        match &self.gif {
+            Some(gif) if !still => (gif.clone(), "gif"),
+            _ => (self.png.clone(), "png"),
+        }
+    }
+
+    pub fn change(&self, ears: bool, still: bool) -> Change {
+        if ears {
+            return Change::Ears(self.png.clone());
+        }
+        match &self.gif {
+            Some(gif) if !still => Change::AnimatedCape(gif.clone()),
+            _ => Change::Cape(self.png.clone()),
         }
     }
 }
@@ -137,7 +160,7 @@ mod tests {
     }
 
     fn colors(upload: &Upload) -> Vec<[u8; 4]> {
-        let cape = Footage::read_cape(&upload.file).unwrap();
+        let cape = Footage::read_cape(&upload.file(false).0).unwrap();
         assert!(cape.frames.iter().all(|frame| frame.duration == FRAME as u32 || cape.frames.len() == 1));
         cape.frames.iter().map(|frame| frame.picture.get_pixel(9, 9).0).collect()
     }
@@ -155,7 +178,7 @@ mod tests {
         for scale in [1, 4] {
             let original = RgbaImage::from_pixel(14 * scale, 7 * scale, Rgba(GREEN));
             let upload = Upload::ears(&original);
-            let uploaded = ears::read(&upload.file).unwrap();
+            let uploaded = ears::read(&upload.png).unwrap();
             assert_eq!(uploaded.dimensions(), (14, 7));
             assert_eq!(uploaded.get_pixel(0, 0).0, GREEN);
         }
@@ -164,8 +187,8 @@ mod tests {
     #[test]
     fn overlays_become_part_of_the_cape() {
         let still = Upload::new(&cape(frames(&[RED], 100), frames(&[[0, 0, 255, 128]], 100)));
-        assert_eq!((still.extension, still.is_faster), ("png", false));
-        assert!(!crate::cape::is_from_pandora(&still.file), "it's a cape like any other");
+        assert_eq!((still.file(false).1, still.is_faster), ("png", false));
+        assert!(!crate::cape::is_from_pandora(&still.png), "it's a cape like any other");
         let [red, green, blue, alpha] = colors(&still)[0];
         assert_eq!((red, green, blue, alpha), (127, 0, 128, 255));
     }
@@ -173,13 +196,27 @@ mod tests {
     #[test]
     fn every_frame_is_shown_equally_long() {
         let upload = Upload::new(&cape(frames(&[RED, GREEN], 200), Vec::new()));
-        assert_eq!((upload.extension, upload.is_faster), ("gif", false));
+        assert_eq!((upload.file(false).1, upload.is_faster), ("gif", false));
         assert_eq!(colors(&upload), [RED, RED, GREEN, GREEN]);
 
         // The overlay comes around twice as often
         let overlay = frames(&[BLUE, [0; 4]], 100);
         assert_eq!(colors(&Upload::new(&cape(frames(&[RED, GREEN], 200), overlay))), [BLUE, RED, BLUE, GREEN]);
-        assert_eq!(colors(&Upload::new(&cape(frames(&[RED, GREEN], 30), Vec::new()))).len(), 1);
+        assert_eq!(colors(&Upload::new(&cape(frames(&[RED, GREEN], 30), Vec::new()))), [RED, GREEN]);
+    }
+
+    #[test]
+    fn still_choice_saves_and_uploads_the_first_frame_with_the_overlay() {
+        let upload = Upload::new(&cape(frames(&[RED, GREEN], 200), frames(&[BLUE, [0; 4]], 100)));
+        let (png, extension) = upload.file(true);
+        assert_eq!(extension, "png");
+        let picture = image::load_from_memory(&png).unwrap().into_rgba8();
+        assert_eq!(picture.get_pixel(9, 9).0, BLUE);
+        assert!(matches!(upload.change(false, true), Change::Cape(file) if file == png));
+        let (gif, extension) = upload.file(false);
+        assert_eq!(extension, "gif");
+        assert!(matches!(upload.change(false, false), Change::AnimatedCape(file) if file == gif));
+        assert!(matches!(Upload::ears(&picture).change(true, false), Change::Ears(_)));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Gets capes and ears from the websites that have them.
 
-use bridge::capes::{CapeFile, CapeFileError, CapeSource};
+use bridge::capes::{CapeFile, CapeFileError, CapeSource, MinecraftCapesOutfit};
 use reqwest::{Client, Url, header::CONTENT_TYPE};
 use schema::unique_bytes::UniqueBytes;
 use serde::Deserialize;
@@ -15,18 +15,38 @@ struct Profile {
     ear_url: Option<String>,
 }
 
+async fn profile(client: &Client, player: &str) -> Result<Profile, CapeFileError> {
+    let url = format!("https://api.minecraftcapes.net/profile/{player}");
+    let bytes = download(client, &url).await?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        log::warn!("MinecraftCapes gave an unexpected answer: {error}");
+        CapeFileError::Unreachable
+    })
+}
+
+pub async fn outfit(client: &Client, account: uuid::Uuid) -> Result<MinecraftCapesOutfit, CapeFileError> {
+    let profile = match profile(client, &account.simple().to_string()).await {
+        Ok(profile) => profile,
+        Err(CapeFileError::NotFound) => return Ok(MinecraftCapesOutfit::default()),
+        Err(error) => return Err(error),
+    };
+    let texture = |url: Option<String>| async move {
+        match url {
+            Some(url) => download(client, &url).await.map(|bytes| Some(UniqueBytes::new(&bytes))),
+            None => Ok(None),
+        }
+    };
+    let (cape, ears) = tokio::try_join!(texture(profile.cape_url), texture(profile.ear_url))?;
+    Ok(MinecraftCapesOutfit { cape, ears })
+}
+
 pub async fn fetch(client: &Client, source: CapeSource) -> Result<CapeFile, CapeFileError> {
     let (name, url) = match source {
         CapeSource::SkinMc(number) => {
             (Some(format!("SkinMC {number}")), format!("https://skinmc.net/capes/{number}/download"))
         },
         CapeSource::MinecraftCapes(ref player) | CapeSource::MinecraftCapesEars(ref player) => {
-            let url = format!("https://api.minecraftcapes.net/profile/{player}");
-            let profile = download(client, &url).await?;
-            let profile: Profile = serde_json::from_slice(&profile).map_err(|error| {
-                log::warn!("MinecraftCapes gave an unexpected answer: {error}");
-                CapeFileError::Unreachable
-            })?;
+            let profile = profile(client, player).await?;
             let is_uuid = player.len() == 32;
             let name = if is_uuid {
                 "MinecraftCapes".into()

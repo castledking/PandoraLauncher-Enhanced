@@ -819,6 +819,10 @@ pub enum MessageToBackend {
         source: CapeSource,
         result: tokio::sync::oneshot::Sender<Result<CapeFile, CapeFileError>>,
     },
+    GetMinecraftCapesOutfit {
+        account: Uuid,
+        result: tokio::sync::oneshot::Sender<Result<crate::capes::MinecraftCapesOutfit, CapeFileError>>,
+    },
     ChangeMinecraftCapes {
         account: Uuid,
         change: crate::capes::MinecraftCapesChange,

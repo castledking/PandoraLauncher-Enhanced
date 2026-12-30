@@ -6577,6 +6577,12 @@ en = "There's no cape there"
 en = "That website can't be reached right now"
 [capes.wear.action]
 en = "Wear in game"
+[capes.wear.reset_hint]
+en = "Preview your current cape and ears from MinecraftCapes"
+[capes.wear.reset_failed]
+en = "Couldn’t load your cape and ears from MinecraftCapes. Your preview hasn’t changed."
+[capes.preview.equipped]
+en = "Wearing in game"
 [capes.wear.title]
 en = "Wear ${name: &str} in game"
 [capes.wear.note]
@@ -6635,6 +6641,12 @@ en = "Save the file"
 en = "It's saved the way MinecraftCapes needs it, and shown in its folder."
 [capes.wear.overlay]
 en = "The overlay becomes part of the cape, as MinecraftCapes doesn't have them."
+[capes.wear.premium]
+en = "Animated capes require MinecraftCapes Premium."
+[capes.wear.still]
+en = "Use first frame only"
+[capes.wear.animation_refused]
+en = "MinecraftCapes declined the animation. If you don’t have Premium, select “Use first frame only” and try again."
 [capes.wear.faster]
 en = "It'll play faster, as MinecraftCapes only fits about 6 seconds."
 [capes.wear.upload]

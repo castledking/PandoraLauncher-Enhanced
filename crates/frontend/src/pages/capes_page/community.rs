@@ -190,6 +190,7 @@ impl CapesPage {
     pub(super) fn was_published(&mut self, cape: CommunityCape, cx: &mut Context<Self>) {
         self.shelf = Shelf::Community;
         self.community.search.update(cx, |_, cx| cx.notify());
+        self.reset.changed(super::Part::Cape);
         self.worn = Some(Worn::Community(cape.id.clone()));
         self.fetch_pictures(std::slice::from_ref(&cape), cx);
         self.community.capes.retain(|other| other.id != cape.id);

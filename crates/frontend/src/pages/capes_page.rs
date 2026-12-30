@@ -10,7 +10,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Icon, Selectable, Sizable, WindowExt,
+    ActiveTheme, Disableable, Icon, Selectable, Sizable, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     input::{InputEvent, InputState},
@@ -47,7 +47,7 @@ pub mod ears;
 mod elsewhere;
 
 use community::Community;
-use ears::Ears;
+use ears::{Ears, WornEars};
 
 /// Capes are on the back, so that's the side that's shown.
 const BACK_YAW: f64 = DEFAULT_YAW - 180.0;
@@ -71,6 +71,8 @@ enum Worn {
     Mine(Arc<str>),
     /// One of the community's, by its ID.
     Community(Arc<str>),
+    /// The account's texture need not have a local file.
+    Account(UniqueBytes),
 }
 
 /// What's in a file that's added.
@@ -89,6 +91,35 @@ struct LibraryPreview {
 }
 
 impl Global for LibraryPreview {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Cape,
+    Ears,
+}
+
+enum PreviewReset {
+    Available,
+    Loading {
+        _task: Task<()>,
+        keep: Option<Part>,
+    },
+    Restored,
+}
+
+impl PreviewReset {
+    /// A local choice made while the profile loads takes precedence for that part only.
+    fn changed(&mut self, part: Part) {
+        if let Self::Loading { keep, .. } = self
+            && keep.is_none_or(|previous| previous == part)
+        {
+            *keep = Some(part);
+            return;
+        }
+        // Both parts were changed, or there's no pending request.
+        *self = Self::Available;
+    }
+}
 
 pub struct CapesPage {
     data: DataEntities,
@@ -110,6 +141,7 @@ pub struct CapesPage {
     /// The account whose skin the player has.
     wearer: Option<Uuid>,
     _loading_skin: Task<()>,
+    reset: PreviewReset,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -137,8 +169,12 @@ impl CapesPage {
                     this.read_ears(cx);
                 }
             }),
-            cx.observe_global::<LastSaved>(|this, cx| this.show_last_saved(cx)),
-            cx.observe(&data.accounts, |this, _, cx| this.dress_as_account(cx)),
+            cx.observe_global::<LastSaved>(|this, cx| {
+                if cx.has_global::<LastSaved>() {
+                    this.show_last_saved(cx);
+                }
+            }),
+            cx.observe_in(&data.accounts, window, |this, _, window, cx| this.dress_as_account(window, cx)),
             cx.observe(&player, |_, _, cx| cx.notify()),
         ];
         let mut this = Self {
@@ -155,9 +191,11 @@ impl CapesPage {
             community: Community::new(search),
             wearer: None,
             _loading_skin: Task::ready(()),
+            reset: PreviewReset::Available,
             _subscriptions: subscriptions,
         };
         this.ears.set_skin(&this.model.read(cx).skin.clone(), cx);
+        this.dress_as_account(window, cx);
         let cached = cx.default_global::<LibraryPreview>().clone();
         if let Some(capes) = cached.capes {
             this.set_library(capes, cx);
@@ -166,7 +204,6 @@ impl CapesPage {
             this.set_ears(ears, cx);
         }
         this.show_last_saved(cx);
-        this.dress_as_account(cx);
         this
     }
 
@@ -175,18 +212,24 @@ impl CapesPage {
         self.data.accounts.read(cx).selected_account.clone().filter(|account| !account.offline)
     }
 
-    /// Gives the player in the preview the skin of the selected account.
-    fn dress_as_account(&mut self, cx: &mut Context<Self>) {
+    /// Load the account’s skin and MinecraftCapes outfit together on entry and account changes.
+    fn dress_as_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let account = self.account(cx).map(|account| account.uuid);
         if self.wearer == account {
             return;
         }
+        self.reset = PreviewReset::Available;
         self.wearer = account;
+        // Don't select the newest library cape while waiting for the account's outfit.
+        self.is_taken_off = account.is_some();
+        self.wear(None, cx);
+        self.put_on_ears(None, cx);
         self.dress(cx);
         let Some(account) = account else {
             self._loading_skin = Task::ready(());
             return;
         };
+        self.load_outfit(account, false, window, cx);
         let loading = cx.default_global::<AccountPreview>().skin.is_none();
         self.player.update(cx, |player, _| player.loading_skin = loading);
         let (result, skin) = tokio::sync::oneshot::channel();
@@ -229,8 +272,16 @@ impl CapesPage {
     }
 
     fn show_last_saved(&mut self, cx: &mut Context<Self>) {
-        match cx.try_global::<LastSaved>().and_then(|saved| saved.0.clone()) {
-            Some(Kept::Cape(file)) => self.worn = Some(Worn::Mine(file)),
+        // This is a one-time handoff from the editor or import dialog, not a saved preference.
+        let saved = cx
+            .has_global::<LastSaved>()
+            .then(|| cx.remove_global::<LastSaved>())
+            .and_then(|saved| saved.0);
+        match saved {
+            Some(Kept::Cape(file)) => {
+                self.reset.changed(Part::Cape);
+                self.worn = Some(Worn::Mine(file));
+            },
             Some(Kept::Ears(file)) => self.show_ears(file, cx),
             None => {},
         }
@@ -253,7 +304,7 @@ impl CapesPage {
 
         // The one that's worn may have been changed or deleted
         let worn = match &self.worn {
-            Some(Worn::Community(_)) => return cx.notify(),
+            Some(Worn::Community(_) | Worn::Account(_)) => return cx.notify(),
             Some(Worn::Mine(file)) if self.saved(file).is_some() => Some(file.clone()),
             None if self.is_taken_off => None,
             _ => self.capes.iter().flatten().next().map(|newest| newest.file.clone()),
@@ -267,6 +318,7 @@ impl CapesPage {
 
     fn worn_cape(&self) -> Option<UniqueBytes> {
         match self.worn.as_ref()? {
+            Worn::Account(png) => Some(png.clone()),
             Worn::Mine(file) => self.saved(file).map(|cape| cape.png.clone()),
             Worn::Community(id) => self.community.picture(id).map(|picture| picture.png.clone()),
         }
@@ -285,12 +337,14 @@ impl CapesPage {
 
     fn take_off(&mut self, cx: &mut Context<Self>) {
         self.is_taken_off = true;
-        self.ears.are_picked = self.ears.worn.is_some();
+        self.reset.changed(Part::Cape);
+        self.ears.are_picked = matches!(self.ears.worn, Some(WornEars::Mine(_)));
         self.wear(None, cx);
     }
 
     /// Puts on a cape that was just picked, or takes it off if it already had been.
     fn pick(&mut self, worn: Worn, cx: &mut Context<Self>) {
+        self.reset.changed(Part::Cape);
         let were_ears_picked = std::mem::take(&mut self.ears.are_picked);
         if !were_ears_picked && self.worn.as_ref() == Some(&worn) {
             self.take_off(cx);
@@ -325,6 +379,7 @@ impl CapesPage {
         match result {
             Ok(worn) => {
                 if let Some(worn) = worn {
+                    self.reset.changed(Part::Cape);
                     self.worn = Some(Worn::Mine(worn));
                     self.ears.are_picked = false;
                 }
@@ -510,7 +565,18 @@ impl CapesPage {
                 let by = t::capes::preview::by(&self.author_name(cape, cx)).into();
                 (SharedString::from(&cape.name), Some(by), self.community_actions(cape, cx))
             },
-            _ => (t::capes::preview::none().into(), None::<SharedString>, Vec::new()),
+            _ => {
+                let equipped =
+                    matches!(self.worn, Some(Worn::Account(_))) || matches!(self.ears.worn, Some(WornEars::Account(_)));
+                let label = if equipped {
+                    t::capes::preview::equipped()
+                } else {
+                    t::capes::preview::none()
+                };
+                // Reset is still available after taking off the last local item.
+                let actions = self.wearer.map(|_| self.wear_row(None, cx)).into_iter().collect();
+                (label.into(), None::<SharedString>, actions)
+            },
         });
 
         v_flex()
@@ -534,6 +600,23 @@ impl CapesPage {
             )
             .child(v_flex().gap_2().children(actions))
             .children(sliders)
+    }
+
+    fn wear_row(&self, wear: Option<Button>, cx: &Context<Self>) -> AnyElement {
+        let loading = matches!(self.reset, PreviewReset::Loading { keep: None, .. });
+        let reset = Button::new("reset-changes")
+            .label(t::common::reset())
+            .when(self.wearer.is_some(), |button| button.tooltip(t::capes::wear::reset_hint()))
+            .disabled(loading || matches!(self.reset, PreviewReset::Restored))
+            .loading(loading)
+            .on_click(cx.listener(|this, _, window, cx| this.reset_preview(window, cx)));
+        let disabled = loading || wear.is_none();
+        let wear = wear.unwrap_or_else(|| Button::new("wear-cape").icon(PandoraIcon::Cape));
+        h_flex()
+            .gap_2()
+            .child(reset)
+            .child(wear.flex_1().label(t::capes::wear::action()).success().disabled(disabled))
+            .into_any_element()
     }
 
     fn library_actions(&self, cape: &SavedCape, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -564,10 +647,7 @@ impl CapesPage {
         let wear = {
             let file = file.clone();
             Button::new("wear-cape")
-                .label(t::capes::wear::action())
                 .icon(PandoraIcon::Cape)
-                .w_full()
-                .success()
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if let Some(cape) = this.saved(&file) {
                         this.wear_in_game(elsewhere::Item::Cape(cape), window, cx);
@@ -591,7 +671,7 @@ impl CapesPage {
         let edit = h_flex().gap_2().child(edit).child(take_off).into_any_element();
         let rename = h_flex().gap_2().child(rename).child(delete).into_any_element();
         let publish = publish.map(IntoElement::into_any_element);
-        [wear.into_any_element(), edit].into_iter().chain(publish).chain([rename]).collect()
+        [self.wear_row(Some(wear), cx), edit].into_iter().chain(publish).chain([rename]).collect()
     }
 
     /// A cape to pick, with room for something in its corner.
@@ -834,5 +914,28 @@ impl Render for CapesPage {
                 ),
             )
             .children(file_drop::picture_hint(t::capes::library::drop_hint(), cx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Part, PreviewReset};
+    use gpui::Task;
+
+    #[test]
+    fn choosing_a_cape_during_profile_load_still_restores_ears_and_vice_versa() {
+        for (first, second) in [(Part::Cape, Part::Ears), (Part::Ears, Part::Cape)] {
+            let mut reset = PreviewReset::Loading {
+                _task: Task::ready(()),
+                keep: None,
+            };
+            // Picking, renaming or taking off the same item leaves the other part pending.
+            reset.changed(first);
+            reset.changed(first);
+            assert!(matches!(reset, PreviewReset::Loading { keep: Some(part), .. } if part == first));
+
+            reset.changed(second);
+            assert!(matches!(reset, PreviewReset::Available));
+        }
     }
 }

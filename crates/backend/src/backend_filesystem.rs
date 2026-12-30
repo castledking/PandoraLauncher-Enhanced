@@ -341,7 +341,9 @@ impl BackendState {
                 } else if file_name == "accounts.json" {
                     let mut account_info = self.account_info.write();
                     account_info.mark_changed(&path);
-                    self.send.send(account_info.get().create_update_message());
+                    let info = account_info.get();
+                    self.minecraft_capes.retain_online(info);
+                    self.send.send(info.create_update_message());
                 } else if file_name == "skins" {
                     let is_not_unloaded = self.skin_manager.read().skin_library_state.is_not_unloaded();
                     if is_not_unloaded {

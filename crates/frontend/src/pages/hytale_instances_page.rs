@@ -85,6 +85,7 @@ impl HytaleInstancesPage {
             t::hytale::client::empty_title(),
             t::hytale::client::empty_desc(),
         )
+        .needed()
         .feature(PandoraIcon::Rocket, t::hytale::client::play(), t::hytale::client::play_desc())
         .feature(PandoraIcon::Server, t::hytale::client::servers(), t::hytale::client::servers_desc())
         .feature(PandoraIcon::Puzzle, t::hytale::client::mods(), t::hytale::client::mods_desc())

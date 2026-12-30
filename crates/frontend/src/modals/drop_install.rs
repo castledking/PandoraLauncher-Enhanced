@@ -1163,12 +1163,13 @@ pub fn open_set_project(
             .child(
                 v_flex()
                     .gap_2()
-                    .child(
+                    .children(crate::explained(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(t::instance::content::set_project::description()),
-                    )
+                        cx,
+                    ))
                     .child(picker.clone()),
             )
             .footer(

@@ -49,6 +49,7 @@ fn not_connected(data: &DataEntities, cx: &App) -> Option<AnyElement> {
             t::horizon::welcome::title(),
             t::horizon::welcome::body(),
         )
+        .needed()
         .feature(PandoraIcon::Rocket, t::horizon::welcome::play(), t::horizon::welcome::play_desc())
         .feature(PandoraIcon::Puzzle, t::horizon::welcome::mods(), t::horizon::welcome::mods_desc())
         .feature(PandoraIcon::Server, t::horizon::welcome::servers(), t::horizon::welcome::servers_desc())

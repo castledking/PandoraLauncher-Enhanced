@@ -605,7 +605,7 @@ impl Render for HytaleModsSubpage {
                 .child(div().flex_1().min_w_0().child(text))
         };
 
-        let mut description = t::hytale::mods::desc().to_owned();
+        let mut description = crate::explained(t::hytale::mods::desc(), cx).unwrap_or_default().to_owned();
         let mut switches_error = None;
         let mut summary = None;
         let mut checked_note = None;
@@ -620,7 +620,9 @@ impl Render for HytaleModsSubpage {
             Load::Failed(error) => div().p_4().child(note(true, error.clone())).into_any_element(),
             Load::Loaded(list) => {
                 if let Some(version) = &list.server_version {
-                    description.push(' ');
+                    if !description.is_empty() {
+                        description.push(' ');
+                    }
                     description.push_str(&t::hytale::mods::checked_against(version));
                 }
                 switches_error = list.switches_error.clone();

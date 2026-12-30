@@ -374,12 +374,13 @@ impl CreateInstanceModalState {
                 v_flex()
                     .gap_2()
                     .child(self.render_mode_tabs(cx))
-                    .child(
+                    .children(crate::explained(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(t::instance::create::import_hint()),
-                    )
+                        cx,
+                    ))
                     .child(div().max_h(px(460.0)).overflow_y_scrollbar().child(import)),
             )
             .footer(

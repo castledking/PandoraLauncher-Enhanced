@@ -611,9 +611,11 @@ impl Render for HytaleSettingsSubpage {
         };
         let section = |title: &'static str, description: &'static str| {
             v_flex().gap_2().pt_3().border_t_1().border_color(theme.border).child(
-                v_flex()
-                    .child(div().font_semibold().child(title))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(description)),
+                v_flex().child(div().font_semibold().child(title)).children(
+                    crate::explained(description, cx)
+                        .filter(|text| !text.is_empty())
+                        .map(|text| div().text_xs().text_color(theme.muted_foreground).child(text)),
+                ),
             )
         };
 
@@ -781,13 +783,21 @@ impl Render for HytaleSettingsSubpage {
             .child(
                 h_flex()
                     .gap_4()
-                    .child(v_flex().flex_1().min_w_0().child(div().text_sm().child(t::hytale::server::aot())).child(
-                        div().text_xs().text_color(theme.muted_foreground).child(if has_aot_cache {
-                            t::hytale::server::aot_desc()
-                        } else {
-                            t::hytale::server::aot_absent()
-                        }),
-                    ))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().text_sm().child(t::hytale::server::aot()))
+                            .children(
+                                // That there's none is always worth knowing
+                                if has_aot_cache {
+                                    crate::explained(t::hytale::server::aot_desc(), cx)
+                                } else {
+                                    Some(t::hytale::server::aot_absent())
+                                }
+                                .map(|text| div().text_xs().text_color(theme.muted_foreground).child(text)),
+                            ),
+                    )
                     .child(Switch::new("hytale-aot").checked(self.use_aot_cache).on_click(cx.listener(
                         |this, value: &bool, _, cx| {
                             this.use_aot_cache = *value;
@@ -822,12 +832,13 @@ impl Render for HytaleSettingsSubpage {
                     .flex_1()
                     .min_w_0()
                     .child(div().text_sm().child(t::server::settings::auto_restart()))
-                    .child(
+                    .children(crate::explained(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(t::hytale::server::auto_restart_desc()),
-                    ),
+                        cx,
+                    )),
             )
             .child(Switch::new("hytale-auto-restart").checked(self.auto_restart).on_click(cx.listener(
                 |this, value: &bool, _, cx| {
@@ -849,17 +860,21 @@ impl Render for HytaleSettingsSubpage {
         let id = self.id;
         let name: SharedString = server.name.to_string().into();
         let backend = self.data.backend_handle.clone();
-        let delete = section(t::server::settings::delete_title(), t::hytale::server::delete_desc()).child(
-            h_flex().child(
-                Button::new("hytale-delete-server")
-                    .danger()
-                    .small()
-                    .icon(PandoraIcon::Trash2)
-                    .label(t::server::action::delete())
-                    .disabled(running || server.updating)
-                    .on_click(move |_, window, cx| open_delete_dialog(id, name.clone(), backend.clone(), window, cx)),
-            ),
-        );
+        let delete = section(t::server::settings::delete_title(), "")
+            .child(div().text_xs().text_color(theme.muted_foreground).child(t::hytale::server::delete_desc()))
+            .child(
+                h_flex().child(
+                    Button::new("hytale-delete-server")
+                        .danger()
+                        .small()
+                        .icon(PandoraIcon::Trash2)
+                        .label(t::server::action::delete())
+                        .disabled(running || server.updating)
+                        .on_click(move |_, window, cx| {
+                            open_delete_dialog(id, name.clone(), backend.clone(), window, cx)
+                        }),
+                ),
+            );
         let content = content.child(delete);
 
         // A refusal shows by the buttons, where it's seen however far the settings scroll

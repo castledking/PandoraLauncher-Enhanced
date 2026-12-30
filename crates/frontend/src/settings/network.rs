@@ -27,6 +27,7 @@ pub(super) fn items() -> [SettingItem; 7] {
         SettingItem {
             title: t::settings::network::launcher_proxy::enable_proxy,
             description: t::settings::network::launcher_proxy::enable_proxy_desc,
+            always_described: true,
             widget: SettingItemWidget::Backend(Rc::new(|backend, _, cx| {
                 Switch::new("enable-proxy")
                     .checked(backend.proxy.enabled)

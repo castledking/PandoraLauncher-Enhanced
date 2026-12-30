@@ -611,11 +611,11 @@ fn card(icon: PandoraIcon, title: &'static str, description: &'static str, cx: &
                         .child(Icon::new(icon).size_4().text_color(theme.primary)),
                 )
                 .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().font_semibold().child(title))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(description)),
+                    v_flex().flex_1().min_w_0().child(div().font_semibold().child(title)).children(
+                        crate::explained(description, cx)
+                            .filter(|text| !text.is_empty())
+                            .map(|text| div().text_xs().text_color(theme.muted_foreground).child(text)),
+                    ),
                 ),
         )
 }
@@ -707,7 +707,7 @@ impl Render for ServerSettingsSubpage {
                             .on_click(cx.listener(|this, _, window, cx| this.pick_custom_jar(window, cx))),
                     ),
             )
-            .child(div().text_xs().opacity(0.6).child(t::server::jar::custom_desc()));
+            .children(crate::explained(div().text_xs().opacity(0.6).child(t::server::jar::custom_desc()), cx));
 
         let memory_enabled = self.memory_enabled;
         let resources = card(
@@ -831,7 +831,10 @@ impl Render for ServerSettingsSubpage {
                     .disabled(!java_runtime_enabled),
             ),
         )
-        .child(div().text_xs().opacity(0.6).child(t::server::settings::java_runtime_desc()));
+        .children(crate::explained(
+            div().text_xs().opacity(0.6).child(t::server::settings::java_runtime_desc()),
+            cx,
+        ));
 
         let behaviour = card(
             PandoraIcon::RefreshCcw,
@@ -843,12 +846,16 @@ impl Render for ServerSettingsSubpage {
             h_flex()
                 .gap_4()
                 .child(
-                    v_flex().flex_1().child(div().text_sm().child(t::server::settings::auto_restart())).child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(t::server::settings::auto_restart_desc()),
-                    ),
+                    v_flex()
+                        .flex_1()
+                        .child(div().text_sm().child(t::server::settings::auto_restart()))
+                        .children(crate::explained(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(t::server::settings::auto_restart_desc()),
+                            cx,
+                        )),
                 )
                 .child(Switch::new("auto-restart").checked(server.auto_restart).on_click(cx.listener(
                     move |this, value: &bool, _, _| {
@@ -881,8 +888,8 @@ impl Render for ServerSettingsSubpage {
                             crate::modals::generic::show_notification(window, cx, "Could not create matching client".into(), modal_action);
                         }
                     }))
-                    .child(div().text_xs().text_color(theme.muted_foreground)
-                        .child("Installs exact Modrinth versions of enabled client-compatible mods. Unknown files require manual review."))
+                    .children(crate::explained(div().text_xs().text_color(theme.muted_foreground)
+                        .child("Installs exact Modrinth versions of enabled client-compatible mods. Unknown files require manual review."), cx))
             })
             .when_some(server.linked_instance.clone(), |this, linked| {
                 this.child(
@@ -983,12 +990,14 @@ impl Render for ServerSettingsSubpage {
                         server.platform.uses_java(),
                         |view| view.child(jar).child(resources).child(java),
                         |view| {
-                            view.child(card(
-                                PandoraIcon::Settings,
-                                t::server::platform::pumpkin_settings(),
-                                t::server::platform::pumpkin_settings_desc(),
-                                cx,
-                            ))
+                            view.child(
+                                card(PandoraIcon::Settings, t::server::platform::pumpkin_settings(), "", cx).child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(t::server::platform::pumpkin_settings_desc()),
+                                ),
+                            )
                         },
                     )
                     .child(behaviour)

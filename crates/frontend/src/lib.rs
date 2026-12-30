@@ -506,6 +506,12 @@ pub(crate) fn get_unique_instance_name(original_name: &str, existing_names: &[&s
     String::new()
 }
 
+/// What only explains something, left out unless the setting for descriptions is on. Warnings, and
+/// what's needed to go on, always show.
+pub(crate) fn explained<T>(content: T, cx: &App) -> Option<T> {
+    interface_config::InterfaceConfig::get(cx).show_settings_descriptions.then_some(content)
+}
+
 #[inline]
 pub(crate) fn labelled(label: impl Into<SharedString>, element: impl IntoElement) -> Div {
     gpui_component::v_flex()

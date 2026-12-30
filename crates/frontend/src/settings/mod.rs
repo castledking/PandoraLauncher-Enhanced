@@ -586,7 +586,7 @@ impl SettingsRoot {
 
                 for item_ix in items {
                     let item = &group.items[item_ix];
-                    let description = show_descriptions.then(item.description).filter(|text| !text.is_empty());
+                    let description = item.shown_description(show_descriptions);
 
                     let widget = match root.render_widget(item, page_ix * 10000 + group_ix * 100 + item_ix, window, cx)
                     {
@@ -782,6 +782,8 @@ enum RenderedWidget {
 struct SettingItem {
     title: fn() -> &'static str,
     description: fn() -> &'static str,
+    /// Shows the description even with descriptions off, as it says something to know beforehand.
+    always_described: bool,
     widget: SettingItemWidget,
     /// Tells whether the item does anything with the current settings. The new layout leaves it out
     /// otherwise, unless it's searched for.
@@ -790,12 +792,20 @@ struct SettingItem {
     casefolded_description: Option<String>,
 }
 
+impl SettingItem {
+    fn shown_description(&self, show_descriptions: bool) -> Option<&'static str> {
+        let show = show_descriptions || self.always_described;
+        show.then(self.description).filter(|text| !text.is_empty())
+    }
+}
+
 impl Clone for SettingItem {
     fn clone(&self) -> Self {
         Self {
             title: self.title.clone(),
             description: self.description.clone(),
             widget: self.widget.clone(),
+            always_described: self.always_described,
             shown: self.shown,
             casefolded_title: None,
             casefolded_description: None,
@@ -808,6 +818,7 @@ impl Default for SettingItem {
         Self {
             title: || "",
             description: || "",
+            always_described: false,
             widget: SettingItemWidget::default(),
             shown: None,
             casefolded_title: None,

@@ -4,6 +4,7 @@ use gpui_component::{ActiveTheme, Icon, StyledExt, h_flex, v_flex};
 use crate::{
     component::glass::{glass_pane, has_background},
     icon::PandoraIcon,
+    interface_config::InterfaceConfig,
 };
 
 /// What a page shows while there's nothing on it yet: what it's for, and the way to start.
@@ -12,6 +13,7 @@ pub struct Welcome {
     icon: AnyElement,
     title: SharedString,
     description: SharedString,
+    needed: bool,
     features: Vec<(PandoraIcon, &'static str, &'static str)>,
     actions: Vec<AnyElement>,
 }
@@ -23,9 +25,16 @@ impl Welcome {
             icon: icon.into_any_element(),
             title: title.into(),
             description: description.into(),
+            needed: false,
             features: Vec::new(),
             actions: Vec::new(),
         }
+    }
+
+    /// Shows the description even with descriptions off, as it says what's to be done first.
+    pub fn needed(mut self) -> Self {
+        self.needed = true;
+        self
     }
 
     pub fn feature(mut self, icon: PandoraIcon, title: &'static str, description: &'static str) -> Self {
@@ -41,6 +50,7 @@ impl Welcome {
 
 impl RenderOnce for Welcome {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let explained = InterfaceConfig::get(cx).show_settings_descriptions;
         let compact = window.viewport_size().height < px(640.);
         let theme = cx.theme();
         let over_picture = has_background(cx);
@@ -100,22 +110,29 @@ impl RenderOnce for Welcome {
                             .items_center()
                             .gap_1()
                             .child(div().text_xl().font_semibold().text_center().child(self.title))
-                            .child(div().text_sm().text_center().text_color(secondary).child(self.description)),
+                            .when(explained || self.needed, |heading| {
+                                heading
+                                    .child(div().text_sm().text_center().text_color(secondary).child(self.description))
+                            }),
                     )
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .gap_3()
-                            .p_4()
-                            .when(compact, |group| group.p_3().gap_2())
-                            .rounded(theme.radius_lg)
-                            .border_1()
-                            .border_color(theme.border)
-                            .when(over_picture, |panel| {
-                                panel.bg(theme.background.opacity(0.24)).border_color(theme.foreground.opacity(0.12))
-                            })
-                            .children(features),
-                    )
+                    .when(explained, |panel| {
+                        panel.child(
+                            v_flex()
+                                .w_full()
+                                .gap_3()
+                                .p_4()
+                                .when(compact, |group| group.p_3().gap_2())
+                                .rounded(theme.radius_lg)
+                                .border_1()
+                                .border_color(theme.border)
+                                .when(over_picture, |panel| {
+                                    panel
+                                        .bg(theme.background.opacity(0.24))
+                                        .border_color(theme.foreground.opacity(0.12))
+                                })
+                                .children(features),
+                        )
+                    })
                     .child(h_flex().w_full().gap_3().flex_wrap().justify_center().children(self.actions)),
             )
     }

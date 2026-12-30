@@ -671,13 +671,14 @@ impl Render for ServerListSubpage {
                             empty_title(self.file)
                         }))
                         .when(!searching, |this| {
-                            this.child(
+                            this.children(crate::explained(
                                 div()
                                     .text_sm()
                                     .text_center()
                                     .text_color(theme.muted_foreground)
                                     .child(empty_body(self.file)),
-                            )
+                                cx,
+                            ))
                         })
                         // Only offered where there's something to add to. The user cache is
                         // written by the server, so an Add here would be a lie.

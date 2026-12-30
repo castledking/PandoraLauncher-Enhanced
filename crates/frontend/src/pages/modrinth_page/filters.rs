@@ -380,7 +380,10 @@ impl ModrinthSearchPage {
         v_flex()
             .w(px(280.))
             .gap_2()
-            .child(div().text_sm().text_color(cx.theme().muted_foreground).child(t::modrinth::exclude_hint()))
+            .children(crate::explained(
+                div().text_sm().text_color(cx.theme().muted_foreground).child(t::modrinth::exclude_hint()),
+                cx,
+            ))
             .child(Input::new(&self.exclusion_search).cleanable(true).small())
             .child(div().h(height).when_else(
                 rows == 0,

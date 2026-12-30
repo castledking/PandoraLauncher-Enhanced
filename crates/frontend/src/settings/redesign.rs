@@ -234,13 +234,12 @@ impl SettingsRoot {
         let page_ix = self.settings.selected_page.unwrap_or(0);
         let page = self.settings.pages[page_ix].clone();
 
-        let mut content = vec![
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child((page.look.description)())
-                .into_any_element(),
-        ];
+        let mut content = Vec::new();
+        if InterfaceConfig::get(cx).show_settings_descriptions {
+            let description = (page.look.description)();
+            let muted = cx.theme().muted_foreground;
+            content.push(div().text_sm().text_color(muted).child(description).into_any_element());
+        }
         content.extend(self.render_groups(page_ix, &page, false, window, cx));
         content
     }
@@ -319,7 +318,7 @@ impl SettingsRoot {
                     continue;
                 };
                 let title = (item.title)();
-                let description = show_descriptions.then(item.description).filter(|text| !text.is_empty());
+                let description = item.shown_description(show_descriptions);
                 rows.push(match widget {
                     RenderedWidget::Beside(widget) => {
                         SettingComponent::new(title.into(), description.map(SharedString::from), widget)

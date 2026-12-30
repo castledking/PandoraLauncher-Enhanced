@@ -173,7 +173,7 @@ impl Render for SyncingPage {
                 .size_full()
                 .p_3()
                 .gap_3()
-                .child(t::instance::sync::description())
+                .children(crate::explained(t::instance::sync::description(), cx))
                 .child(Spinner::new().with_size(gpui_component::Size::Large));
 
             return content;
@@ -188,7 +188,7 @@ impl Render for SyncingPage {
             .p_3()
             .gap_3()
             .items_start()
-            .child(t::instance::sync::description())
+            .children(crate::explained(t::instance::sync::description(), cx))
             .child(
                 Button::new("open")
                     .info()

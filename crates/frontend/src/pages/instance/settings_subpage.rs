@@ -1206,7 +1206,7 @@ impl Render for InstanceSettingsSubpage {
                                     });
                                 })),
                         )
-                        .child(div().text_xs().opacity(0.6).child(t::instance::old_skins_desc()))
+                        .children(crate::explained(div().text_xs().opacity(0.6).child(t::instance::old_skins_desc()), cx))
                         .when(self.loader == Loader::Vanilla, |view| view.child(
                             Checkbox::new("jar_mods")
                                 .label("Enable legacy JAR mods")
@@ -1403,7 +1403,10 @@ impl Render for InstanceSettingsSubpage {
                             .placeholder(t::settings::java::runtime::loading())
                             .disabled(!java_runtime_enabled),
                     )
-                    .child(div().text_xs().opacity(0.6).child(t::instance::java_runtime_desc())),
+                    .children(crate::explained(
+                        div().text_xs().opacity(0.6).child(t::instance::java_runtime_desc()),
+                        cx,
+                    )),
             )
             .child(
                 v_flex()
@@ -1539,7 +1542,10 @@ impl Render for InstanceSettingsSubpage {
                                 }
                             })),
                     )
-                    .child(div().text_xs().opacity(0.6).child(t::instance::skip_integrity_checks_desc())),
+                    .children(crate::explained(
+                        div().text_xs().opacity(0.6).child(t::instance::skip_integrity_checks_desc()),
+                        cx,
+                    )),
             );
 
         #[cfg(target_os = "linux")]

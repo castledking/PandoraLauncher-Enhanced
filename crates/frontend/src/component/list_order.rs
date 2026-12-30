@@ -1,6 +1,6 @@
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Icon, Sizable,
+    ActiveTheme, Icon, Selectable, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     table::{Column, ColumnSort, TableDelegate, TableEvent, TableState},
@@ -23,6 +23,17 @@ struct RowDrag {
 }
 
 pub(crate) fn drag_handle(table: EntityId, index: usize, name: SharedString, cx: &App) -> AnyElement {
+    drag_handle_for(table, index, name.clone(), name, cx)
+}
+
+/// The same for a row that's known by something else than the name it shows.
+pub(crate) fn drag_handle_for(
+    table: EntityId,
+    index: usize,
+    key: SharedString,
+    name: SharedString,
+    cx: &App,
+) -> AnyElement {
     h_flex()
         .id(("drag-row", index))
         .size_full()
@@ -32,11 +43,14 @@ pub(crate) fn drag_handle(table: EntityId, index: usize, name: SharedString, cx:
         .cursor_grab()
         .tooltip(|window, cx| Tooltip::new(t::instance::order::drag()).build(window, cx))
         .child(Icon::new(PandoraIcon::GripVertical).size_4())
-        .on_drag(RowDrag { table, index, name }, |drag, _, _, cx| {
-            cx.new(|_| SimpleDragPreview {
-                name: drag.name.clone(),
-            })
-        })
+        .on_drag(
+            RowDrag {
+                table,
+                index,
+                name: key,
+            },
+            move |_, _, _, cx| cx.new(|_| SimpleDragPreview { name: name.clone() }),
+        )
         .into_any_element()
 }
 
@@ -118,6 +132,54 @@ pub(crate) fn drop_row(
                 on_drop(&drag.name, window, cx);
             }
         })
+}
+
+/// What the settings say about the columns of a list, which has them made again when it changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ListLayout {
+    /// Rows have a handle to drag them by.
+    pub edit: bool,
+    /// There's a button to delete beside the menu.
+    pub delete: bool,
+}
+
+impl ListLayout {
+    pub fn current(cx: &App) -> Self {
+        let config = InterfaceConfig::get(cx);
+        Self {
+            edit: config.edit_lists,
+            delete: config.show_delete_button,
+        }
+    }
+
+    /// The menu is at the end of a row, with the button to delete after it.
+    pub fn menu_width(self) -> f32 {
+        if self.delete { 76. } else { 44. }
+    }
+
+    /// What the name on a card leaves free for them in its corner.
+    pub fn corner_width(self) -> Pixels {
+        if self.delete { px(48.) } else { px(24.) }
+    }
+}
+
+/// Turns the handles on and off.
+pub(crate) fn edit_button(cx: &App) -> Button {
+    let edit = InterfaceConfig::get(cx).edit_lists;
+    Button::new("edit-lists")
+        .outline()
+        .icon(PandoraIcon::Pencil)
+        .label(t::instance::order::edit())
+        .tooltip(t::instance::order::edit_hint())
+        .selected(edit)
+        .on_click(move |_, window, cx| {
+            InterfaceConfig::get_mut(cx).edit_lists = !edit;
+            window.refresh();
+        })
+}
+
+pub(crate) fn delete_button(id: impl Into<ElementId>, tooltip: &'static str) -> Button {
+    Button::new(id).ghost().danger().icon(PandoraIcon::Trash2).tooltip(tooltip)
 }
 
 /// The icons have a column of their own. The compact list goes without them.

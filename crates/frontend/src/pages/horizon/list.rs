@@ -26,8 +26,9 @@ use crate::{
         glass::glass_card,
         instance_identity::{card_size, icon_size, managed_installation, name_button},
         instance_list::{delete_menu_item, folder_button},
-        list_order::{self, ListOrder},
+        list_order::{self, ListLayout, ListOrder},
         named_dropdown::{NamedDropdown, NamedDropdownItem},
+        reorderable::SimpleDragPreview,
         responsive_grid::ResponsiveGrid,
         welcome::Welcome,
     },
@@ -61,6 +62,22 @@ impl ListKind {
         match self {
             Self::Instances => config.horizon_instances_view_mode,
             Self::Servers => config.horizon_servers_view_mode,
+        }
+    }
+
+    fn order(self, cx: &App) -> &[SharedString] {
+        let config = InterfaceConfig::get(cx);
+        match self {
+            Self::Instances => &config.horizon_instance_order,
+            Self::Servers => &config.horizon_server_order,
+        }
+    }
+
+    fn order_mut(self, cx: &mut App) -> &mut Vec<SharedString> {
+        let config = InterfaceConfig::get_mut(cx);
+        match self {
+            Self::Instances => &mut config.horizon_instance_order,
+            Self::Servers => &mut config.horizon_server_order,
         }
     }
 
@@ -219,7 +236,7 @@ impl Render for HorizonListPage {
                 let cards: Vec<_> = items
                     .iter()
                     .enumerate()
-                    .map(|(index, item)| render_card(index, item, &self.data, cx))
+                    .map(|(index, item)| render_card(index, self.kind, item, &self.data, &self.table, cx))
                     .collect();
                 v_flex()
                     .size_full()
@@ -240,6 +257,14 @@ enum Item {
 }
 
 impl Item {
+    /// What it's known by in the saved order, which a rename doesn't change.
+    fn key(&self) -> &str {
+        match self {
+            Self::Instance(instance) => &instance.id,
+            Self::Server(server) => server.dir.to_str().unwrap_or(&server.name),
+        }
+    }
+
     fn name(&self) -> &str {
         match self {
             Self::Instance(instance) => &instance.name,
@@ -571,6 +596,29 @@ fn menu_button(index: usize, item: &Item, data: &DataEntities, size: gpui_compon
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| menu_items(menu, &item, &data, cx))
 }
 
+/// Deletes an instance or takes a server off the list, when the settings have that beside the menu.
+fn delete_button_for(index: usize, item: &Item, data: &DataEntities, cx: &App) -> Option<Button> {
+    let (label, possible) = match item {
+        Item::Instance(instance) => (t::instance::delete(), instance.can_delete()),
+        Item::Server(_) => (t::horizon::servers::forget(), true),
+    };
+    if !possible || !ListLayout::current(cx).delete {
+        return None;
+    }
+    let working = matches!(item, Item::Server(server) if data.horizon.read(cx).working_on(server));
+    let stopped = item.status(data, cx) == InstanceStatus::NotRunning;
+    let (item, data) = (item.clone(), data.clone());
+    let button = list_order::delete_button(("horizon-delete", index), label).disabled(!stopped || working);
+    Some(button.on_click(move |click, window, cx| {
+        cx.stop_propagation();
+        if click.modifiers().shift && InterfaceConfig::get(cx).quick_delete_instance {
+            remove(&item, &data, window, cx);
+        } else {
+            open_remove_dialog(&item, &data, window, cx);
+        }
+    }))
+}
+
 fn open_remove_dialog(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
     let (title, description, label) = match item {
         Item::Instance(instance) => (
@@ -629,7 +677,30 @@ fn open_remove_dialog(item: &Item, data: &DataEntities, window: &mut Window, cx:
     });
 }
 
-fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> AnyElement {
+/// A card being dragged to where another one is.
+#[derive(Clone)]
+struct CardDrag {
+    kind: ListKind,
+    key: SharedString,
+    name: SharedString,
+}
+
+fn render_card(
+    index: usize,
+    kind: ListKind,
+    item: &Item,
+    data: &DataEntities,
+    table: &Entity<TableState<HorizonList>>,
+    cx: &mut App,
+) -> AnyElement {
+    let drag = CardDrag {
+        kind,
+        key: item.key().to_owned().into(),
+        name: item.name().to_owned().into(),
+    };
+    let target = drag.key.clone();
+    let over = target.clone();
+    let table = table.clone();
     let status = item.status(data, cx);
     let theme = cx.theme();
     let line = |text: SharedString| div().truncate().text_xs().text_color(theme.muted_foreground).child(text);
@@ -661,7 +732,11 @@ fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> 
                 .right_2()
                 .top_2()
                 .gap_1()
-                .child(menu_button(index, item, data, gpui_component::Size::Small))
+                .child(
+                    h_flex()
+                        .child(menu_button(index, item, data, gpui_component::Size::Small))
+                        .children(delete_button_for(index, item, data, cx).map(|button| button.small())),
+                )
                 .child(folder_button(("horizon-card-folder", index), item.folder().to_path_buf())),
         )
         .child(
@@ -670,7 +745,7 @@ fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> 
                     .truncate()
                     .w_full()
                     .gap_0p5()
-                    .pr_6()
+                    .pr(ListLayout::current(cx).corner_width())
                     .child(div().min_w_0().font_semibold().child(item_name(index, item, data, cx)))
                     .children(details),
             ),
@@ -684,6 +759,25 @@ fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> 
                 .child(power_button(index, item, data, cx).flex_1().small())
                 .child(second.icon(second_icon).flex_1().small()),
         )
+        .cursor_grab()
+        .on_drag(drag, |drag, _, _, cx| {
+            cx.new(|_| SimpleDragPreview {
+                name: drag.name.clone(),
+            })
+        })
+        .drag_over(move |style, drag: &CardDrag, _, cx| {
+            if drag.kind == kind && drag.key != over {
+                style.border_color(cx.theme().primary).bg(cx.theme().primary.opacity(0.06))
+            } else {
+                style
+            }
+        })
+        .on_drop(move |drag: &CardDrag, window, cx| {
+            if drag.kind == kind {
+                table.update(cx, |table, cx| HorizonList::move_item(table, &drag.key, &target, cx));
+                window.refresh();
+            }
+        })
         .context_menu({
             let item = item.clone();
             let data = data.clone();
@@ -696,6 +790,7 @@ fn render_card(index: usize, item: &Item, data: &DataEntities, cx: &mut App) -> 
 struct HorizonList {
     kind: ListKind,
     view: ViewMode,
+    layout: ListLayout,
     columns: Vec<Column>,
     items: Vec<Item>,
     data: DataEntities,
@@ -720,6 +815,7 @@ impl HorizonList {
             let mut list = Self {
                 kind,
                 view,
+                layout: ListLayout::current(cx),
                 columns: Self::columns(kind, view, cx),
                 items: Vec::new(),
                 data: data.clone(),
@@ -747,28 +843,29 @@ impl HorizonList {
                 right: px(8.),
             })
         };
-        // They're first here, without a handle to drag them by, so they stay clear of the edge
-        let icons = list_order::icon_column(view, cx).map(|column| {
-            let width = column.width + ICON_INSET;
+        let layout = ListLayout::current(cx);
+        let grip = layout.edit.then(|| column("grip", "", 26.).fixed_left().resizable(false).p_0());
+        let mut columns = Vec::from_iter(grip);
+        columns.extend(list_order::icon_column(view, cx).map(|column| {
+            // Without a handle before them they'd be right at the edge
+            let width = column.width + if layout.edit { px(0.) } else { ICON_INSET };
             column.width(width)
-        });
-        let mut columns = Vec::from_iter(icons);
+        }));
         columns.extend([
             list_order::controls_column(cx),
-            // Keep the actions reachable even if the metadata needs horizontal scrolling.
-            column("menu", "", 34.).fixed_left().resizable(false).selectable(false).p_0(),
             column("name", t::instance::name(), 220.).sortable(),
         ]);
-        columns.extend(match kind {
-            ListKind::Instances => [
+        match kind {
+            ListKind::Instances => columns.extend([
                 column("version", t::instance::version(), 220.).sortable(),
                 column("playtime", t::horizon::instances::playtime(), 170.),
-            ],
-            ListKind::Servers => [
+            ]),
+            ListKind::Servers => columns.extend([
                 column("status", t::server::column::status(), 130.),
                 column("folder", t::horizon::folder(), 320.).sortable(),
-            ],
-        });
+            ]),
+        }
+        columns.push(column("menu", "", layout.menu_width()).resizable(false));
         list_order::apply_widths(&mut columns, InterfaceConfig::get(cx).column_widths.get(Self::widths_key(kind)));
         columns
     }
@@ -777,8 +874,10 @@ impl HorizonList {
     fn show(table: &Entity<TableState<Self>>, view: ViewMode, cx: &mut App) -> impl IntoElement {
         table.update(cx, |table, cx| {
             let list = table.delegate_mut();
-            if list.view != view {
+            let layout = ListLayout::current(cx);
+            if list.view != view || list.layout != layout {
                 list.view = view;
+                list.layout = layout;
                 list.columns = Self::columns(list.kind, view, cx);
                 table.refresh(cx);
             }
@@ -796,7 +895,25 @@ impl HorizonList {
             ListKind::Instances => state.instances.iter().cloned().map(Item::Instance).collect(),
             ListKind::Servers => state.servers.iter().cloned().map(Item::Server).collect(),
         };
+        // What hasn't been moved stays the way Horizon has it, after the rest
+        list_order::sort_manual(&mut self.items, self.kind.order(cx), Item::key, |_| ());
         self.apply_sort();
+    }
+
+    /// Moves an item to where another one is.
+    fn move_item(table: &mut TableState<Self>, source: &str, target: &str, cx: &mut Context<TableState<Self>>) {
+        let list = table.delegate_mut();
+        if !list_order::move_item(&mut list.items, source, target, Item::key) {
+            return;
+        }
+        list.order.clear();
+        list.save_order(cx);
+        table.clear_selection(cx);
+        cx.notify();
+    }
+
+    fn save_order(&self, cx: &mut App) {
+        *self.kind.order_mut(cx) = self.order.names(&self.items, |item| item.key().to_owned().into());
     }
 
     fn apply_sort(&mut self) {
@@ -822,10 +939,35 @@ impl TableDelegate for HorizonList {
     }
 
     fn render_th(&mut self, index: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> impl IntoElement {
-        h_flex()
-            .size_full()
-            .text_color(cx.theme().muted_foreground)
-            .child(div().truncate().child(self.columns[index].name.clone()))
+        let table = cx.entity();
+        list_order::order_header(
+            &self.columns[index],
+            self.order.manual(),
+            move |save, _, cx| {
+                table.update(cx, |table, cx| {
+                    let list = table.delegate_mut();
+                    if save {
+                        list.save_order(cx);
+                    }
+                    list.order.clear();
+                    list.update(cx);
+                    table.refresh(cx);
+                    table.clear_selection(cx);
+                });
+            },
+            cx,
+        )
+    }
+
+    fn render_tr(&mut self, row: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        let Some(item) = self.items.get(row).filter(|_| self.order.manual()) else {
+            return div().id(("row", row));
+        };
+        let table = cx.entity();
+        let target = item.key().to_owned();
+        list_order::drop_row(cx.entity_id(), row, move |source, _, cx| {
+            table.update(cx, |table, cx| Self::move_item(table, source, &target, cx));
+        })
     }
 
     fn context_menu(
@@ -885,13 +1027,25 @@ impl TableDelegate for HorizonList {
                     )
                     .into_any_element()
             },
-            ("icon", _) => cell().pl(ICON_INSET).justify_center().child(item_icon(item, view, cx)).into_any_element(),
+            ("icon", _) => cell()
+                .when(!self.layout.edit, |cell| cell.pl(ICON_INSET))
+                .justify_center()
+                .child(item_icon(item, view, cx))
+                .into_any_element(),
             ("name", _) => cell().gap_2().child(item_name(row, item, &self.data, cx)).into_any_element(),
             ("version", Item::Instance(instance)) => text(version_label(instance)),
             ("playtime", Item::Instance(instance)) => text(playtime_label(instance)),
+            ("grip", _) if self.order.manual() => {
+                let (key, name) = (item.key().to_owned().into(), item.name().to_owned().into());
+                list_order::drag_handle_for(cx.entity_id(), row, key, name, cx)
+            },
             ("status", _) => cell().child(status_pill(item.status(&self.data, cx), cx)).into_any_element(),
             ("folder", _) => text(item.folder().to_string_lossy().into_owned().into()),
-            ("menu", _) => cell().justify_center().child(menu_button(row, item, &self.data, size)).into_any_element(),
+            ("menu", _) => cell()
+                .justify_center()
+                .child(menu_button(row, item, &self.data, size))
+                .children(delete_button_for(row, item, &self.data, cx).map(|button| button.with_size(size)))
+                .into_any_element(),
             _ => div().into_any_element(),
         }
     }

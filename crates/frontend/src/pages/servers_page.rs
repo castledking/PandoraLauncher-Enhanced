@@ -143,6 +143,13 @@ pub(crate) fn list_controls(
         .children(buttons)
         // On its own it would take all of the space that's left
         .child(div().child(Select::new(view).title_prefix(format!("{}: ", t::instance::view_mode()))))
+        // Cards are dragged as they are
+        .children(
+            view.read(cx)
+                .selected_value()
+                .is_some_and(|view| *view != ViewMode::Cards)
+                .then(|| crate::component::list_order::edit_button(cx)),
+        )
         .children(summary.map(|summary| {
             div()
                 .flex_1()
@@ -328,7 +335,7 @@ pub(crate) fn render_server_card(server: &InstanceEntry, data: &DataEntities, cx
         })
         .rounded(theme.radius_lg)
         .child(glass_card(cx))
-        .child(card_corner(server, data))
+        .child(card_corner(server, data, cx))
         .child(
             h_flex().w_full().gap_2().child(icon).child(
                 v_flex()
@@ -337,7 +344,7 @@ pub(crate) fn render_server_card(server: &InstanceEntry, data: &DataEntities, cx
                     .gap_0p5()
                     .child(div().min_w_0().font_semibold().child(editable_name(server, &data.backend_handle)))
                     .child(div().truncate().text_xs().text_color(theme.muted_foreground).child(subtitle))
-                    .pr_6(),
+                    .pr(crate::component::list_order::ListLayout::current(cx).corner_width()),
             ),
         )
         .child(

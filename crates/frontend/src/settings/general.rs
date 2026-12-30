@@ -19,7 +19,7 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
     )
 }
 
-pub(super) fn general_items(window: &mut Window, cx: &mut App) -> [SettingItem; 6] {
+pub(super) fn general_items(window: &mut Window, cx: &mut App) -> [SettingItem; 7] {
     [
         SettingItem {
             title: t::settings::general::general::language,
@@ -40,6 +40,12 @@ pub(super) fn general_items(window: &mut Window, cx: &mut App) -> [SettingItem; 
                 |cfg| cfg.quick_delete_instance,
                 |cfg, val| cfg.quick_delete_instance = val,
             ),
+            ..Default::default()
+        },
+        SettingItem {
+            title: t::settings::general::general::show_delete_button,
+            description: t::settings::general::general::show_delete_button_desc,
+            widget: SettingItemWidget::Switch(|cfg| cfg.show_delete_button, |cfg, val| cfg.show_delete_button = val),
             ..Default::default()
         },
         SettingItem {

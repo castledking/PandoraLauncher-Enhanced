@@ -136,6 +136,17 @@ pub struct InterfaceConfig {
     pub quick_delete_mods: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub quick_delete_instance: bool,
+    /// A button to delete an instance or server beside its menu, which has that too.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub show_delete_button: bool,
+    /// Whether the lists have handles to drag their rows by.
+    #[serde(default = "schema::default_true", deserialize_with = "schema::try_deserialize")]
+    pub edit_lists: bool,
+    /// Horizon's instances by ID and its servers by folder, in the order they were dragged to.
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub horizon_instance_order: Vec<SharedString>,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    pub horizon_server_order: Vec<SharedString>,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub quick_delete_skins: bool,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
@@ -865,6 +876,10 @@ impl Default for InterfaceConfig {
             show_instance_quickplay: true,
             quick_delete_mods: Default::default(),
             quick_delete_instance: Default::default(),
+            show_delete_button: false,
+            edit_lists: true,
+            horizon_instance_order: Vec::new(),
+            horizon_server_order: Vec::new(),
             quick_delete_skins: Default::default(),
             preferred_add_content_source: Default::default(),
             instance_mods_sort_key: Default::default(),

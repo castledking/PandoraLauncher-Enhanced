@@ -17,6 +17,7 @@ pub(super) fn create_page(window: &mut Window, cx: &mut App) -> SettingPage {
             [SettingItem {
                 title: t::settings::files::root_folder,
                 description: t::settings::files::root_folder_desc,
+                always_described: true,
                 widget: create_root_folder_widget(window, cx),
                 ..Default::default()
             }],

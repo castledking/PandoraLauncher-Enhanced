@@ -395,13 +395,14 @@ impl ServerConsoleSubpage {
                         .child(Icon::new(PandoraIcon::SquareTerminal).size_6().text_color(theme.muted_foreground)),
                 )
                 .child(div().font_semibold().child(t::server::console::offline_title()))
-                .child(
+                .children(crate::explained(
                     div()
                         .text_sm()
                         .text_center()
                         .text_color(theme.muted_foreground)
                         .child(t::server::console::offline_body()),
-                )
+                    cx,
+                ))
                 .child(
                     Button::new("console-start")
                         .success()

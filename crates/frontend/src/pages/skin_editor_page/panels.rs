@@ -1310,12 +1310,13 @@ impl SkinEditorPage {
         v_flex()
             .gap_2()
             .child(self.render_shift_sliders(self.prefs.shift, &self.sliders.shift, cx))
-            .child(
+            .children(crate::explained(
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(editor::color::shift_description()),
-            )
+                cx,
+            ))
     }
 
     fn start_color_drag(drag: Drag, cx: &Context<Self>) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {

@@ -119,7 +119,10 @@ pub fn platform_picker(
     v_flex()
         .gap_1p5()
         .children(PLATFORM_ROWS.map(|row| h_flex().gap_2().children(row.map(|platform| tile(platform).flex_1()))))
-        .child(div().text_xs().text_color(theme.muted_foreground).child(platform_blurb(selected)))
+        .children(crate::explained(
+            div().text_xs().text_color(theme.muted_foreground).child(platform_blurb(selected)),
+            cx,
+        ))
 }
 
 /// The editions of software that comes in more than one, to pick from before the version, as each has
@@ -162,7 +165,10 @@ pub fn edition_picker(
             })
             .when(locked && !is_selected, |this| this.opacity(0.4))
             .child(div().text_sm().font_medium().child(name))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(description))
+            .children(crate::explained(
+                div().text_xs().text_color(theme.muted_foreground).child(description),
+                cx,
+            ))
     });
     Some(crate::labelled(
         t::server::edition::title(),
@@ -538,7 +544,10 @@ impl CreateServerModalState {
                                 .on_click(cx.listener(|this, _, window, cx| this.pick_custom_jar(window, cx))),
                         ),
                 )
-                .child(div().text_xs().text_color(theme.muted_foreground).child(t::server::jar::custom_desc()))
+                .children(crate::explained(
+                    div().text_xs().text_color(theme.muted_foreground).child(t::server::jar::custom_desc()),
+                    cx,
+                ))
             })
     }
 
@@ -622,13 +631,17 @@ impl CreateServerModalState {
             .child(crate::labelled(t::instance::name(), Input::new(&self.name_input_state)))
             .child(crate::labelled(
                 t::server::create::source(),
-                v_flex().gap_1().child(Select::new(&self.source_dropdown).w_full()).child(
-                    div().text_xs().text_color(theme.muted_foreground).child(if generating {
-                        t::server::create::source_selected_desc()
-                    } else {
-                        t::server::create::source_desc()
-                    }),
-                ),
+                v_flex()
+                    .gap_1()
+                    .child(Select::new(&self.source_dropdown).w_full())
+                    .children(crate::explained(
+                        div().text_xs().text_color(theme.muted_foreground).child(if generating {
+                            t::server::create::source_selected_desc()
+                        } else {
+                            t::server::create::source_desc()
+                        }),
+                        cx,
+                    )),
             ))
             .child(crate::labelled(t::server::platform::title(), self.render_platform_picker(generating, cx)))
             .children(self.render_edition_picker(generating, cx))

@@ -666,18 +666,20 @@ pub fn open_manage_categories(window: &mut Window, cx: &mut App) {
             .child(
                 v_flex()
                     .gap_3()
-                    .child(
+                    .children(crate::explained(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(t::instance::content::label::manage::description()),
-                    )
-                    .child(
+                        cx,
+                    ))
+                    .children(crate::explained(
                         div()
                             .text_sm()
                             .text_color(cx.theme().muted_foreground)
                             .child(t::instance::content::label::manage::tags_description()),
-                    )
+                        cx,
+                    ))
                     .child(list)
                     .child(footer),
             )

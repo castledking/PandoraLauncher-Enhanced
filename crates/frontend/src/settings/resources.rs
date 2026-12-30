@@ -73,6 +73,7 @@ pub(super) fn groups(data: &DataEntities, cx: &mut App) -> Vec<SettingGroup> {
             [SettingItem {
                 title: resources::app_directory,
                 description: resources::app_directory_desc,
+                always_described: true,
                 widget: SettingItemWidget::FullWidth(Rc::new(|_, cx| {
                     let folder = FrontendDirectories::global(cx).canonical_root_folder.clone();
                     let path = SharedString::from(folder.to_string_lossy().into_owned());

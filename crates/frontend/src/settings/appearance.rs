@@ -276,6 +276,7 @@ pub(super) fn window_items(window: &mut Window, cx: &mut App) -> [SettingItem; 1
         SettingItem {
             title: t::settings::appearance::window::use_os_titlebar,
             description: t::settings::appearance::window::use_os_titlebar_desc,
+            always_described: true,
             widget: SettingItemWidget::Switch(|cfg| cfg.use_os_titlebar, |cfg, val| cfg.use_os_titlebar = val),
             ..Default::default()
         },

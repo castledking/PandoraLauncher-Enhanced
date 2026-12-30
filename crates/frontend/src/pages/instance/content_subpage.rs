@@ -607,12 +607,15 @@ impl Render for InstanceContentSubpage {
         let theme = cx.theme();
         // Datapacks don't do anything until they're in a world, which isn't obvious
         let datapack_hint = matches!(self.content_type, ContentType::Datapacks).then(|| {
-            div().ml_1().mb_2().text_sm().text_color(theme.muted_foreground).child(if self.is_server {
+            if self.is_server {
                 t::instance::content::datapacks::server_hint()
             } else {
                 t::instance::content::datapacks::hint()
-            })
+            }
         });
+        let datapack_hint = datapack_hint
+            .and_then(|hint| crate::explained(hint, cx))
+            .map(|hint| div().ml_1().mb_2().text_sm().text_color(theme.muted_foreground).child(hint));
         v_flex().p_4().size_full().child(header).children(datapack_hint).child(
             div()
                 .id("content-list-area")

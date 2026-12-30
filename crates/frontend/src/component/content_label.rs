@@ -430,7 +430,7 @@ impl LabelMenu {
         if self.labels.len() > 1 {
             menu = menu.label(t::instance::content::label::selected_count(self.labels.len()));
         }
-        if !matches!(self.target, LabelTarget::Global { .. }) {
+        if !matches!(self.target, LabelTarget::Global { .. }) && InterfaceConfig::get(cx).show_settings_descriptions {
             menu = menu.label(t::settings::content_labels::local_hint());
         }
 

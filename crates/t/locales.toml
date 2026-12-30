@@ -5291,9 +5291,9 @@ en = "Hyprland popout"
 [settings.appearance.window.settings_hyprland_popout_desc]
 en = "Float settings over your other windows instead of tiling them. Applies the next time you open settings."
 [settings.appearance.window.settings_descriptions]
-en = "Settings Descriptions"
+en = "Descriptions"
 [settings.appearance.window.settings_descriptions_desc]
-en = "Show the explanatory text beneath settings."
+en = "Show the grey texts that explain settings, pages and dialogs."
 [settings.appearance.window.use_os_titlebar_desc]
 en = "Use the default operating system titlebar instead of the custom titlebar (requires restart!)"
 tr = "Özel başlık çubuğu yerine işletim sisteminin varsayılan başlık çubuğunu kullan (yeniden başlatma gerekir!)"

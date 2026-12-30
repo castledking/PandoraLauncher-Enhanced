@@ -1276,7 +1276,10 @@ impl AddServerState {
 
         let content = v_flex()
             .gap_4()
-            .child(div().text_sm().text_color(theme.muted_foreground).child(t::hytale::server::add_desc()))
+            .children(crate::explained(
+                div().text_sm().text_color(theme.muted_foreground).child(t::hytale::server::add_desc()),
+                cx,
+            ))
             .child(crate::labelled(
                 t::hytale::server::name(),
                 v_flex()

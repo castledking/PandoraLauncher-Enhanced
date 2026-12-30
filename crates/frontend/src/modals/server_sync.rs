@@ -228,7 +228,10 @@ impl ServerSyncModalState {
             .child(
                 v_flex()
                     .gap_3()
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(t::server::sync::explanation()))
+                    .children(crate::explained(
+                        div().text_sm().text_color(theme.muted_foreground).child(t::server::sync::explanation()),
+                        cx,
+                    ))
                     .child(warnings)
                     .child(summary)
                     .child(list),

@@ -301,12 +301,13 @@ impl Render for GlobalLabels {
             .w_full()
             .gap_3()
             .child(Input::new(&self.search).prefix(gpui_component::Icon::new(PandoraIcon::Search)))
-            .child(
+            .children(crate::explained(
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child(t::settings::content_labels::fallback_hint()),
-            )
+                cx,
+            ))
             .when(count == 0, |this| {
                 this.child(
                     div()

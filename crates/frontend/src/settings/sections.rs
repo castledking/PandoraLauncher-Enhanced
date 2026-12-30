@@ -58,6 +58,7 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
         language,
         delete_mods,
         delete_instances,
+        delete_button,
         delete_skins,
         modify_while_running,
         sandbox,
@@ -151,7 +152,7 @@ pub(super) fn create_pages(data: &DataEntities, window: &mut Window, cx: &mut Ap
                         }),
                     ],
                 ),
-                SettingGroup::new(Some(pages::deleting), [delete_mods, delete_instances, delete_skins]),
+                SettingGroup::new(Some(pages::deleting), [delete_mods, delete_instances, delete_button, delete_skins]),
             ],
         )
         .look(sections::launcher, PandoraIcon::SlidersVertical, pages::general_desc),

@@ -19,7 +19,7 @@ use crate::{
         glass::glass_card,
         instance_groups::{Group, Row, Section, has_groups, open_create, rows, sections},
         instance_identity::{card_size, editable_icon, editable_name, select_icon},
-        list_order,
+        list_order::{self, ListLayout},
         reorderable::{CardDragInfo, Reorderable, ReorderableDragInfo, ReorderableState, SimpleDragPreview},
         responsive_grid::ResponsiveGrid,
     },
@@ -38,6 +38,7 @@ pub struct InstanceList {
     columns: Vec<Column>,
     kind: InstanceKind,
     view: ViewMode,
+    layout: ListLayout,
     // Cards always use manual order. A column sort is only a projection of these items.
     items: Vec<InstanceEntry>,
     order: list_order::ListOrder,
@@ -90,6 +91,7 @@ impl InstanceList {
                 columns: Self::columns(kind, view, cx),
                 kind,
                 view,
+                layout: ListLayout::current(cx),
                 items,
                 order: Default::default(),
                 sections: Vec::new(),
@@ -133,7 +135,9 @@ impl InstanceList {
         let column = |key: &'static str, title: &'static str, width: f32| {
             Column::new(key, title).width(width).paddings(padding).movable(false)
         };
-        let mut columns = vec![column("grip", "", 26.).fixed_left().resizable(false).p_0()];
+        let layout = ListLayout::current(cx);
+        let grip = layout.edit.then(|| column("grip", "", 26.).fixed_left().resizable(false).p_0());
+        let mut columns = Vec::from_iter(grip);
         columns.extend(list_order::icon_column(view, cx));
         columns.extend([
             list_order::controls_column(cx),
@@ -162,7 +166,7 @@ impl InstanceList {
         if server {
             columns.push(column("status", t::server::column::status(), 112.));
         }
-        columns.push(column("menu", "", 44.).resizable(false));
+        columns.push(column("menu", "", layout.menu_width()).resizable(false));
         list_order::apply_widths(
             &mut columns,
             InterfaceConfig::get(cx).column_widths.get(Self::column_widths_key(kind)),
@@ -374,8 +378,10 @@ impl InstanceList {
             let list = table.delegate_mut();
             list.group_rows(cx);
             let rows = list.rows.len();
-            if list.view != view {
+            let layout = ListLayout::current(cx);
+            if list.view != view || list.layout != layout {
                 list.view = view;
+                list.layout = layout;
                 list.columns = Self::columns(list.kind, view, cx);
                 table.refresh(cx);
             }
@@ -569,7 +575,7 @@ impl InstanceList {
             .border_color(theme.border)
             .rounded(theme.radius_lg)
             .child(glass_card(cx))
-            .child(card_corner(item, &self.data))
+            .child(card_corner(item, &self.data, cx))
             .child(
                 h_flex().w_full().gap_2().child(icon).child(
                     v_flex()
@@ -577,7 +583,7 @@ impl InstanceList {
                         .w_full()
                         .child(editable_name(item, &self.data.backend_handle))
                         .child(loader_and_version)
-                        .pr_6(),
+                        .pr(ListLayout::current(cx).corner_width()),
                 ),
             )
             .child(
@@ -606,11 +612,10 @@ impl InstanceList {
     /// The header of a group, over all of its row. The cells of that are empty.
     fn render_group_row(&self, row: usize, group: Group, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
         let table = cx.entity();
-        let grip = div()
-            .w(px(26.))
-            .h_full()
-            .flex_shrink_0()
-            .children(group.name.is_some().then(|| list_order::group_handle(cx.entity_id(), group.label(), cx)));
+        let edit = ListLayout::current(cx).edit;
+        let grip = div().w(if edit { px(26.) } else { px(8.) }).h_full().flex_shrink_0().children(
+            (edit && group.name.is_some()).then(|| list_order::group_handle(cx.entity_id(), group.label(), cx)),
+        );
         let title = group.title(Some(grip.into_any_element()), cx);
         let header = div().id(("group", row)).relative().bg(cx.theme().foreground.opacity(0.04));
         list_order::drop_on_group(
@@ -807,6 +812,7 @@ impl TableDelegate for InstanceList {
             "menu" => cell()
                 .justify_center()
                 .child(menu_button(item, &self.data, button_size))
+                .children(delete_button_for(item, &self.data, cx).map(|button| button.with_size(button_size)))
                 .into_any_element(),
             _ => div().into_any_element(),
         }
@@ -887,15 +893,36 @@ fn menu_button(item: &InstanceEntry, data: &DataEntities, size: gpui_component::
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| item_menu(menu, &item, &data))
 }
 
+/// Deletes an instance or server, when the settings have that beside the menu.
+fn delete_button_for(item: &InstanceEntry, data: &DataEntities, cx: &App) -> Option<Button> {
+    let label = if item.configuration.server.is_some() {
+        t::server::action::delete()
+    } else {
+        t::instance::delete()
+    };
+    let (id, name) = (item.id, item.name.clone());
+    let backend = data.backend_handle.clone();
+    ListLayout::current(cx).delete.then(|| {
+        list_order::delete_button(("delete-instance", id.index), label).on_click(move |click, window, cx| {
+            cx.stop_propagation();
+            delete_instance(id, &name, &backend, click.modifiers().shift, window, cx);
+        })
+    })
+}
+
 /// The menu in the corner of a card, and a way to its folder below that.
-pub(crate) fn card_corner(item: &InstanceEntry, data: &DataEntities) -> impl IntoElement {
+pub(crate) fn card_corner(item: &InstanceEntry, data: &DataEntities, cx: &App) -> impl IntoElement + use<> {
     let folder = item_folder(item);
     v_flex()
         .absolute()
         .right_2()
         .top_2()
         .gap_1()
-        .child(menu_button(item, data, gpui_component::Size::Small))
+        .child(
+            h_flex()
+                .child(menu_button(item, data, gpui_component::Size::Small))
+                .children(delete_button_for(item, data, cx).map(|button| button.small())),
+        )
         .child(folder_button(("card-folder", item.id.index), folder))
 }
 

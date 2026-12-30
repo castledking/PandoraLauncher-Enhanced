@@ -563,6 +563,12 @@ impl BackendState {
             let instance_state = &mut *instance_state_guard;
 
             let Ok(mut instance) = instance else {
+                // A folder that isn't one of ours, such as a server that was put there by hand, isn't
+                // something that has gone wrong
+                if show_errors && path.is_dir() && !path.join("info_v1.json").exists() {
+                    log::warn!("Leaving out {path:?}, which has no info_v1.json");
+                    show_errors = false;
+                }
                 instance_state.instances.retain_mut(|existing| {
                     if &*existing.root_path == path {
                         self.send.send(MessageToFrontend::InstanceRemoved { id: existing.id });

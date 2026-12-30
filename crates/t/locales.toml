@@ -5018,6 +5018,14 @@ en = "Shift+Click the delete instance/server button to skip the confirmation"
 tr = "Onayı atlamak için Shift tuşunu basılı tutarak profil silme düğmesine tıklayın"
 ru = "Удерживайте Shift при удалении экземпляра, чтобы пропустить подтверждение"
 hu = "Shift+Katt a példány törlése gombra, hogy átlépd a megerősítést"
+[settings.general.general.show_delete_button]
+en = "Show a delete button for instances"
+[settings.general.general.show_delete_button_desc]
+en = "Put a button to delete an instance or server beside its menu. It still asks first."
+[instance.order.edit]
+en = "Edit"
+[instance.order.edit_hint]
+en = "Show handles to drag the rows into another order"
 [settings.general.general.quick_delete_skins]
 en = "Quick delete skins"
 [settings.general.general.quick_delete_skins_desc]

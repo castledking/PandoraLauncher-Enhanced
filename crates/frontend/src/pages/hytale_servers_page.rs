@@ -38,7 +38,7 @@ use crate::{
         glass::glass_card,
         instance_identity::{card_size, icon_button, icon_size, name_button},
         instance_list::folder_button,
-        list_order::{self, ListOrder, drag_handle, drop_row, move_item, order_header},
+        list_order::{self, ListLayout, ListOrder, drag_handle, drop_row, move_item, order_header},
         named_dropdown::{NamedDropdown, NamedDropdownItem},
         reorderable::SimpleDragPreview,
         responsive_grid::ResponsiveGrid,
@@ -440,14 +440,39 @@ pub fn server_menu_items(menu: PopupMenu, server: &HytaleServerSummary, backend:
     menu.separator().item(
         crate::component::instance_list::delete_menu_item(t::server::action::delete())
             .disabled(server.status != InstanceStatus::NotRunning || server.updating)
-            .on_click(move |_, window, cx| {
-                if window.modifiers().shift && InterfaceConfig::get(cx).quick_delete_instance {
-                    backend.send(MessageToBackend::DeleteHytaleServer { id });
-                } else {
-                    open_delete_dialog(id, name.clone(), backend.clone(), window, cx)
-                }
-            }),
+            .on_click(move |_, window, cx| delete(id, &name, &backend, window.modifiers().shift, window, cx)),
     )
+}
+
+fn delete(
+    id: HytaleServerId,
+    name: &SharedString,
+    backend: &BackendHandle,
+    shift: bool,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if shift && InterfaceConfig::get(cx).quick_delete_instance {
+        backend.send(MessageToBackend::DeleteHytaleServer { id });
+    } else {
+        open_delete_dialog(id, name.clone(), backend.clone(), window, cx)
+    }
+}
+
+/// Deletes a server, when the settings have that beside the menu.
+fn delete_button_for(server: &HytaleServerSummary, backend: &BackendHandle, cx: &App) -> Option<Button> {
+    if !ListLayout::current(cx).delete {
+        return None;
+    }
+    let id = server.id;
+    let name: SharedString = server.name.to_string().into();
+    let backend = backend.clone();
+    let button = list_order::delete_button(("hytale-server-delete", id.0), t::server::action::delete())
+        .disabled(server.status != InstanceStatus::NotRunning || server.updating);
+    Some(button.on_click(move |click, window, cx| {
+        cx.stop_propagation();
+        delete(id, &name, &backend, click.modifiers().shift, window, cx);
+    }))
 }
 
 fn menu_button(server: &HytaleServerSummary, backend: &BackendHandle, size: gpui_component::Size) -> impl IntoElement {
@@ -529,7 +554,12 @@ fn render_server_card(
                 .right_2()
                 .top_2()
                 .gap_1()
-                .child(menu_button(server, &backend, gpui_component::Size::Small))
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .child(menu_button(server, &backend, gpui_component::Size::Small))
+                        .children(delete_button_for(server, &backend, cx).map(|button| button.small())),
+                )
                 .child(folder_button(("hytale-card-folder", id.0), server.server_dir.to_path_buf())),
         )
         .child(
@@ -538,7 +568,7 @@ fn render_server_card(
                     .truncate()
                     .w_full()
                     .gap_0p5()
-                    .pr_6()
+                    .pr(ListLayout::current(cx).corner_width())
                     .child(div().min_w_0().font_semibold().child(editable_server_name(server, data)))
                     .child(
                         div()
@@ -618,6 +648,7 @@ pub struct HytaleServerList {
     /// The column the user sorted by, which the rows keep to as servers change.
     order: ListOrder,
     view: ViewMode,
+    layout: ListLayout,
     _observe: Subscription,
 }
 
@@ -645,6 +676,7 @@ impl HytaleServerList {
                 data: data.clone(),
                 order: Default::default(),
                 view,
+                layout: ListLayout::current(cx),
                 _observe,
             };
             TableState::new(list, window, cx)
@@ -660,7 +692,9 @@ impl HytaleServerList {
                 right: px(8.),
             })
         };
-        let mut columns = vec![column("grip", "", 26.).fixed_left().resizable(false).p_0()];
+        let layout = ListLayout::current(cx);
+        let grip = layout.edit.then(|| column("grip", "", 26.).fixed_left().resizable(false).p_0());
+        let mut columns = Vec::from_iter(grip);
         columns.extend(list_order::icon_column(view, cx));
         columns.extend([
             list_order::controls_column(cx),
@@ -669,7 +703,7 @@ impl HytaleServerList {
             column("address", t::hytale::server::address_column(), 150.).sortable(),
             column("status", t::server::column::status(), 150.),
             column("source", t::hytale::server::source(), 194.),
-            column("menu", "", 44.).resizable(false),
+            column("menu", "", layout.menu_width()).resizable(false),
         ]);
         list_order::apply_widths(&mut columns, InterfaceConfig::get(cx).column_widths.get(Self::COLUMN_WIDTHS_KEY));
         columns
@@ -679,8 +713,10 @@ impl HytaleServerList {
     fn show(table: &Entity<TableState<Self>>, view: ViewMode, cx: &mut App) -> impl IntoElement {
         table.update(cx, |table, cx| {
             let list = table.delegate_mut();
-            if list.view != view {
+            let layout = ListLayout::current(cx);
+            if list.view != view || list.layout != layout {
                 list.view = view;
+                list.layout = layout;
                 list.columns = Self::columns(view, cx);
                 table.refresh(cx);
             }
@@ -880,6 +916,7 @@ impl TableDelegate for HytaleServerList {
                 .size_full()
                 .justify_center()
                 .child(menu_button(server, &backend, button_size))
+                .children(delete_button_for(server, &backend, cx).map(|button| button.with_size(button_size)))
                 .into_any_element(),
             _ => div().into_any_element(),
         }

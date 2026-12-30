@@ -66,6 +66,17 @@ pub(crate) struct ServerConsole {
 }
 
 impl ServerConsole {
+    fn server_output(&mut self, message: GameOutputMsg) {
+        if message.level == GameOutputLogLevel::Info
+            && let Some(asking) = &mut self.asking
+            && let [line] = message.text.as_ref()
+            && asking.take(line)
+        {
+            return;
+        }
+        self.push(message);
+    }
+
     pub(crate) fn push(&mut self, message: GameOutputMsg) {
         if self.history.len() >= CONSOLE_HISTORY_LINES {
             self.history.pop_front();
@@ -379,15 +390,7 @@ impl BackendState {
                         ));
                     }
 
-                    this.servers.console(id, |console| {
-                        let answer = message
-                            .text
-                            .first()
-                            .is_some_and(|line| console.asking.as_mut().is_some_and(|asking| asking.take(line)));
-                        if !answer {
-                            console.push(message);
-                        }
-                    });
+                    this.servers.console(id, |console| console.server_output(message));
                 }
 
                 // stdout closing means the server has exited

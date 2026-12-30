@@ -11,7 +11,7 @@ use std::{
 use bridge::{instance::InstanceID, message::ServerNames};
 use rc_zip_sync::ReadZip;
 
-use super::write_command;
+use super::{strip_ansi_escapes, write_command};
 use crate::BackendState;
 
 /// The answer is over when nothing has come for this long.
@@ -21,32 +21,39 @@ const ANSWER: Duration = Duration::from_secs(2);
 
 /// An answer being waited for, whose lines are kept off the console.
 pub(crate) struct Asking {
+    /// Empty for the initial list of all commands.
+    command: Option<String>,
     lines: Vec<String>,
     /// When the last of it came, if any has.
     last: Option<Instant>,
 }
 
 impl Asking {
-    pub fn new() -> Self {
+    fn new(about: &str) -> Self {
         Self {
+            command: about.split_whitespace().next().map(str::to_owned),
             lines: Vec::new(),
             last: None,
         }
     }
 
-    /// Takes a line that belongs to the answer.
-    pub fn take(&mut self, line: &str) -> bool {
-        let usage = line.starts_with('/');
-        // Paper gives it a colour
-        let nothing = line.contains("Unknown command") || line.contains("<--[HERE]");
-        // Others, such as WorldEdit's `//set`, can't be sent from the console
-        if usage && line[1..].starts_with(|c: char| c.is_alphanumeric()) {
-            self.lines.push(line.to_owned());
+    /// Only consume usage lines. Diagnostics have no request ID and can belong to a command
+    /// the player entered while help was pending. They must not start the quiet timer either.
+    pub(super) fn take(&mut self, line: &str) -> bool {
+        let line = strip_ansi_escapes(line);
+        let Some(usage) = line.strip_prefix('/') else {
+            return false;
+        };
+        if !usage.starts_with(|c: char| c.is_alphanumeric())
+            || usage.contains("<--[HERE]")
+            || usage.contains("Unknown command")
+            || self.command.as_deref().is_some_and(|name| usage.split_whitespace().next() != Some(name))
+        {
+            return false;
         }
-        if usage || nothing {
-            self.last = Some(Instant::now());
-        }
-        usage || nothing
+        self.lines.push(line.into_owned());
+        self.last = Some(Instant::now());
+        true
     }
 }
 
@@ -69,7 +76,7 @@ impl BackendState {
         let started = self.servers.console(id, |console| {
             let free = console.asking.is_none();
             if free {
-                console.asking = Some(Asking::new());
+                console.asking = Some(Asking::new(about));
             }
             free
         });
@@ -222,5 +229,55 @@ impl Found {
             enchantments: list(self.enchantments),
             biomes: list(self.biomes),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::server::ServerConsole;
+    use bridge::{game_output::GameOutputLogLevel, message::GameOutputMsg};
+
+    #[test]
+    fn command_list_keeps_usage_and_aliases_only() {
+        let mut asking = Asking::new("");
+        assert!(!asking.take("/typo<--[HERE]"));
+        assert!(!asking.take("Unknown command"));
+        assert!(asking.take("/tp -> teleport"));
+        assert!(asking.take("\x1b[32m/give <targets> <item>\x1b[0m"));
+        assert_eq!(asking.lines, ["/tp -> teleport", "/give <targets> <item>"]);
+    }
+
+    #[test]
+    fn command_errors_reach_live_console_and_history_during_completion() {
+        let (sender, mut live) = tokio::sync::mpsc::unbounded_channel();
+        let mut console = ServerConsole {
+            asking: Some(Asking::new("give Alex")),
+            subscribers: vec![sender],
+            ..Default::default()
+        };
+        let message = |text: &str, level| GameOutputMsg {
+            time: 0,
+            level,
+            text: Arc::new([Arc::from(text)]),
+        };
+        let unrelated = [
+            ("Unknown command", GameOutputLogLevel::Info),
+            ("\x1b[31mUnknown command\x1b[0m", GameOutputLogLevel::Info),
+            ("/give typo<--[HERE]", GameOutputLogLevel::Info),
+            ("/giveaway <player>", GameOutputLogLevel::Info),
+            ("<Alex> Unknown command", GameOutputLogLevel::Info),
+            ("/give failed", GameOutputLogLevel::Error),
+        ];
+        for (line, level) in unrelated {
+            console.server_output(message(line, level));
+            assert_eq!(live.try_recv().unwrap().text[0].as_ref(), line);
+            assert_eq!(console.history.back().unwrap().text[0].as_ref(), line);
+        }
+        assert!(console.asking.as_ref().unwrap().last.is_none());
+        console.server_output(message("/give <targets> <item>", GameOutputLogLevel::Info));
+        assert!(live.try_recv().is_err());
+        assert_eq!(console.history.len(), unrelated.len());
+        assert_eq!(console.asking.unwrap().lines, ["/give <targets> <item>"]);
     }
 }

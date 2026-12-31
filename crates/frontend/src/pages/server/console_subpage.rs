@@ -1,8 +1,4 @@
-use bridge::{
-    handle::BackendHandle,
-    instance::{InstanceID, InstanceStatus},
-    message::{GameOutputMsg, MessageToBackend, ServerNames},
-};
+use bridge::{instance::InstanceStatus, message::GameOutputMsg};
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Sizable, StyledExt,
@@ -14,12 +10,11 @@ use gpui_component::{
 use schema::server::{clear_weather_command, set_day_command};
 
 use crate::{
-    entity::instance::InstanceEntry,
     game_output::{GameOutput, GameOutputRoot, GameOutputTarget},
     icon::PandoraIcon,
-    pages::{
-        server::complete::{Completer, common_start},
-        servers_page::start_server,
+    pages::server::{
+        complete::{Completer, common_start},
+        server_ref::{ServerRef, Watched},
     },
 };
 
@@ -43,27 +38,8 @@ fn quick_commands(version: &str) -> impl Iterator<Item = (&'static str, &'static
 /// How many completions are listed at once.
 const COMPLETIONS_SHOWN: usize = 24;
 
-/// What `help` says about the start of a command, or about all of them.
-async fn help(backend_handle: &BackendHandle, id: InstanceID, about: &str) -> Vec<String> {
-    let (channel, answer) = tokio::sync::oneshot::channel();
-    backend_handle.send(MessageToBackend::AskServerHelp {
-        id,
-        about: about.into(),
-        channel,
-    });
-    answer.await.unwrap_or_default()
-}
-
-async fn names(backend_handle: &BackendHandle, id: InstanceID) -> ServerNames {
-    let (channel, answer) = tokio::sync::oneshot::channel();
-    backend_handle.send(MessageToBackend::GetServerNames { id, channel });
-    answer.await.unwrap_or_default()
-}
-
 pub struct ServerConsoleSubpage {
-    instance: Entity<InstanceEntry>,
-    instance_id: InstanceID,
-    backend_handle: BackendHandle,
+    server: ServerRef,
     output: Option<Entity<GameOutputRoot>>,
     /// Whether `output` is attached to the session that is running right now, as opposed to
     /// showing what was printed by a session that has since ended.
@@ -84,13 +60,7 @@ pub struct ServerConsoleSubpage {
 }
 
 impl ServerConsoleSubpage {
-    pub fn new(
-        instance: &Entity<InstanceEntry>,
-        backend_handle: BackendHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let instance_id = instance.read(cx).id;
+    pub fn new(server: ServerRef, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let command_input = cx.new(|cx| InputState::new(window, cx).placeholder(t::server::console::placeholder()));
 
         let subscriptions = vec![
@@ -99,16 +69,20 @@ impl ServerConsoleSubpage {
                 InputEvent::Change => this.on_typed(cx),
                 _ => {},
             }),
-            cx.observe_in(instance, window, |this, _, window, cx| {
-                this.sync_attachment(window, cx);
-                cx.notify();
-            }),
+            match server.watched() {
+                Watched::Minecraft(instance) => cx.observe_in(&instance, window, |this, _, window, cx| {
+                    this.sync_attachment(window, cx);
+                    cx.notify();
+                }),
+                Watched::Horizon(state) => cx.observe_in(&state, window, |this, _, window, cx| {
+                    this.sync_attachment(window, cx);
+                    cx.notify();
+                }),
+            },
         ];
 
         let mut this = Self {
-            instance: instance.clone(),
-            instance_id,
-            backend_handle,
+            server,
             output: None,
             attached: false,
             command_input,
@@ -127,7 +101,7 @@ impl ServerConsoleSubpage {
     }
 
     fn is_running(&self, cx: &App) -> bool {
-        matches!(self.instance.read(cx).status, InstanceStatus::Running | InstanceStatus::Stopping)
+        matches!(self.server.status(cx), InstanceStatus::Running | InstanceStatus::Stopping)
     }
 
     /// Attaches to the server's output whenever it is running and we aren't already. When it
@@ -146,19 +120,17 @@ impl ServerConsoleSubpage {
         // Its mods and players may be others than last time
         self.completer = Completer::default();
 
-        let (send, recv) = tokio::sync::oneshot::channel();
-        self.backend_handle.send(MessageToBackend::SubscribeServerConsole {
-            id: self.instance_id,
-            channel: send,
-        });
-
-        let target = GameOutputTarget {
-            instance: Some(self.instance.clone()),
-            backend_handle: self.backend_handle.clone(),
+        let target = match &self.server {
+            ServerRef::Minecraft { instance, backend, .. } => Some(GameOutputTarget {
+                instance: Some(instance.clone()),
+                backend_handle: backend.clone(),
+            }),
+            ServerRef::Horizon { .. } => None,
         };
+        let console = self.server.clone().console();
 
         self._attach_task = cx.spawn_in(window, async move |this, cx| {
-            let Ok((history, mut live)) = recv.await else {
+            let Some((history, mut live)) = console.await else {
                 return;
             };
 
@@ -171,7 +143,7 @@ impl ServerConsoleSubpage {
 
             _ = this.update_in(cx, |this, window, cx| {
                 let game_output = cx.new(|cx| GameOutput::new(receiver, cx));
-                this.output = Some(cx.new(|cx| GameOutputRoot::new(game_output, Some(target.clone()), window, cx)));
+                this.output = Some(cx.new(|cx| GameOutputRoot::new(game_output, target.clone(), window, cx)));
                 cx.notify();
             });
 
@@ -190,7 +162,7 @@ impl ServerConsoleSubpage {
             return;
         }
         let command: SharedString = command.trim_start_matches('/').to_string().into();
-        self.send_command(command.clone());
+        self.server.send_command(&command, window, cx);
 
         if self.history.last() != Some(&command) {
             self.history.push(command);
@@ -198,13 +170,6 @@ impl ServerConsoleSubpage {
         self.history_cursor = None;
         self.completions.clear();
         self.command_input.update(cx, |input, cx| input.set_value("", window, cx));
-    }
-
-    fn send_command(&self, command: SharedString) {
-        self.backend_handle.send(MessageToBackend::SendServerCommand {
-            id: self.instance_id,
-            command: command.as_str().into(),
-        });
     }
 
     /// Tab fills in what the word being typed can become, and goes through it when there's a choice.
@@ -223,7 +188,7 @@ impl ServerConsoleSubpage {
             self.pick(next, window, cx);
             return;
         }
-        let (backend_handle, id) = (self.backend_handle.clone(), self.instance_id);
+        let server = self.server.clone();
         let line = self.command_input.read(cx).value().to_string();
         self._complete_task = cx.spawn_in(window, async move |this, cx| {
             // The commands first, which say what else to ask about
@@ -233,10 +198,10 @@ impl ServerConsoleSubpage {
                 };
                 let Some(about) = about else { break };
                 if about.is_empty() {
-                    let names = names(&backend_handle, id).await;
+                    let names = server.clone().names().await;
                     _ = this.update(cx, |this, _| this.completer.set_names(names));
                 }
-                let help = help(&backend_handle, id, &about).await;
+                let help = server.clone().help(about.clone(), cx).await;
                 // Still starting, so it's asked again next time
                 if about.is_empty() && help.is_empty() {
                     return;
@@ -368,16 +333,8 @@ impl ServerConsoleSubpage {
 
     fn render_offline(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let id = self.instance_id;
-        let backend_handle = self.backend_handle.clone();
-        let eula_accepted = self
-            .instance
-            .read(cx)
-            .configuration
-            .server
-            .as_ref()
-            .map(|server| server.eula_accepted)
-            .unwrap_or(false);
+        let server = self.server.clone();
+        let eula_accepted = server.eula_accepted(cx);
 
         div().size_full().flex().items_center().justify_center().child(
             v_flex()
@@ -409,7 +366,7 @@ impl ServerConsoleSubpage {
                         .icon(PandoraIcon::Play)
                         .label(t::server::action::start())
                         .disabled(!eula_accepted)
-                        .on_click(move |_, window, cx| start_server(id, &backend_handle, window, cx)),
+                        .on_click(move |_, window, cx| server.start(window, cx)),
                 ),
         )
     }
@@ -425,7 +382,7 @@ impl Render for ServerConsoleSubpage {
             None => self.render_offline(cx).into_any_element(),
         };
 
-        let version = self.instance.read(cx).configuration.minecraft_version;
+        let version = self.server.version(cx);
         let quick_commands = h_flex().gap_1p5().flex_wrap().children(quick_commands(&version).enumerate().map(
             |(index, (command, label, icon))| {
                 Button::new(("quick-command", index))
@@ -434,7 +391,9 @@ impl Render for ServerConsoleSubpage {
                     .icon(Icon::new(icon).size_3p5())
                     .label(label)
                     .disabled(!running)
-                    .on_click(cx.listener(move |this, _, _, _| this.send_command(command.into())))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.server.send_command(command, window, cx);
+                    }))
             },
         ));
 

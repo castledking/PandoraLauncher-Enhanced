@@ -5,7 +5,8 @@ pub mod icon;
 pub mod instance;
 mod launcher;
 pub mod list;
-mod runtime;
+pub mod runtime;
+pub mod server;
 
 use gpui::{prelude::*, *};
 use gpui_component::{

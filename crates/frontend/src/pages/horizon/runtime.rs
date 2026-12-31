@@ -1,6 +1,6 @@
-//! The memory, JVM flags, arguments and environment an instance is started with, laid out as in the
-//! settings of a Minecraft instance. Java is only there for the mods Skyline runs.
-use bridge::horizon::PlayOptions;
+//! The memory, JVM flags, arguments and environment something of Horizon's is started with, laid out
+//! as in the settings of a Minecraft instance. Java is only there for the mods Skyline runs.
+use bridge::horizon::{PlayOptions, ServerOptions, is_server};
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Sizable,
@@ -11,7 +11,11 @@ use gpui_component::{
 };
 use schema::instance::{InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration};
 
-use crate::entity::DataEntities;
+use crate::{
+    entity::DataEntities,
+    icon::PandoraIcon,
+    pages::server::settings_subpage::{DEFAULT_MAX_MEMORY, DEFAULT_MIN_MEMORY, card},
+};
 
 /// The most memory each of the JVMs that run Skyline's mods gets.
 const MAX_MEMORY: &str = "HORIZON_RUNTIME_HEAP";
@@ -97,6 +101,8 @@ pub struct RuntimeSettings {
     jvm_flags: Entity<TextareaState>,
     arguments: Entity<InputState>,
     environment: Entity<TextareaState>,
+    /// Shown as the settings of a server, which Minecraft's have a look of their own for.
+    server: bool,
     of: String,
     data: DataEntities,
 }
@@ -104,7 +110,7 @@ pub struct RuntimeSettings {
 impl EventEmitter<RuntimeChanged> for RuntimeSettings {}
 
 impl RuntimeSettings {
-    /// `of` is the ID of the instance. `environment` has the memory and flags in it when they're on.
+    /// `of` is the ID of the instance or server. `environment` has the memory and flags in it when they're on.
     pub fn new(
         arguments: String,
         environment: &str,
@@ -115,6 +121,7 @@ impl RuntimeSettings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let server = is_server(of);
         // Another version may not have Java
         cx.observe(&data.horizon, |_, _, cx| cx.notify()).detach();
         // Keep environment overrides visible as typed when there are no Java controls.
@@ -123,7 +130,15 @@ impl RuntimeSettings {
         } else {
             (environment.to_owned(), None, None)
         };
-        let mut memory = memory.unwrap_or_default();
+        let mut memory = memory.unwrap_or(if server {
+            InstanceMemoryConfiguration {
+                enabled: false,
+                min: DEFAULT_MIN_MEMORY,
+                max: DEFAULT_MAX_MEMORY,
+            }
+        } else {
+            Default::default()
+        });
         memory.enabled = false;
         let memory = heap.unwrap_or(memory);
         let mut jvm_flags = jvm_flags.unwrap_or_default();
@@ -159,6 +174,7 @@ impl RuntimeSettings {
             jvm_flags: jvm_flags_input,
             arguments,
             environment,
+            server,
             of: of.to_owned(),
             data: data.clone(),
         }
@@ -223,10 +239,95 @@ impl RuntimeSettings {
         }
     }
 
+    pub fn server_options(&self, cx: &App) -> ServerOptions {
+        let options = self.play_options(false, false, cx);
+        ServerOptions {
+            arguments: options.arguments,
+            environment: self.environment.read(cx).value().to_string(),
+            memory: options.memory,
+            jvm_flags: options.jvm_flags,
+        }
+    }
+
     /// Everything that goes in the environment.
     pub fn whole_environment(&self, cx: &App) -> String {
         let typed = self.environment.read(cx).value();
         environment(&typed, Some(self.memory(cx)), Some(&self.flags(cx)))
+    }
+}
+
+impl RuntimeSettings {
+    fn render_server(&self, java: bool, cx: &mut Context<Self>) -> Div {
+        let memory = java.then(|| {
+            card(
+                PandoraIcon::Cpu,
+                t::server::settings::memory_title(),
+                t::server::settings::memory_desc(),
+                cx,
+            )
+            .child(
+                Checkbox::new("memory-enabled")
+                    .label(t::server::settings::memory_custom())
+                    .checked(self.memory_enabled)
+                    .on_click(cx.listener(|page, value: &bool, _, cx| {
+                        page.memory_enabled = *value;
+                        cx.emit(RuntimeChanged);
+                        cx.notify();
+                    })),
+            )
+            .child(
+                h_flex()
+                    .gap_3()
+                    .child(
+                        crate::labelled(
+                            t::common::min(),
+                            NumberInput::new(&self.memory_min)
+                                .small()
+                                .suffix(t::common::size::mib())
+                                .disabled(!self.memory_enabled),
+                        )
+                        .flex_1(),
+                    )
+                    .child(
+                        crate::labelled(
+                            t::common::max(),
+                            NumberInput::new(&self.memory_max)
+                                .small()
+                                .suffix(t::common::size::mib())
+                                .disabled(!self.memory_enabled),
+                        )
+                        .flex_1(),
+                    ),
+            )
+        });
+        let flags = java.then(|| {
+            card(
+                PandoraIcon::CodeXml,
+                t::server::settings::java_title(),
+                t::horizon::servers::java_desc(),
+                cx,
+            )
+            .child(
+                Checkbox::new("jvm-flags-enabled")
+                    .label(t::server::settings::jvm_flags())
+                    .checked(self.jvm_flags_enabled)
+                    .on_click(cx.listener(|page, value: &bool, _, cx| {
+                        page.jvm_flags_enabled = *value;
+                        cx.emit(RuntimeChanged);
+                        cx.notify();
+                    })),
+            )
+            .child(Textarea::new(&self.jvm_flags).disabled(!self.jvm_flags_enabled))
+        });
+        let start = card(
+            PandoraIcon::SquareTerminal,
+            t::horizon::servers::start_title(),
+            t::horizon::servers::start_desc(),
+            cx,
+        )
+        .child(crate::labelled(t::horizon::play_args(), Input::new(&self.arguments).small()))
+        .child(crate::labelled(t::horizon::play_env(), Textarea::new(&self.environment)));
+        v_flex().gap_4().children(memory).children(flags).child(start)
     }
 }
 
@@ -238,6 +339,9 @@ impl Render for RuntimeSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Without Skyline there's no Java for them
         let java = self.data.horizon.read(cx).runs_java_mods(&self.of, cx);
+        if self.server {
+            return self.render_server(java, cx);
+        }
         v_flex()
             .gap_4()
             .when(java, |settings| {

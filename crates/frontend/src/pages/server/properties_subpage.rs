@@ -1,10 +1,6 @@
 use std::sync::Arc;
 
-use bridge::{
-    handle::BackendHandle,
-    instance::{InstanceID, InstanceStatus},
-    message::MessageToBackend,
-};
+use bridge::instance::InstanceStatus;
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Disableable, Icon, Sizable, StyledExt,
@@ -19,7 +15,7 @@ use gpui_component::{
 };
 use schema::server::{ServerProperty, ServerPropertyKind, server_property_kind};
 
-use crate::{entity::instance::InstanceEntry, icon::PandoraIcon, pages::servers_page::start_server};
+use crate::{icon::PandoraIcon, pages::server::server_ref::ServerRef};
 
 /// Sections the editor groups keys into, so the ~60 keys of a modern `server.properties` aren't
 /// one long undifferentiated list. Anything not listed lands in "Other".
@@ -84,6 +80,39 @@ const SECTIONS: &[(fn() -> &'static str, &[&str])] = &[
     ),
 ];
 
+/// The same for the settings Horizon's servers have, which are in sections of their own.
+const HORIZON_SECTIONS: &[(fn() -> &'static str, &[&str])] = &[
+    (
+        t::server::properties::section_general,
+        &[
+            "server.motd",
+            "server.max_players",
+            "server.whitelist",
+            "server.enforce_whitelist",
+            "server.online_mode",
+            "world.difficulty",
+            "world.game_mode",
+            "world.hardcore",
+        ],
+    ),
+    (
+        t::server::properties::section_world,
+        &[
+            "world.name",
+            "world.seed",
+            "world.level_type",
+            "world.generator_settings",
+            "world.generate_structures",
+            "server.view_distance",
+            "server.simulation_distance",
+        ],
+    ),
+    (
+        t::server::properties::section_network,
+        &["server.bind", "server.port", "server.accept_older_clients"],
+    ),
+];
+
 enum Field {
     Bool(bool),
     Input(Entity<InputState>),
@@ -102,9 +131,7 @@ enum LoadState {
 }
 
 pub struct ServerPropertiesSubpage {
-    instance: Entity<InstanceEntry>,
-    instance_id: InstanceID,
-    backend_handle: BackendHandle,
+    server: ServerRef,
     rows: Vec<Row>,
     /// Keys in the file the launcher has no widget for, which means they came from a different
     /// version of Minecraft. They're still shown, just listed rather than edited.
@@ -115,19 +142,12 @@ pub struct ServerPropertiesSubpage {
 }
 
 impl ServerPropertiesSubpage {
-    pub fn new(
-        instance: &Entity<InstanceEntry>,
-        backend_handle: BackendHandle,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(server: ServerRef, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(t::server::properties::search()));
         let subscriptions = vec![cx.subscribe(&search, |_, _, _: &InputEvent, cx| cx.notify())];
 
         let mut this = Self {
-            instance: instance.clone(),
-            instance_id: instance.read(cx).id,
-            backend_handle,
+            server,
             rows: Vec::new(),
             state: LoadState::Loading,
             search,
@@ -140,14 +160,9 @@ impl ServerPropertiesSubpage {
 
     fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.state = LoadState::Loading;
-        let (send, recv) = tokio::sync::oneshot::channel();
-        self.backend_handle.send(MessageToBackend::GetServerProperties {
-            id: self.instance_id,
-            channel: send,
-        });
-
+        let server = self.server.clone();
         self._load_task = cx.spawn_in(window, async move |this, cx| {
-            let properties = recv.await.unwrap_or_default();
+            let properties = server.properties(cx).await;
             _ = this.update_in(cx, |this, window, cx| {
                 this.rows = properties.into_iter().map(|property| make_row(property, window, cx)).collect();
                 this.state = LoadState::Loaded;
@@ -172,7 +187,7 @@ impl ServerPropertiesSubpage {
     /// Saves what was changed here and nothing else. The page also shows settings the file doesn't
     /// have, which aren't the launcher's to add, and the server may have changed others since they
     /// were loaded, as `whitelist off` does.
-    fn save(&mut self, cx: &mut Context<Self>) {
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut changed = Vec::new();
         for row in &mut self.rows {
             let value = Self::current_value(row, cx);
@@ -186,10 +201,7 @@ impl ServerPropertiesSubpage {
         }
         let properties: Arc<[ServerProperty]> = changed.into();
 
-        self.backend_handle.send(MessageToBackend::SetServerProperties {
-            id: self.instance_id,
-            properties,
-        });
+        self.server.set_properties(properties, window, cx);
         cx.notify();
     }
 
@@ -289,9 +301,8 @@ impl ServerPropertiesSubpage {
 
     fn render_empty(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let id = self.instance_id;
-        let backend_handle = self.backend_handle.clone();
-        let offline = self.instance.read(cx).status == InstanceStatus::NotRunning;
+        let server = self.server.clone();
+        let offline = server.status(cx) == InstanceStatus::NotRunning;
 
         div().size_full().flex().items_center().justify_center().child(
             v_flex()
@@ -313,7 +324,7 @@ impl ServerPropertiesSubpage {
                             .success()
                             .icon(PandoraIcon::Play)
                             .label(t::server::action::start())
-                            .on_click(move |_, window, cx| start_server(id, &backend_handle, window, cx)),
+                            .on_click(move |_, window, cx| server.start(window, cx)),
                     )
                 }),
         )
@@ -338,7 +349,7 @@ impl Render for ServerPropertiesSubpage {
         let theme = cx.theme().clone();
         let query = self.search.read(cx).value().to_lowercase();
         let changed = self.changed_count(cx);
-        let running = self.instance.read(cx).status == InstanceStatus::Running;
+        let running = self.server.status(cx) == InstanceStatus::Running;
 
         let matches = |row: &Row| {
             query.is_empty()
@@ -346,20 +357,24 @@ impl Render for ServerPropertiesSubpage {
                 || pretty_key(&row.key).to_lowercase().contains(&query)
         };
 
+        let known = match self.server {
+            ServerRef::Minecraft { .. } => SECTIONS,
+            ServerRef::Horizon { .. } => HORIZON_SECTIONS,
+        };
         let mut sections: Vec<(&'static str, Vec<usize>)> =
-            SECTIONS.iter().map(|(title, _)| (title(), Vec::new())).collect();
+            known.iter().map(|(title, _)| (title(), Vec::new())).collect();
         let mut other = Vec::new();
         for (index, row) in self.rows.iter().enumerate() {
             if !matches(row) {
                 continue;
             }
-            match SECTIONS.iter().position(|(_, keys)| keys.contains(&&*row.key)) {
+            match known.iter().position(|(_, keys)| keys.contains(&&*row.key)) {
                 Some(section) => sections[section].1.push(index),
                 None => other.push(index),
             }
         }
         // Keep each section in the order the keys are listed above, not file order
-        for (section, (_, keys)) in sections.iter_mut().zip(SECTIONS) {
+        for (section, (_, keys)) in sections.iter_mut().zip(known) {
             section.1.sort_by_key(|index| keys.iter().position(|key| *key == &*self.rows[*index].key));
         }
         other.sort_by(|a, b| self.rows[*a].key.cmp(&self.rows[*b].key));
@@ -443,7 +458,7 @@ impl Render for ServerPropertiesSubpage {
                         t::server::properties::save(changed)
                     })
                     .disabled(changed == 0)
-                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
             );
 
         v_flex()
@@ -455,7 +470,14 @@ impl Render for ServerPropertiesSubpage {
 }
 
 fn make_row(property: ServerProperty, window: &mut Window, cx: &mut Context<ServerPropertiesSubpage>) -> Row {
-    let field = match server_property_kind(&property.key) {
+    let kind = match &*property.key {
+        "world.game_mode" => ServerPropertyKind::Choice(&["survival", "creative", "adventure", "spectator"]),
+        "world.difficulty" => ServerPropertyKind::Choice(&["peaceful", "easy", "normal", "hard"]),
+        // Horizon's own are named after their section, and say what they are by their value
+        key if key.contains('.') && matches!(&*property.value, "true" | "false") => ServerPropertyKind::Bool,
+        key => server_property_kind(key),
+    };
+    let field = match kind {
         ServerPropertyKind::Bool => Field::Bool(&*property.value == "true"),
         ServerPropertyKind::Choice(choices) => Field::Choice(property.value.to_string().into(), choices),
         ServerPropertyKind::Integer { .. } | ServerPropertyKind::Text => {
@@ -474,6 +496,7 @@ fn make_row(property: ServerProperty, window: &mut Window, cx: &mut Context<Serv
 
 /// `max-players` → "Max players", `rcon.port` → "RCON port", `pvp` → "PvP".
 fn pretty_key(key: &str) -> String {
+    let key = ["server.", "world."].iter().find_map(|section| key.strip_prefix(section)).unwrap_or(key);
     let words =
         key.split(['-', '.', '_'])
             .filter(|word| !word.is_empty())

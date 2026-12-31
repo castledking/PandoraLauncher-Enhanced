@@ -39,8 +39,8 @@ use crate::{
 
 /// Servers need more than a client by default, so the fields start somewhere useful rather than
 /// at the client defaults.
-const DEFAULT_MIN_MEMORY: u32 = 1024;
-const DEFAULT_MAX_MEMORY: u32 = 4096;
+pub(crate) const DEFAULT_MIN_MEMORY: u32 = 1024;
+pub(crate) const DEFAULT_MAX_MEMORY: u32 = 4096;
 
 pub struct ServerSettingsSubpage {
     instance: Entity<InstanceEntry>,
@@ -588,7 +588,7 @@ impl ServerSettingsSubpage {
 
 /// A titled, bordered block, so the settings read as a few distinct groups rather than a wall of
 /// fields.
-fn card(icon: PandoraIcon, title: &'static str, description: &'static str, cx: &App) -> Div {
+pub(crate) fn card(icon: PandoraIcon, title: &'static str, description: &'static str, cx: &App) -> Div {
     let theme = cx.theme();
     v_flex()
         .gap_3()
@@ -620,6 +620,30 @@ fn card(icon: PandoraIcon, title: &'static str, description: &'static str, cx: &
         )
 }
 
+/// Whether Minecraft's EULA has been agreed to, which a server doesn't start without.
+pub(crate) fn eula_card(accepted: bool, on_click: impl Fn(&bool, &mut Window, &mut App) + 'static, cx: &App) -> Div {
+    card(
+        PandoraIcon::BookOpen,
+        t::server::settings::eula_title(),
+        t::server::settings::eula_desc(),
+        cx,
+    )
+    .child(
+        h_flex()
+            .gap_2()
+            .child(Checkbox::new("eula").label(t::server::eula::agree()).checked(accepted).on_click(on_click))
+            .child(div().flex_1())
+            .child(
+                Button::new("read-eula")
+                    .xsmall()
+                    .ghost()
+                    .icon(PandoraIcon::ExternalLink)
+                    .label(t::server::eula::read())
+                    .on_click(|_, _, cx| cx.open_url(crate::modals::create_server::EULA_URL)),
+            ),
+    )
+}
+
 impl Render for ServerSettingsSubpage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let software = self.render_software(cx);
@@ -632,32 +656,12 @@ impl Render for ServerSettingsSubpage {
         let server_name = entry.name.clone();
         let theme = cx.theme().clone();
 
-        let eula = card(
-            PandoraIcon::BookOpen,
-            t::server::settings::eula_title(),
-            t::server::settings::eula_desc(),
+        let eula = eula_card(
+            server.eula_accepted,
+            cx.listener(move |this, value: &bool, _, _| {
+                this.backend_handle.send(MessageToBackend::SetServerEulaAccepted { id, accepted: *value });
+            }),
             cx,
-        )
-        .child(
-            h_flex()
-                .gap_2()
-                .child(
-                    Checkbox::new("eula")
-                        .label(t::server::eula::agree())
-                        .checked(server.eula_accepted)
-                        .on_click(cx.listener(move |this, value: &bool, _, _| {
-                            this.backend_handle.send(MessageToBackend::SetServerEulaAccepted { id, accepted: *value });
-                        })),
-                )
-                .child(div().flex_1())
-                .child(
-                    Button::new("read-eula")
-                        .xsmall()
-                        .ghost()
-                        .icon(PandoraIcon::ExternalLink)
-                        .label(t::server::eula::read())
-                        .on_click(|_, _, cx| cx.open_url(crate::modals::create_server::EULA_URL)),
-                ),
         );
 
         let custom_jar_active = server.active_custom_jar().is_some();

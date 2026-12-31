@@ -8,6 +8,7 @@ use schema::{
     content::ContentSource,
     content_label::ContentLabelEdit,
     instance::{InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
+    server::ServerProperty,
 };
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -51,6 +52,16 @@ pub struct PlayOptions {
     /// Keep the sandboxed game off the network.
     pub no_network: bool,
     /// For the JVMs Skyline runs Java mods in. What's turned on goes in the environment.
+    pub memory: Option<InstanceMemoryConfiguration>,
+    pub jvm_flags: Option<InstanceJvmFlagsConfiguration>,
+}
+
+/// What a server is started with, which Pandora keeps, as Horizon has nowhere to.
+#[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct ServerOptions {
+    pub arguments: String,
+    pub environment: String,
     pub memory: Option<InstanceMemoryConfiguration>,
     pub jvm_flags: Option<InstanceJvmFlagsConfiguration>,
 }
@@ -107,7 +118,10 @@ impl Instance {
     /// Whether the version it plays, given that its launcher is Skyline's, is Skyline. That has
     /// Horizon's own versions as well, which don't run Java mods; Skyline is added to it as a build.
     pub fn plays_skyline(&self) -> bool {
-        self.version.as_ref().is_some_and(|version| version.starts_with("imported-"))
+        match &self.version {
+            Some(version) => version.starts_with("imported-"),
+            None => is_server(&self.id),
+        }
     }
 
     /// Whether registry content can go in it. A modpack's content is the pack's own.
@@ -121,9 +135,40 @@ pub struct Server {
     pub name: String,
     pub dir: PathBuf,
     pub phase: String,
+    /// The version servers run, when it could be found out.
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+/// What an ID starts with when it's a server's, which is known by its folder.
+const SERVER: &str = "server:";
+
+/// Whether an ID, such as of what mods go into, is a server's.
+pub fn is_server(id: &str) -> bool {
+    id.starts_with(SERVER)
 }
 
 impl Server {
+    pub fn id(&self) -> String {
+        format!("{SERVER}{}", self.dir.display())
+    }
+
+    /// The server as something with a folder that mods go into, the way an instance is.
+    pub fn place(&self) -> Instance {
+        Instance {
+            id: self.id(),
+            name: self.name.clone(),
+            home: self.dir.clone(),
+            kind: "server".into(),
+            version: self.version.clone(),
+            version_label: None,
+            selected: false,
+            played_secs: 0,
+            last_played_ms: None,
+            java: None,
+        }
+    }
+
     pub fn status(&self) -> InstanceStatus {
         match self.phase.as_str() {
             "running" => InstanceStatus::Running,
@@ -271,10 +316,31 @@ pub enum Request {
         name: String,
         operator: String,
         accept_eula: bool,
+        /// The installed version servers run when none is set up for them yet.
+        version: Option<String>,
+    },
+    /// Runs a command on a running server, as typed in its console.
+    ServerCommand {
+        dir: PathBuf,
+        command: String,
+    },
+    /// What a running server's `help` says, about the start of a command.
+    ServerHelp {
+        dir: PathBuf,
+        about: String,
+    },
+    /// The settings in a server's `server.toml`.
+    ServerSettings(PathBuf),
+    SetServerSettings {
+        dir: PathBuf,
+        settings: Vec<ServerProperty>,
     },
     Manage {
         dir: PathBuf,
         action: ServerAction,
+        /// The arguments of the game, and `NAME=value` lines, that it's started with.
+        arguments: String,
+        environment: String,
     },
     /// Takes a server off Horizon's list, leaving its folder alone.
     ForgetServer(PathBuf),
@@ -322,6 +388,8 @@ pub enum Response {
         home: PathBuf,
     },
     Servers(Vec<Server>),
+    ServerSettings(Vec<ServerProperty>),
+    ServerHelp(Vec<String>),
     Registry(Arc<[Project]>),
     Installed(Vec<Installed>),
     Review(Review),
@@ -373,6 +441,9 @@ pub enum FolderRequest {
         paths: Vec<Arc<Path>>,
         edit: ContentLabelEdit,
     },
+    /// Whether Minecraft's EULA has been agreed to for a server, which it needs to start.
+    Eula,
+    AcceptEula(bool),
 }
 
 pub enum FolderResponse {
@@ -386,5 +457,6 @@ pub enum FolderResponse {
     },
     /// Whether there's anything new to show.
     Identified(bool),
+    Eula(bool),
     Done,
 }

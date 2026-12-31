@@ -209,6 +209,16 @@ fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> 
             backend.set_content_project(InstanceID::dangling(), ContentFolder::Mods, &hashes, source);
             FolderResponse::Done
         },
+        FolderRequest::Eula => FolderResponse::Eula(crate::server::eula_accepted(home)),
+        FolderRequest::AcceptEula(true) => {
+            crate::server::write_eula(home);
+            FolderResponse::Done
+        },
+        FolderRequest::AcceptEula(false) => {
+            crate::fs::write_safe(&home.join("eula.txt"), b"# https://aka.ms/MinecraftEULA\neula=false\n")
+                .map_err(|error| error.to_string())?;
+            FolderResponse::Done
+        },
         FolderRequest::SetEnabled { paths, enabled } => {
             paths.iter().try_for_each(|path| check_content(home, path))?;
             paths.iter().try_for_each(|path| set_enabled(path, enabled))?;

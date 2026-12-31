@@ -175,6 +175,7 @@ pub struct WorkspaceNavigation {
     pub horizon_launcher: Option<std::path::PathBuf>,
     pub horizon_target: Option<String>,
     pub horizon_play: std::collections::BTreeMap<std::path::PathBuf, bridge::horizon::PlayOptions>,
+    pub horizon_servers: std::collections::BTreeMap<std::path::PathBuf, bridge::horizon::ServerOptions>,
     /// Whether the launcher that's found by itself turned out to be Skyline's.
     pub found_skyline: bool,
 }
@@ -201,6 +202,7 @@ impl Default for WorkspaceNavigation {
             horizon_launcher: None,
             horizon_target: None,
             horizon_play: Default::default(),
+            horizon_servers: Default::default(),
             found_skyline: false,
         }
     }
@@ -375,6 +377,7 @@ impl PageType {
             | Self::Curseforge { .. }
             | Self::CurseforgeProject { .. } => WorkspacePage::Discover,
             Self::Horizon { page } => return Some((GameId::Horizon, *page)),
+            Self::HorizonServer { .. } => return Some((GameId::Horizon, WorkspacePage::Servers)),
             Self::HorizonInstance { .. } => return Some((GameId::Horizon, WorkspacePage::Instances)),
             Self::Hytale { page } => return Some((GameId::Hytale, *page)),
             Self::HytaleServerPage { .. } | Self::HytaleBrowse { .. } => {

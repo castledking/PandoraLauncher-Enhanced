@@ -2,7 +2,7 @@
 use std::{path::Path, sync::Arc, time::Duration};
 
 use bridge::{
-    horizon::{Instance, Request, Response, Server, ServerAction},
+    horizon::{GAME_VERSION, Instance, Request, Response, Server, ServerAction},
     instance::InstanceStatus,
     message::MessageToBackend,
 };
@@ -52,7 +52,7 @@ use super::icon;
 /// How much further the icons in the list are from the edge than from what's after them.
 const ICON_INSET: Pixels = px(8.);
 /// How often the servers are looked at while their page is open.
-const SERVER_POLL: Duration = Duration::from_secs(3);
+pub(super) const SERVER_POLL: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ListKind {
@@ -492,11 +492,8 @@ pub(super) fn create_shortcut(instance: &Instance, data: &DataEntities, cx: &mut
     .detach();
 }
 
-fn manage(server: &Server, action: ServerAction, data: &DataEntities, window: &mut Window, cx: &mut App) {
-    let request = Request::Manage {
-        dir: server.dir.clone(),
-        action,
-    };
+pub(super) fn manage(server: &Server, action: ServerAction, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    let request = horizon::manage_request(&server.dir, action, cx);
     let error = match action {
         ServerAction::Start => t::server::action::start_error(),
         _ => t::horizon::change_error(),
@@ -505,6 +502,29 @@ fn manage(server: &Server, action: ServerAction, data: &DataEntities, window: &m
         if action == ServerAction::Backup {
             let message = SharedString::from(t::horizon::servers::backed_up());
             window.push_notification((gpui_component::notification::NotificationType::Success, message), cx);
+        }
+    });
+}
+
+/// What an instance or a server runs.
+fn platform(place: &Instance, cx: &App) -> &'static str {
+    if InterfaceConfig::get(cx).workspace.skyline() && place.plays_skyline() {
+        "Skyline"
+    } else {
+        "Horizon"
+    }
+}
+
+pub(super) fn server_details(server: &Server, cx: &App) -> String {
+    format!("{} {GAME_VERSION}", platform(&server.place(), cx))
+}
+
+/// Opens a running server's web panel, signed in.
+fn open_panel(data: &DataEntities, dir: std::path::PathBuf, window: &mut Window, cx: &mut App) {
+    let request = Request::Panel(dir);
+    horizon::change(data, request, t::horizon::change_error(), false, window, cx, |answer, _, cx| {
+        if let Response::Link(link) = answer {
+            cx.open_url(&link);
         }
     });
 }
@@ -558,10 +578,8 @@ pub(super) fn power_button(index: usize, item: &Item, data: &DataEntities, cx: &
 /// What there is to do with it besides starting it: an instance's own page, and for a server
 /// its panel, which only answers while the server runs. The icon comes separately, as the list
 /// has no room for it.
-fn second_button(index: usize, item: &Item, data: &DataEntities, cx: &App) -> (PandoraIcon, Button) {
-    let running = item.status(data, cx) == InstanceStatus::Running;
+fn second_button(index: usize, item: &Item) -> (PandoraIcon, Button) {
     let button = Button::new(("horizon-second", index)).info();
-    let data = data.clone();
     match item {
         Item::Instance(instance) => {
             let id = instance.id.clone();
@@ -571,19 +589,10 @@ fn second_button(index: usize, item: &Item, data: &DataEntities, cx: &App) -> (P
             (PandoraIcon::Settings2, button)
         },
         Item::Server(server) => {
-            let dir = server.dir.clone();
+            let server = server.clone();
             let button = button
-                .label(t::horizon::servers::manage())
-                .disabled(!running)
-                .when(!running, |button| button.tooltip(t::horizon::servers::manage_stopped()))
-                .on_click(move |_, window, cx| {
-                    let request = Request::Panel(dir.clone());
-                    horizon::change(&data, request, t::horizon::change_error(), false, window, cx, |answer, _, cx| {
-                        if let Response::Link(link) = answer {
-                            cx.open_url(&link);
-                        }
-                    });
-                });
+                .label(t::instance::view())
+                .on_click(move |_, window, cx| super::server::open(&server, window, cx));
             (PandoraIcon::Settings2, button)
         },
     }
@@ -652,7 +661,14 @@ fn menu_items(menu: PopupMenu, item: &Item, data: &DataEntities, cx: &App) -> Po
                 PopupMenuItem::new(label).on_click(move |_, window, cx| manage(&server, action, &data, window, cx))
             };
             let working = data.horizon.read(cx).working_on(server);
+            let panel = {
+                let (data, dir) = (data.clone(), server.dir.clone());
+                PopupMenuItem::new(t::horizon::servers::panel())
+                    .disabled(status != InstanceStatus::Running)
+                    .on_click(move |_, window, cx| open_panel(&data, dir.clone(), window, cx))
+            };
             menu.item(select_icon)
+                .item(panel)
                 .item(action(t::horizon::servers::back_up(), ServerAction::Backup).disabled(working))
                 .item(
                     action(t::server::action::restart(), ServerAction::Restart)
@@ -746,6 +762,9 @@ fn remove_then(
         Request::DeleteInstance { home, .. } => Some(home.clone()),
         _ => None,
     };
+    if let Request::ForgetServer(dir) = &request {
+        InterfaceConfig::get_mut(cx).workspace.horizon_servers.remove(dir);
+    }
     horizon::change(data, request, t::horizon::change_error(), false, window, cx, move |_, window, cx| {
         let config = InterfaceConfig::get_mut(cx);
         config.horizon_icons.remove(&key);
@@ -879,7 +898,7 @@ fn render_card(
     let status = item.status(data, cx);
     let theme = cx.theme();
     let line = |text: SharedString| div().truncate().text_xs().text_color(theme.muted_foreground).child(text);
-    let (second_icon, second) = second_button(index, item, data, cx);
+    let (second_icon, second) = second_button(index, item);
     let details = match item {
         Item::Instance(instance) => vec![line(version_label(instance)), line(playtime_label(instance))],
         Item::Server(server) => vec![line(server.dir.to_string_lossy().into_owned().into())],
@@ -1340,7 +1359,7 @@ impl TableDelegate for HorizonList {
                 cell()
                     .gap_1p5()
                     .child(power_button(index, item, &self.data, cx).flex_1().with_size(size))
-                    .child(second_button(index, item, &self.data, cx).1.flex_1().with_size(size))
+                    .child(second_button(index, item).1.flex_1().with_size(size))
                     .child(
                         Button::new(("horizon-folder", index))
                             .compact()
@@ -1421,8 +1440,18 @@ pub(crate) fn open_create(
         CreateState {
             data: data.clone(),
             kind,
-            version: (kind == ListKind::Instances && !data.horizon.read(cx).versions.is_empty())
-                .then(|| super::launcher::versions(data, None, true, window, cx)),
+            version: (!data.horizon.read(cx).versions.is_empty()).then(|| {
+                // Horizon would take its own newest version for a server, which isn't Skyline
+                let skyline = InterfaceConfig::get(cx).workspace.skyline();
+                let state = data.horizon.read(cx);
+                let played = state.latest_instance().into_iter().chain(&state.instances);
+                let version = played
+                    .filter(|instance| instance.plays_skyline())
+                    .filter_map(|instance| instance.version.clone())
+                    .next();
+                let version = version.filter(|_| skyline && kind == ListKind::Servers);
+                super::launcher::versions(data, version, true, window, cx)
+            }),
             _subscriptions: vec![cx.subscribe(&name, repaint), cx.subscribe(&operator, repaint)],
             name,
             operator,
@@ -1490,6 +1519,7 @@ impl CreateState {
                 name,
                 operator: self.operator.read(cx).value().trim().to_owned(),
                 accept_eula: self.accept_eula,
+                version: self.version.as_ref().and_then(|v| v.read(cx).selected_value().cloned()).flatten(),
             },
         };
         (self.data.clone(), request)
@@ -1546,6 +1576,14 @@ impl CreateState {
         let body = v_flex()
             .gap_4()
             .child(name)
+            .when_some(self.version.as_ref(), |body, version| {
+                body.child(
+                    v_flex()
+                        .gap_1()
+                        .child(div().text_sm().font_medium().child(t::horizon::version()))
+                        .child(Select::new(version).w_full()),
+                )
+            })
             .child(field(
                 t::horizon::servers::operator(),
                 &self.operator,

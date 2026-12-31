@@ -491,7 +491,7 @@ pub enum MessageToBackend {
     },
     /// The names a server's commands take, for completing them.
     GetServerNames {
-        id: InstanceID,
+        source: LogSource,
         channel: tokio::sync::oneshot::Sender<ServerNames>,
     },
     SubscribeServerConsole {

@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bridge::{instance::InstanceID, message::ServerNames};
+use bridge::{
+    instance::InstanceID,
+    message::{LogSource, ServerNames},
+};
 use rc_zip_sync::ReadZip;
 
 use super::{strip_ansi_escapes, write_command};
@@ -18,6 +21,7 @@ use crate::BackendState;
 const QUIET: Duration = Duration::from_millis(150);
 /// How long a server gets to answer at all.
 const ANSWER: Duration = Duration::from_secs(2);
+const HORIZON_VERSION: &str = "26.3";
 
 /// An answer being waited for, whose lines are kept off the console.
 pub(crate) struct Asking {
@@ -104,18 +108,23 @@ impl BackendState {
     }
 
     /// The names a server's commands take, from its files.
-    pub(crate) fn server_names(&self, id: InstanceID) -> ServerNames {
-        let (dir, version) = {
-            let state = self.instance_state.read();
-            let Some(instance) = state.instances.get(id) else {
-                return ServerNames::default();
-            };
-            let version = instance.configuration.get_ref().minecraft_version.to_string();
-            (instance.dot_minecraft_path.clone(), version)
+    pub(crate) fn server_names(&self, source: &LogSource) -> ServerNames {
+        let (dir, version) = match source {
+            LogSource::Instance(id) => {
+                let state = self.instance_state.read();
+                let Some(instance) = state.instances.get(*id) else {
+                    return ServerNames::default();
+                };
+                let version = instance.configuration.get_ref().minecraft_version.to_string();
+                (instance.dot_minecraft_path.clone(), version)
+            },
+            LogSource::Folder(dir) => (dir.clone(), HORIZON_VERSION.to_owned()),
         };
         let mut found = Found::default();
         found.game(&self.directories.libraries_dir, &dir, &version);
-        for folder in ["mods", "plugins"] {
+        // Skyline sorts Java mods into folders such as `mods-java-fabric-1.21.1`
+        let folders = std::fs::read_dir(&dir).into_iter().flatten().flatten().map(|entry| entry.file_name());
+        for folder in folders.filter(|name| name == "plugins" || name.to_string_lossy().starts_with("mods")) {
             for entry in std::fs::read_dir(dir.join(folder)).into_iter().flatten().flatten() {
                 let path = entry.path();
                 if path.extension().is_some_and(|extension| extension == "jar")
@@ -172,6 +181,15 @@ impl Found {
             if !self.items.is_empty() {
                 return;
             }
+        }
+        // Horizon's servers have the game's files beside them, in the launcher's folder
+        let prepared = dir.ancestors().nth(2).map(|launcher| {
+            launcher.join(format!(
+                "server-runtime/game-files/horizon-client/{version}/assets/minecraft/lang/en_us.json"
+            ))
+        });
+        if let Some(texts) = prepared.and_then(|texts| std::fs::read(texts).ok()) {
+            self.texts(&texts);
         }
     }
 

@@ -16,6 +16,7 @@ use bridge::{
     message::QuickPlayLaunch,
     modal_action::ModalAction,
 };
+use schema::server::ServerProperty;
 use serde::Deserialize;
 
 use cli::{Horizon, parse};
@@ -103,6 +104,7 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
             name,
             operator,
             accept_eula,
+            version,
         } => {
             if !accept_eula {
                 return Err("Review the Minecraft EULA before creating a server.".into());
@@ -117,9 +119,12 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
             if !operator.is_empty() {
                 args.push(format!("--player={operator}"));
             }
+            if let Some(version) = version {
+                args.push(format!("--version={version}"));
+            }
             args
         },
-        Request::Manage { dir, action } => {
+        Request::Manage { dir, action, .. } => {
             let action = match action {
                 ServerAction::Start => "start",
                 ServerAction::Stop => "stop",
@@ -127,6 +132,27 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
                 ServerAction::Backup => "backup",
             };
             owned(&["servers", "run", folder(dir)?, "--", action])
+        },
+        Request::ServerCommand { dir, command } => {
+            let command = command.trim().trim_start_matches(['/', '-']);
+            if command.is_empty() {
+                return Err("Enter a command.".into());
+            }
+            owned(&["servers", "run", folder(dir)?, "--", "cmd", command])
+        },
+        Request::ServerHelp { dir, about } => owned(&[
+            "servers",
+            "run",
+            folder(dir)?,
+            "--",
+            "cmd",
+            format!("help {about}").trim(),
+        ]),
+        Request::ServerSettings(dir) => owned(&["servers", "run", folder(dir)?, "--", "config", "--json"]),
+        Request::SetServerSettings { dir, settings } => {
+            let mut args = owned(&["servers", "run", folder(dir)?, "--", "config", "set"]);
+            args.extend(settings.iter().map(|setting| format!("{}={}", setting.key, setting.value)));
+            args
         },
         Request::ForgetServer(dir) => owned(&["servers", "forget", folder(dir)?]),
         Request::Panel(dir) => owned(&["servers", "run", folder(dir)?, "--", "panel"]),
@@ -175,6 +201,30 @@ fn folder(dir: &Path) -> Result<&str, String> {
     dir.to_str()
         .filter(|_| dir.is_absolute())
         .ok_or_else(|| "Invalid Horizon server directory".into())
+}
+
+/// The settings there's a use for changing here, as `section.key`. The others are lists, or for the
+/// programs that work with the server.
+fn server_settings(settings: serde_json::Map<String, serde_json::Value>) -> Vec<ServerProperty> {
+    const SHOWN: [&str; 5] = ["server", "world", "engine", "backups", "updates"];
+    let mut found = Vec::new();
+    for section in SHOWN {
+        let Some(serde_json::Value::Object(values)) = settings.get(section) else {
+            continue;
+        };
+        for (key, value) in values {
+            let value = match value {
+                serde_json::Value::String(text) => text.clone(),
+                serde_json::Value::Bool(_) | serde_json::Value::Number(_) => value.to_string(),
+                _ => continue,
+            };
+            found.push(ServerProperty {
+                key: format!("{section}.{key}").into(),
+                value: value.into(),
+            });
+        }
+    }
+    found
 }
 
 fn panel_link(said: &str) -> Option<Arc<str>> {
@@ -275,7 +325,14 @@ async fn respond(
         return Ok(Response::Registry(registry::get(&context.client).await?));
     }
 
+    let env = match &request {
+        Request::Manage {
+            arguments, environment, ..
+        } => options::server_environment(environment, arguments)?,
+        _ => Vec::new(),
+    };
     let horizon = Horizon {
+        env,
         path: find::launcher(chosen)?,
         java_home: context.java_home.clone(),
         action: modal_action.clone(),
@@ -359,7 +416,12 @@ async fn respond(
             });
         },
         Request::Versions => return Ok(Response::Versions(versions(&horizon, &arguments).await)),
-        Request::Servers => return Ok(Response::Servers(parse(&horizon.query(&arguments).await?)?)),
+        Request::Servers => {
+            let mut servers: Vec<bridge::horizon::Server> = parse(&horizon.query(&arguments).await?)?;
+            let version = skyline::server_version();
+            servers.iter_mut().for_each(|server| server.version = version.clone());
+            return Ok(Response::Servers(servers));
+        },
         Request::Installed(_) => {
             let mut list: Vec<Installed> = parse(&horizon.query(&arguments).await?)?;
             list.retain(|installed| installed.source == "horizon");
@@ -372,6 +434,15 @@ async fn respond(
                 .find(|hit| hit.id == *project)
                 .map(Response::Review)
                 .ok_or_else(|| "Horizon doesn’t offer this for the chosen instance.".into());
+        },
+        Request::ServerHelp { .. } => {
+            let said = horizon.query(&arguments).await?;
+            let said = String::from_utf8_lossy(&said);
+            let usages = said.lines().filter(|line| line.starts_with('/')).map(str::to_owned);
+            return Ok(Response::ServerHelp(usages.collect()));
+        },
+        Request::ServerSettings(_) => {
+            return Ok(Response::ServerSettings(server_settings(parse(&horizon.query(&arguments).await?)?)));
         },
         Request::Panel(_) => {
             let said = horizon.query(&arguments).await?;
@@ -405,6 +476,14 @@ async fn respond(
                 ServerAction::Restart => "Restarting the server",
                 ServerAction::Backup => "Backing up the server",
             };
+            // A restart keeps the environment the server was started with
+            if *action == ServerAction::Restart && !horizon.env.is_empty() {
+                let stop = ["servers", "run", &arguments[2], "--", "stop"];
+                horizon.with_setup("Stopping the server", &stop).await?;
+                let start = ["servers", "run", &arguments[2], "--", "start"];
+                horizon.with_setup("Starting the server", &start).await?;
+                return Ok(Response::Done);
+            }
             horizon.with_setup(title, &arguments).await?;
         },
         Request::Install { instance, native, .. } => {
@@ -493,6 +572,8 @@ mod tests {
         let backup = args(&Request::Manage {
             dir: dir.clone(),
             action: ServerAction::Backup,
+            arguments: String::new(),
+            environment: String::new(),
         });
         assert_eq!(backup.unwrap(), ["servers", "run", dir.to_str().unwrap(), "--", "backup"]);
         assert_eq!(
@@ -517,6 +598,7 @@ mod tests {
             name: "--offline".into(),
             operator: "Player".into(),
             accept_eula,
+            version: None,
         };
         assert!(args(&create(false)).is_err());
         assert_eq!(

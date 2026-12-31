@@ -25,6 +25,9 @@ struct Cli {
     /// Instance to launch, instead of opening the launcher
     #[arg(long)]
     run_instance: Option<String>,
+    /// Horizon instance to play, by its ID
+    #[arg(long)]
+    run_horizon_instance: Option<String>,
     /// Internal function to set traversable ACLs in an elevated context
     #[cfg(windows)]
     #[arg(long, hide = false, num_args = 2..)]
@@ -495,6 +498,9 @@ fn run_cli(cli: Cli, frontend: &FrontendHandle, backend: &BackendHandle) {
             name: run_instance,
             quick_play: None,
         });
+    }
+    if let Some(id) = cli.run_horizon_instance {
+        frontend.send(MessageToFrontend::PlayHorizon { id });
     }
 }
 

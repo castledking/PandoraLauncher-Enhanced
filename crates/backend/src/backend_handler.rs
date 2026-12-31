@@ -298,6 +298,17 @@ impl BackendState {
                     crate::export::export_instance(backend, id, format, options, output, modal_action).await;
                 });
             },
+            MessageToBackend::ExportHorizon {
+                home,
+                options,
+                output,
+                modal_action,
+            } => {
+                let backend = self.clone();
+                tokio::task::spawn(async move {
+                    crate::export::export_horizon(backend, home, options, output, modal_action).await;
+                });
+            },
             MessageToBackend::RenameInstance { id, name } => {
                 self.rename_instance(id, &name).await;
             },
@@ -2543,6 +2554,11 @@ impl BackendState {
                 }
 
                 self.update_http_clients().await;
+            },
+            MessageToBackend::CreateHorizonShortcut { id, name, path } => {
+                let (executable, args) = bridge::launcher::shortcut_command(&["--run-horizon-instance", &id]);
+                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                crate::shortcut::create_shortcut(path, &format!("Launch {name}"), &executable, &args);
             },
             MessageToBackend::CreateInstanceShortcut { id, path } => {
                 if let Some(instance) = self.instance_state.write().instances.get_mut(id) {

@@ -68,7 +68,7 @@ pub struct HorizonState {
     pub discover_kind: Kind,
 }
 
-type Answer = Result<Response, String>;
+pub type Answer = Result<Response, String>;
 
 impl HorizonState {
     pub fn new(backend: BackendHandle) -> Self {
@@ -134,7 +134,15 @@ impl HorizonState {
         self.ask(Request::Instances, cx, |this, answer, cx| {
             this.refreshing = false;
             match answer {
-                Ok(Response::Instances { entries, versions }) => {
+                Ok(Response::Instances {
+                    entries,
+                    versions,
+                    skyline,
+                }) => {
+                    let workspace = &InterfaceConfig::get(cx).workspace;
+                    if workspace.found_skyline != skyline {
+                        InterfaceConfig::get_mut(cx).workspace.found_skyline = skyline;
+                    }
                     this.versions = versions.unwrap_or_default();
                     this.connection = Connection::Ready;
                     this.instances = entries;
@@ -208,6 +216,11 @@ impl HorizonState {
 
     pub fn instance(&self, id: &str) -> Option<&Instance> {
         self.instances.iter().find(|instance| instance.id == id)
+    }
+
+    /// Whether an instance runs Java mods, which only Skyline does.
+    pub fn runs_java_mods(&self, id: &str, cx: &App) -> bool {
+        InterfaceConfig::get(cx).workspace.skyline() && self.instance(id).is_some_and(Instance::plays_skyline)
     }
 
     /// How long the game has been running, or 0 when it isn't.
@@ -285,6 +298,7 @@ impl HorizonState {
         let workspace = &mut InterfaceConfig::get_mut(cx).workspace;
         workspace.horizon_launcher = launcher;
         workspace.horizon_target = None;
+        workspace.found_skyline = false;
         self.connection = Connection::Checking;
         self.generation += 1;
         self.refresh_pending = false;
@@ -317,6 +331,38 @@ impl HorizonState {
 /// first if it has to.
 pub fn play(data: &DataEntities, instance: &Instance, window: &mut Window, cx: &mut App) {
     play_at(data, instance, None, window, cx);
+}
+
+/// Plays an instance by its ID, such as from a shortcut, once it's known which there are.
+pub fn play_once_known(data: &DataEntities, id: String, window: &mut Window, cx: &mut App) {
+    data.horizon.update(cx, |state, cx| state.refresh(cx));
+    let data = data.clone();
+    window
+        .spawn(cx, async move |cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let over = cx.update(|window, cx| {
+                    let state = data.horizon.read(cx);
+                    if state.refreshing {
+                        return false;
+                    }
+                    if let Some(instance) = state.instance(&id).cloned() {
+                        play(&data, &instance, window, cx);
+                    } else {
+                        let message = match &state.connection {
+                            Connection::Missing(error) => error.clone(),
+                            _ => t::instance::unable_to_find().into(),
+                        };
+                        window.push_notification((NotificationType::Error, message), cx);
+                    }
+                    true
+                });
+                if over.unwrap_or(true) {
+                    break;
+                }
+            }
+        })
+        .detach();
 }
 
 /// The same, going straight to a world or server.
@@ -562,6 +608,16 @@ pub fn review(
             _ => Err(t::horizon::interrupted().into()),
         }
     }
+}
+
+/// Asks for something without saying what went wrong.
+pub fn send(data: &DataEntities, request: Request, cx: &App) -> impl Future<Output = Answer> + use<> {
+    data.horizon.read(cx).send(request, ModalAction::default(), cx)
+}
+
+pub fn show_error(error: &str, window: &mut Window, cx: &mut App) {
+    let message = SharedString::from(format!("{}. {error}", t::horizon::change_error()));
+    window.push_notification((NotificationType::Error, message), cx);
 }
 
 /// Opens Horizon's own launcher, for what Pandora leaves to it.

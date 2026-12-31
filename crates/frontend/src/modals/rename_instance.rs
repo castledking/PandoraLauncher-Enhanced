@@ -87,9 +87,28 @@ pub fn open_rename_dialog(
     cx: &mut App,
     rename: impl Fn(&str, &mut Window, &mut App) -> Result<(), &'static str> + Clone + 'static,
 ) {
+    let label = t::common::rename();
+    let current = current_name.clone();
+    open_name_dialog(label, label, current_name, window, cx, move |name, window, cx| {
+        if name == current.as_ref() {
+            return Ok(());
+        }
+        rename(name, window, cx)
+    });
+}
+
+/// Asks for a name, starting with a suggested one.
+pub fn open_name_dialog(
+    title: &'static str,
+    confirm: &'static str,
+    suggested: SharedString,
+    window: &mut Window,
+    cx: &mut App,
+    accept: impl Fn(&str, &mut Window, &mut App) -> Result<(), &'static str> + Clone + 'static,
+) {
     let input_state = cx.new(|cx| InputState::new(window, cx));
     input_state.update(cx, |state, cx| {
-        state.set_value(current_name.clone(), window, cx);
+        state.set_value(suggested, window, cx);
     });
 
     let focus_input = input_state.clone();
@@ -105,21 +124,17 @@ pub fn open_rename_dialog(
                 }))
                 .child(
                     Button::new("rename")
-                        .label(t::common::rename())
+                        .label(confirm)
                         .success()
                         .on_click(|_, window, cx| window.dispatch_action(Box::new(Confirm { secondary: false }), cx)),
                 ),
         );
 
-        let rename = rename.clone();
+        let accept = accept.clone();
         let input_state = input_state.clone();
-        let current_name = current_name.clone();
-        dialog.title(t::common::rename()).child(content).on_ok(move |_, window, cx| {
+        dialog.title(title).child(content).on_ok(move |_, window, cx| {
             let input = input_state.read(cx).value();
-            let new_name = input.trim();
-            if new_name != current_name.as_ref()
-                && let Err(message) = rename(new_name, window, cx)
-            {
+            if let Err(message) = accept(input.trim(), window, cx) {
                 window.push_notification((NotificationType::Error, SharedString::from(message)), cx);
                 return false;
             }

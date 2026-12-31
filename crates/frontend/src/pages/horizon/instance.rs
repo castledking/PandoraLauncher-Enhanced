@@ -3,6 +3,7 @@
 //! through its launcher.
 mod content;
 mod quickplay;
+mod settings;
 
 use std::{
     path::{Path, PathBuf},
@@ -44,13 +45,14 @@ const INSTANCES: PageType = PageType::Horizon {
 };
 
 /// The tabs, in the order a Minecraft instance has them.
-const TABS: [InstanceSubpageType; 6] = [
+const TABS: [InstanceSubpageType; 7] = [
     InstanceSubpageType::Quickplay,
     InstanceSubpageType::Logs,
     InstanceSubpageType::Mods,
     InstanceSubpageType::ResourcePacks,
     InstanceSubpageType::Screenshots,
     InstanceSubpageType::Shaders,
+    InstanceSubpageType::Settings,
 ];
 
 /// Opens an instance's page.
@@ -59,6 +61,12 @@ pub fn open(instance: &str, window: &mut Window, cx: &mut App) {
         id: instance.to_owned().into(),
     };
     root::switch_page(page, &[INSTANCES], window, cx);
+}
+
+/// Opens the settings on an instance's page.
+pub fn open_settings(instance: &str, window: &mut Window, cx: &mut App) {
+    InterfaceConfig::get_mut(cx).instance_subpage = InstanceSubpageType::Settings;
+    open(instance, window, cx);
 }
 
 /// Opens Discover to add something to an instance, coming back to its page afterwards.
@@ -123,6 +131,9 @@ impl HorizonInstancePage {
             InstanceSubpageType::Mods => content(ContentType::Mods, window, cx),
             InstanceSubpageType::ResourcePacks => content(ContentType::ResourcePacks, window, cx),
             InstanceSubpageType::Shaders => content(ContentType::Shaders, window, cx),
+            InstanceSubpageType::Settings => {
+                cx.new(|cx| settings::HorizonSettingsSubpage::new(instance, data, window, cx)).into()
+            },
             InstanceSubpageType::Quickplay => {
                 cx.new(|cx| quickplay::HorizonQuickplaySubpage::new(instance, data, window, cx)).into()
             },
@@ -242,8 +253,8 @@ mod tests {
 
     #[test]
     fn remembered_tab_respects_horizon_and_quickplay_availability() {
-        assert_eq!(shown_tab(Settings, true), Quickplay);
-        assert_eq!(shown_tab(Settings, false), Logs);
+        assert_eq!(shown_tab(Datapacks, true), Quickplay);
+        assert_eq!(shown_tab(Datapacks, false), Logs);
         assert_eq!(shown_tab(Quickplay, false), Logs);
         assert_eq!(shown_tab(Screenshots, false), Screenshots);
     }

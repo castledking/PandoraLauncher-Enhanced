@@ -1,4 +1,7 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use bridge::{
     handle::BackendHandle,
@@ -19,8 +22,16 @@ use gpui_component::{
 
 use crate::{labelled, modals::generic};
 
+/// What's exported.
+#[derive(Clone)]
+enum Exported {
+    Minecraft(InstanceID),
+    /// By its folder. Only as a zip, as packs are made for one loader.
+    Horizon(PathBuf),
+}
+
 struct ExportInstanceModalState {
-    instance_id: InstanceID,
+    exported: Exported,
     instance_name: SharedString,
     backend_handle: BackendHandle,
     format: ExportFormat,
@@ -50,7 +61,7 @@ struct ExportInstanceModalState {
 
 impl ExportInstanceModalState {
     pub fn new(
-        instance_id: InstanceID,
+        exported: Exported,
         instance_name: SharedString,
         backend_handle: BackendHandle,
         window: &mut Window,
@@ -77,7 +88,7 @@ impl ExportInstanceModalState {
         let curseforge_recommended_ram_input = cx.new(|cx| InputState::new(window, cx).default_value("4096"));
 
         Self {
-            instance_id,
+            exported,
             instance_name,
             backend_handle,
             format: ExportFormat::Zip,
@@ -273,15 +284,17 @@ impl ExportInstanceModalState {
                         cx.notify();
                     })),
             );
-        let common_options = common_options.child(
+        let minecraft = matches!(self.exported, Exported::Minecraft(_));
+        // Nothing of Horizon's is synced
+        let common_options = common_options.children(minecraft.then(|| {
             Checkbox::new("include_synced")
                 .checked(self.include_synced)
                 .label(t::instance::export::include_synced())
                 .on_click(cx.listener(|this, value, _, cx| {
                     this.include_synced = *value;
                     cx.notify();
-                })),
-        );
+                }))
+        }));
 
         let modrinth_options = v_flex()
             .gap_2()
@@ -316,7 +329,7 @@ impl ExportInstanceModalState {
 
         let content = v_flex()
             .gap_3()
-            .child(labelled(t::instance::export::format::label(), format_group))
+            .children(minecraft.then(|| labelled(t::instance::export::format::label(), format_group)))
             .child(labelled(t::instance::export::options(), common_options))
             .when(self.format == ExportFormat::Modrinth, |this| {
                 this.child(labelled(t::instance::export::modrinth_options(), modrinth_options))
@@ -334,7 +347,7 @@ impl ExportInstanceModalState {
                         .on_click(|_, window, cx| window.close_dialog(cx)),
                 )
                 .child(Button::new("export").label(t::instance::export::action()).success().on_click({
-                    let instance_id = self.instance_id;
+                    let exported = self.exported.clone();
                     let instance_name = self.instance_name.clone();
                     let backend_handle = self.backend_handle.clone();
                     let format = self.format;
@@ -345,7 +358,7 @@ impl ExportInstanceModalState {
                         let backend_handle = backend_handle.clone();
                         let options = options.clone();
                         let format = format;
-                        let instance_id = instance_id;
+                        let exported = exported.clone();
                         let instance_name = instance_name.clone();
 
                         let suggested = match format {
@@ -383,12 +396,20 @@ impl ExportInstanceModalState {
                                 path.set_extension(extension);
                             }
 
-                            backend_handle.send(MessageToBackend::ExportInstance {
-                                id: instance_id,
-                                format,
-                                options,
-                                output: path,
-                                modal_action,
+                            backend_handle.send(match exported {
+                                Exported::Minecraft(id) => MessageToBackend::ExportInstance {
+                                    id,
+                                    format,
+                                    options,
+                                    output: path,
+                                    modal_action,
+                                },
+                                Exported::Horizon(home) => MessageToBackend::ExportHorizon {
+                                    home,
+                                    options,
+                                    output: path,
+                                    modal_action,
+                                },
                             });
                         })
                         .detach();
@@ -405,7 +426,28 @@ pub fn open_export_instance(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let state = cx.new(|cx| ExportInstanceModalState::new(instance_id, instance_name, backend_handle, window, cx));
+    open_export(Exported::Minecraft(instance_id), instance_name, backend_handle, window, cx);
+}
+
+/// The same for a Horizon instance.
+pub fn open_export_horizon(
+    home: PathBuf,
+    instance_name: SharedString,
+    backend_handle: BackendHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_export(Exported::Horizon(home), instance_name, backend_handle, window, cx);
+}
+
+fn open_export(
+    exported: Exported,
+    instance_name: SharedString,
+    backend_handle: BackendHandle,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state = cx.new(|cx| ExportInstanceModalState::new(exported, instance_name, backend_handle, window, cx));
 
     window.open_dialog(cx, move |modal, window, cx| {
         cx.update_entity(&state, |state, cx| state.render(modal, window, cx))

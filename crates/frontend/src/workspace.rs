@@ -175,6 +175,8 @@ pub struct WorkspaceNavigation {
     pub horizon_launcher: Option<std::path::PathBuf>,
     pub horizon_target: Option<String>,
     pub horizon_play: std::collections::BTreeMap<std::path::PathBuf, bridge::horizon::PlayOptions>,
+    /// Whether the launcher that's found by itself turned out to be Skyline's.
+    pub found_skyline: bool,
 }
 
 impl Default for WorkspaceNavigation {
@@ -199,6 +201,7 @@ impl Default for WorkspaceNavigation {
             horizon_launcher: None,
             horizon_target: None,
             horizon_play: Default::default(),
+            found_skyline: false,
         }
     }
 }
@@ -256,6 +259,11 @@ impl WorkspaceNavigation {
 
     pub fn set_expanded(&mut self, game: GameId, expanded: bool) {
         self.game_mut(game).expanded = expanded;
+    }
+
+    /// Whether Horizon is played through Skyline, the fork that also runs Java mods.
+    pub fn skyline(&self) -> bool {
+        self.found_skyline || self.horizon_launcher.as_ref().is_some_and(|launcher| launcher.ends_with("skyline"))
     }
 
     pub fn provider(&self, game: GameId) -> DiscoverProvider {

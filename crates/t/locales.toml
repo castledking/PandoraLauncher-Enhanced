@@ -7565,10 +7565,8 @@ en = "Pandora passes these to the game. Quote values that contain spaces."
 en = "Environment variables"
 [horizon.play_env_hint]
 en = "Enter one NAME=value per line. Horizon saves these for this instance."
-[horizon.play_sandbox]
-en = "Sandbox game and Java processes"
 [horizon.play_sandbox_hint]
-en = "Restrict file access to this instance and its runtimes. Network access stays on. This sets Pandora as the game wrapper in Horizon. Turn it off before moving Pandora or playing outside Flatpak."
+en = "Restrict file access to this instance and its runtimes. This sets Pandora as the game wrapper in Horizon. Turn it off before moving Pandora or playing outside Flatpak."
 [horizon.play_shared]
 en = "The main folder contains other instances. Create a separate instance to use the sandbox."
 [horizon.play_unavailable]

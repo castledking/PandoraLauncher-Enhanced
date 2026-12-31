@@ -10,6 +10,9 @@ use std::{
 
 use command::{PandoraCommand, PandoraSandbox, PandoraStdioWriteMode};
 
+/// Among the names of the variables when the game is to be kept off the network.
+const NO_NETWORK: &str = "!network";
+
 pub fn run(mut words: impl Iterator<Item = OsString>) -> io::Result<i32> {
     let keys = words
         .next()
@@ -34,7 +37,7 @@ pub fn run(mut words: impl Iterator<Item = OsString>) -> io::Result<i32> {
         sandbox_dir: scratch.path().into(),
         is_jvm: false,
         private_tmp: true,
-        grant_network_access: true,
+        grant_network_access: !keys.split(',').any(|name| name == NO_NETWORK),
     };
 
     // The original client may follow another wrapper. Only grant its binary
@@ -110,7 +113,7 @@ pub fn run(mut words: impl Iterator<Item = OsString>) -> io::Result<i32> {
         "__VK_LAYER_NV_optimus",
     ]
     .into_iter()
-    .chain(keys.split(',').filter(|k| !k.is_empty()))
+    .chain(keys.split(',').filter(|k| !k.is_empty() && *k != NO_NETWORK))
     {
         if let Some(value) = std::env::var_os(key) {
             command.env(key.to_owned(), value);

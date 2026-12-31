@@ -27,17 +27,19 @@ Pandora uses the user wrapper even if you previously selected Skyline’s system
 
 ## Launch options
 
-Open an instance’s **☰ → Launch options** menu. These settings also work with Quickplay.
+Open an instance with **View** and go to **Settings**, or use its **☰ → Launch options** menu. Changes are saved as you make them. They also work with Quickplay.
 
 - **Game arguments** apply to launches from Pandora. Separate arguments with spaces and quote values containing spaces, for example `--world "My world"`. Pandora passes each argument to Horizon separately. There is no shell expansion.
 - **Environment variables** are saved by Horizon for that instance. Enter one assignment per line, for example `HORIZON_ACQUIRE_FENCE=0`. Spaces after the equals sign are literal. Remove a line to remove the override. Only use settings you trust and keep secrets out of this field.
-- **Sandbox game and Java processes** is optional on Linux. Create a separate instance to use it. The main Horizon folder contains other instances and cannot be isolated this way.
+- **Wrapper, pre-launch and post-exit commands**, GameMode, MangoHud and the graphics card are kept by Horizon as well.
+- **Memory and JVM flags** are for the Java mods Skyline runs, and only shown for its versions.
+- **Sandbox** is optional on Linux. Create a separate instance to use it. The main Horizon folder contains other instances and cannot be isolated this way.
 
 ### What the sandbox covers
 
-Pandora uses Bubblewrap and xdg-dbus-proxy on native Linux and Landlock inside Flatpak. The game, its existing wrapper and its child JVMs can write to their instance and private temporary files. They can read the game resources and runtime files. Network and display access remain available. The launcher, sign-in, preparation, native mod builds and servers are outside this per-game sandbox. Only install trusted builds and mods.
+Pandora uses Bubblewrap and xdg-dbus-proxy on native Linux and Landlock inside Flatpak. The game, its existing wrapper and its child JVMs can write to their instance and private temporary files. They can read the game resources and runtime files. Display access remains available, and network access unless **Allow internet access** is off. The launcher, sign-in, preparation, native mod builds and servers are outside this per-game sandbox. Only install trusted builds and mods.
 
-Enabling the sandbox sets Pandora as the instance’s outer game wrapper in Horizon. Remove pre-launch and post-exit commands first. Turn sandboxing off before moving or removing Pandora or starting that instance from outside the Flatpak. This restores the previous wrapper. If an installer resets the wrapper, reopen **Launch options** and save again. Pandora checks the wrapper before each sandboxed start and stops if it has changed or isolation is unavailable.
+Enabling the sandbox sets Pandora as the instance’s outer game wrapper in Horizon. Turn off the pre-launch and post-exit commands first. Turn sandboxing off before moving or removing Pandora or starting that instance from outside the Flatpak. This restores the previous wrapper. If an installer resets the wrapper, change a setting there to save them again. Pandora checks the wrapper before each sandboxed start and stops if it has changed or isolation is unavailable.
 
 ## Play
 
@@ -48,7 +50,7 @@ Enabling the sandbox sets Pandora as the instance’s outer game wrapper in Hori
 
 ## Pages
 
-- **Instances** creates, renames, starts, stops and deletes instances. Deleted ones go to the trash. **View** opens an instance: its playtime, worlds and servers to go straight to, its logs, its screenshots, and its mods, resource packs and shaders. Those can be turned off, removed and labelled there; packs from Horizon’s registry can only be removed.
+- **Instances** creates, renames, starts, stops and deletes instances. Deleted ones go to the trash. **View** opens an instance: its playtime, worlds and servers to go straight to, its logs, its screenshots, and its mods, resource packs and shaders. Those can be turned off, removed and labelled there; packs from Horizon’s registry can only be removed. **Settings** also duplicates and exports an instance and makes a shortcut that plays it.
 - **Servers** creates, starts, stops, restarts and backs up servers. **Manage** opens a running server's web panel. Creating one requires agreeing to the Minecraft EULA. Servers keep running after Pandora is closed.
 - **Discover** searches the [Horizon registry](https://github.com/horizon-rust/horizon/blob/main/docs/mod-browser.md) for mods, resource packs, shaders and modpacks, and installs them into the chosen instance. Before anything is installed, Horizon says whether it fits the version. A modpack becomes an instance of its own.
 

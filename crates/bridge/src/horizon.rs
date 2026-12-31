@@ -4,7 +4,10 @@ use std::{
     sync::Arc,
 };
 
-use schema::content_label::ContentLabelEdit;
+use schema::{
+    content_label::ContentLabelEdit,
+    instance::{InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -35,18 +38,40 @@ pub fn skyline_home() -> Option<PathBuf> {
     })
 }
 
-#[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct PlayOptions {
     pub arguments: String,
     /// Refuse to play if another launcher has removed our wrapper.
     pub sandbox: bool,
+    /// Keep the sandboxed game off the network.
+    pub no_network: bool,
+    /// For the JVMs Skyline runs Java mods in. What's turned on goes in the environment.
+    pub memory: Option<InstanceMemoryConfiguration>,
+    pub jvm_flags: Option<InstanceJvmFlagsConfiguration>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchSettings {
     pub environment: String,
     pub sandbox: bool,
+    pub no_network: bool,
+    pub hooks: LaunchHooks,
+    /// Whether GameMode and MangoHud are there to be used.
+    pub has_gamemode: bool,
+    pub has_mangohud: bool,
+}
+
+/// What runs around an instance's game. A command that's empty isn't used.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LaunchHooks {
+    pub pre_launch: String,
+    /// The player's own, without the sandbox's.
+    pub wrapper: String,
+    pub post_exit: String,
+    pub gamemode: bool,
+    pub mangohud: bool,
+    pub dedicated_gpu: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -73,6 +98,12 @@ impl Instance {
     /// The launcher's main profile can be renamed. Older launchers omit the kind.
     pub fn can_delete(&self) -> bool {
         self.kind != "default" && self.id != "horizon" && self.java.is_none()
+    }
+
+    /// Whether the version it plays, given that its launcher is Skyline's, is Skyline. That has
+    /// Horizon's own versions as well, which don't run Java mods; Skyline is added to it as a build.
+    pub fn plays_skyline(&self) -> bool {
+        self.version.as_ref().is_some_and(|version| version.starts_with("imported-"))
     }
 
     /// Whether registry content can go in it. A modpack's content is the pack's own.
@@ -187,6 +218,7 @@ pub enum Request {
         previous: LaunchSettings,
         environment: String,
         options: PlayOptions,
+        hooks: LaunchHooks,
     },
     OpenLauncher,
     Instances,
@@ -205,6 +237,11 @@ pub enum Request {
         trust_unsigned: bool,
     },
     RenameInstance {
+        id: String,
+        name: String,
+    },
+    /// Makes another instance with the version, settings, worlds and mods of this one.
+    CopyInstance {
         id: String,
         name: String,
     },
@@ -269,6 +306,13 @@ pub enum Response {
         entries: Vec<Instance>,
         // Older launchers may not report installed versions.
         versions: Option<Vec<String>>,
+        /// Whether the launcher that was found is Skyline's.
+        skyline: bool,
+    },
+    /// What an instance that was made goes by.
+    Created {
+        id: String,
+        home: PathBuf,
     },
     Imported(String),
     Servers(Vec<Server>),

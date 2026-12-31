@@ -367,6 +367,7 @@ impl PageType {
             | Self::Curseforge { .. }
             | Self::CurseforgeProject { .. } => WorkspacePage::Discover,
             Self::Horizon { page } => return Some((GameId::Horizon, *page)),
+            Self::HorizonInstance { .. } => return Some((GameId::Horizon, WorkspacePage::Instances)),
             Self::Hytale { page } => return Some((GameId::Hytale, *page)),
             Self::HytaleServerPage { .. } | Self::HytaleBrowse { .. } => {
                 return Some((GameId::Hytale, WorkspacePage::Servers));

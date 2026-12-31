@@ -1,4 +1,8 @@
-use bridge::{instance::InstanceID, message::MessageToBackend, modal_action::ModalAction};
+use bridge::{
+    instance::InstanceID,
+    message::{LogSource, MessageToBackend},
+    modal_action::ModalAction,
+};
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, Icon, Sizable, StyledExt,
@@ -169,7 +173,8 @@ impl ServerPage {
                 ServerSubpage::Console(cx.new(|cx| ServerConsoleSubpage::new(instance, backend_handle, window, cx)))
             },
             ServerTab::Logs => {
-                ServerSubpage::Logs(cx.new(|cx| InstanceLogsSubpage::new(instance, backend_handle, window, cx)))
+                let source = LogSource::Instance(instance.read(cx).id);
+                ServerSubpage::Logs(cx.new(|cx| InstanceLogsSubpage::new(source, backend_handle, window, cx)))
             },
             ServerTab::Content => {
                 let platform = instance

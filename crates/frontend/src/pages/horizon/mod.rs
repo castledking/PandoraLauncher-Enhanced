@@ -1,6 +1,7 @@
 //! Horizon's workspace. The official launcher manages the game, its sign-in, the signed registry
 //! and the servers; these pages show what it says and ask it for changes.
 pub mod discover;
+pub mod instance;
 mod launcher;
 pub mod list;
 mod options;

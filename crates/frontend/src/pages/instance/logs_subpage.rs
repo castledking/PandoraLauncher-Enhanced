@@ -2,8 +2,7 @@ use std::{path::Path, sync::Arc};
 
 use bridge::{
     handle::BackendHandle,
-    instance::InstanceID,
-    message::{LogFiles, MessageToBackend},
+    message::{LogFiles, LogSource, MessageToBackend},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -20,14 +19,13 @@ use crate::{
         named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem},
         readonly_text_field::{ReadonlyTextField, ReadonlyTextFieldWithControls},
     },
-    entity::instance::InstanceEntry,
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     root,
 };
 
 pub struct InstanceLogsSubpage {
-    instance: InstanceID,
+    source: LogSource,
     backend_handle: BackendHandle,
     log_content: Option<Entity<ReadonlyTextFieldWithControls>>,
     no_available_logs: bool,
@@ -41,16 +39,13 @@ pub struct InstanceLogsSubpage {
 
 impl InstanceLogsSubpage {
     pub fn new(
-        instance: &Entity<InstanceEntry>,
+        source: LogSource,
         backend_handle: BackendHandle,
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
-        let instance = instance.read(cx);
-        let instance_id = instance.id;
-
         let mut this = Self {
-            instance: instance_id,
+            source,
             backend_handle,
             log_content: None,
             no_available_logs: false,
@@ -93,7 +88,7 @@ impl InstanceLogsSubpage {
             }));
 
             self.backend_handle.send(MessageToBackend::ReadLog {
-                instance: self.instance,
+                source: self.source.clone(),
                 path: selected.clone(),
                 send,
             });
@@ -188,7 +183,7 @@ impl InstanceLogsSubpage {
         });
 
         self.backend_handle.send(MessageToBackend::GetLogFiles {
-            instance: self.instance,
+            source: self.source.clone(),
             channel: send,
         });
     }
@@ -250,9 +245,9 @@ impl Render for InstanceLogsSubpage {
             header = header.child(
                 Button::new("cleanold").label(clean_old_logs_text).success().compact().small().on_click({
                     let backend_handle = self.backend_handle.clone();
-                    let instance = self.instance.clone();
+                    let source = self.source.clone();
                     cx.listener(move |this, _, window, cx| {
-                        backend_handle.send(MessageToBackend::CleanupOldLogFiles { instance });
+                        backend_handle.send(MessageToBackend::CleanupOldLogFiles { source: source.clone() });
                         this.get_log_files(window, cx);
                     })
                 }),

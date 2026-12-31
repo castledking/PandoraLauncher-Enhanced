@@ -353,12 +353,12 @@ pub enum MessageToBackend {
     },
     Sleep5s,
     ReadLog {
-        instance: InstanceID,
+        source: LogSource,
         path: Arc<Path>,
         send: tokio::sync::mpsc::Sender<Arc<str>>,
     },
     GetLogFiles {
-        instance: InstanceID,
+        source: LogSource,
         channel: tokio::sync::oneshot::Sender<LogFiles>,
     },
     GetImportFromOtherLauncherJob {
@@ -592,6 +592,12 @@ pub enum MessageToBackend {
         modal_action: ModalAction,
         channel: tokio::sync::oneshot::Sender<Result<crate::horizon::Response, String>>,
     },
+    /// Reads or changes files in a Horizon instance's folder, without its launcher.
+    HorizonFolder {
+        home: Arc<Path>,
+        request: crate::horizon::FolderRequest,
+        channel: tokio::sync::oneshot::Sender<Result<crate::horizon::FolderResponse, String>>,
+    },
     /// The official Hytale installs on this computer. They hold server files too, so they're also
     /// offered as a source when adding a Hytale server.
     FindHytaleInstalls {
@@ -738,7 +744,7 @@ pub enum MessageToBackend {
         modal_action: ModalAction,
     },
     CleanupOldLogFiles {
-        instance: InstanceID,
+        source: LogSource,
     },
     UploadLogFile {
         path: Arc<Path>,
@@ -1081,6 +1087,14 @@ pub struct ServerNames {
     pub effects: Vec<String>,
     pub enchantments: Vec<String>,
     pub biomes: Vec<String>,
+}
+
+/// Whose logs to look at.
+#[derive(Debug, Clone)]
+pub enum LogSource {
+    Instance(InstanceID),
+    /// The game folder of something that isn't one of Pandora's instances.
+    Folder(Arc<Path>),
 }
 
 #[derive(Debug, Clone)]

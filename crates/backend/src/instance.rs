@@ -360,7 +360,7 @@ impl Instance {
         .boxed()
     }
 
-    fn load_worlds_all(saves_path: &Path) -> Arc<[InstanceWorldSummary]> {
+    pub(crate) fn load_worlds_all(saves_path: &Path) -> Arc<[InstanceWorldSummary]> {
         log::info!("Loading all worlds in {:?}", saves_path);
 
         let Ok(directory) = std::fs::read_dir(&saves_path) else {
@@ -470,45 +470,9 @@ impl Instance {
             instance.server_dat_path.clone()
         };
 
-        if !server_dat_path.is_file() {
-            backend.send.send_error("server.dat is not a file");
-            return;
-        }
-
-        let raw = match std::fs::read(&server_dat_path) {
-            Ok(raw) => raw,
-            Err(err) => {
-                log::error!("Error while reading server.dat: {err:?}");
-                backend.send.send_error("Error while reading server.dat: {err}");
-                return;
-            },
-        };
-        let mut nbt_data = raw.as_slice();
-        let mut result = match nbt::decode::read_named(&mut nbt_data) {
-            Ok(result) => result,
-            Err(err) => {
-                log::error!("Error while decoding server.dat: {err:?}");
-                backend.send.send_error("Error while decoding server.dat: {err}");
-                return;
-            },
-        };
-
-        let Some(mut root) = result.as_compound_mut() else {
-            backend.send.send_error("Unable to get root compound");
-            return;
-        };
-        let Some(mut servers) = root.find_list_mut("servers", nbt::TAG_COMPOUND_ID) else {
-            backend.send.send_error("Unable to get servers list");
-            return;
-        };
-
-        if servers.move_index(from_index, to_index) {
-            let bytes = nbt::encode::write_named(&result);
-            if let Err(err) = crate::fs::write_safe(&server_dat_path, &bytes) {
-                log::error!("Error while writing server.dat: {err:?}");
-                backend.send.send_error("Error while writing server.dat: {err}");
-                return;
-            }
+        if let Err(error) = move_server(&server_dat_path, from_index, to_index) {
+            log::error!("{error}");
+            backend.send.send_error(error.as_str());
         }
     }
 
@@ -587,7 +551,7 @@ impl Instance {
         .boxed()
     }
 
-    fn load_servers_all(
+    pub(crate) fn load_servers_all(
         server_dat_path: &Path,
         backend: &Arc<BackendState>,
         version: Ustr,
@@ -687,7 +651,7 @@ impl Instance {
     }
 
     // Screenshots are cheap to list, so any change just rescans the folder
-    fn load_screenshots_all(screenshots_path: &Path) -> Arc<[InstanceScreenshotSummary]> {
+    pub(crate) fn load_screenshots_all(screenshots_path: &Path) -> Arc<[InstanceScreenshotSummary]> {
         log::debug!("Loading screenshots from {:?}", screenshots_path);
 
         let Ok(directory) = std::fs::read_dir(screenshots_path) else {
@@ -1646,6 +1610,26 @@ fn read_aux_for(folder: &Path, summary: &ContentSummary, relative_path: &SafePat
     crate::fs::read_json(&aux_path.to_path(folder)).ok()
 }
 
+
+/// Moves an entry of a `servers.dat` to another place in it.
+pub(crate) fn move_server(server_dat_path: &Path, from_index: usize, to_index: usize) -> Result<(), String> {
+    if !server_dat_path.is_file() {
+        return Err("server.dat is not a file".into());
+    }
+    let raw = std::fs::read(server_dat_path).map_err(|err| format!("Error while reading server.dat: {err}"))?;
+    let mut nbt_data = raw.as_slice();
+    let mut result =
+        nbt::decode::read_named(&mut nbt_data).map_err(|err| format!("Error while decoding server.dat: {err}"))?;
+    let mut root = result.as_compound_mut().ok_or("Unable to get root compound")?;
+    let mut servers =
+        root.find_list_mut("servers", nbt::TAG_COMPOUND_ID).ok_or("Unable to get servers list")?;
+    if servers.move_index(from_index, to_index) {
+        let bytes = nbt::encode::write_named(&result);
+        crate::fs::write_safe(server_dat_path, &bytes)
+            .map_err(|err| format!("Error while writing server.dat: {err}"))?;
+    }
+    Ok(())
+}
 
 fn load_world_summary(folder: &Path, relative_path: SafePath) -> anyhow::Result<InstanceWorldSummary> {
     let path = relative_path.to_path(folder);

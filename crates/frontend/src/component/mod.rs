@@ -13,7 +13,7 @@ pub mod horizontal_sections;
 pub mod hytale_model;
 pub mod installed_in;
 pub mod instance_dropdown;
-mod instance_groups;
+pub(crate) mod instance_groups;
 pub(crate) mod instance_identity;
 pub mod instance_list;
 pub mod java_runtime_picker;

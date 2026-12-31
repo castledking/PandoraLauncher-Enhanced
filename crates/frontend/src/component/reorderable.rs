@@ -5,7 +5,7 @@ use gpui::{
 use gpui::{CursorStyle, DragMoveEvent, Hitbox, LayoutId, Point, prelude::*};
 use gpui_component::{ActiveTheme, h_flex};
 
-use crate::icon::PandoraIcon;
+use crate::{component::instance_groups::Member, icon::PandoraIcon, interface_config::GroupsOf};
 
 pub struct ReorderableState {
     dragging_from_index: Option<usize>,
@@ -40,9 +40,10 @@ impl ReorderableState {
 
 #[derive(Clone, Debug)]
 pub struct CardDragInfo {
-    pub id: bridge::instance::InstanceID,
-    pub name: SharedString,
-    pub is_server: bool,
+    pub(crate) member: Member,
+    /// What it goes by in the saved order.
+    pub key: SharedString,
+    pub of: GroupsOf,
     pub current_group: Option<SharedString>,
 }
 

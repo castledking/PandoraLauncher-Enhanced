@@ -46,8 +46,7 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
         | Request::LaunchSettings { .. }
         | Request::SaveLaunchSettings { .. } => Vec::new(),
         Request::Instances => owned(&["--json", "instance", "list"]),
-        Request::CreateInstance { name, version: None } => owned(&["instance", "create", "--", name]),
-        Request::CreateInstance { name, version: Some(_) } => owned(&["--json", "instance", "create", "--", name]),
+        Request::CreateInstance { name, .. } => owned(&["--json", "instance", "create", "--", name]),
         Request::SetVersion { id, version } => owned(&["instance", "version", "--", id, version]),
         Request::ImportBuild {
             path,
@@ -107,7 +106,13 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
             if !accept_eula {
                 return Err("Review the Minecraft EULA before creating a server.".into());
             }
-            let mut args = owned(&["servers", "create", &format!("--name={name}"), "--accept-eula"]);
+            let mut args = owned(&[
+                "--json",
+                "servers",
+                "create",
+                &format!("--name={name}"),
+                "--accept-eula",
+            ]);
             if !operator.is_empty() {
                 args.push(format!("--player={operator}"));
             }
@@ -222,6 +227,26 @@ pub async fn run(
     }
 }
 
+#[derive(Deserialize)]
+struct Created {
+    id: String,
+    #[serde(default)]
+    home: std::path::PathBuf,
+}
+
+#[derive(Deserialize)]
+struct CreatedServer {
+    dir: std::path::PathBuf,
+}
+
+/// It's been made whether or not the launcher says what it's called.
+fn created(output: &[u8]) -> Response {
+    match parse::<Created>(output) {
+        Ok(Created { id, home }) => Response::Created { id, home },
+        Err(_) => Response::Done,
+    }
+}
+
 async fn respond(
     chosen: Option<std::path::PathBuf>,
     request: Request,
@@ -254,13 +279,9 @@ async fn respond(
             version: Some(version), ..
         } => {
             // Pin the returned ID. Horizon can change the name to make it unique.
-            let created = horizon.query(&arguments).await?;
+            let made = horizon.query(&arguments).await?;
             let pin = async {
-                #[derive(Deserialize)]
-                struct Created {
-                    id: String,
-                }
-                let id = parse::<Created>(&created)?.id;
+                let id = parse::<Created>(&made)?.id;
                 if id.is_empty() {
                     return Err("Horizon returned no instance ID.".to_owned());
                 }
@@ -277,6 +298,7 @@ async fn respond(
                      Change its version from the instance menu. {error}"
                 )
             })?;
+            return Ok(created(&made));
         },
         Request::ImportBuild { .. } => {
             #[derive(Deserialize)]
@@ -286,14 +308,8 @@ async fn respond(
             let imported = parse::<Imported>(&horizon.query(&arguments).await?)?;
             return Ok(Response::Imported(imported.imported));
         },
-        Request::CopyInstance { .. } => {
-            #[derive(Deserialize)]
-            struct Copy {
-                id: String,
-                home: std::path::PathBuf,
-            }
-            let Copy { id, home } = parse(&horizon.query(&arguments).await?)?;
-            return Ok(Response::Created { id, home });
+        Request::CreateInstance { version: None, .. } | Request::CopyInstance { .. } => {
+            return Ok(created(&horizon.query(&arguments).await?));
         },
         Request::LaunchSettings { id, home } => {
             return Ok(Response::LaunchSettings(horizon.launch_settings(id, home).await?));
@@ -346,7 +362,18 @@ async fn respond(
                 .map(Response::Link)
                 .ok_or_else(|| "The server didn’t give a link to its panel. Try again once it’s running.".into());
         },
-        Request::CreateServer { .. } => _ = horizon.with_setup("Creating the server", &arguments).await?,
+        Request::CreateServer { .. } => {
+            let said = horizon.with_setup("Creating the server", &arguments).await?;
+            // After what it said about getting there
+            let answer = said.find('{').map_or("", |start| &said[start..]);
+            return Ok(match serde_json::from_str::<CreatedServer>(answer) {
+                Ok(CreatedServer { dir }) => Response::Created {
+                    id: dir.to_string_lossy().into_owned(),
+                    home: dir,
+                },
+                Err(_) => Response::Done,
+            });
+        },
         Request::Manage { action, .. } => {
             let title = match action {
                 ServerAction::Start => "Starting the server",
@@ -471,6 +498,7 @@ mod tests {
         assert_eq!(
             args(&create(true)).unwrap(),
             [
+                "--json",
                 "servers",
                 "create",
                 "--name=--offline",

@@ -98,14 +98,14 @@ impl Page for ServersPage {
 impl Render for ServersPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = InterfaceConfig::get(cx).servers_view_mode;
-        let background = || InstanceList::creation_background(&self.server_table, px(0.));
+        let background = InstanceList::creation_background(&self.server_table, px(0.), cx);
         if self.server_table.read(cx).delegate().show_empty_state(cx) {
             return div()
                 .relative()
                 .w_full()
                 .min_h_full()
                 .flex_shrink_0()
-                .child(background())
+                .child(background)
                 .child(render_empty_state(cx))
                 .into_any_element();
         }
@@ -120,7 +120,7 @@ impl Render for ServersPage {
                     .min_h_full()
                     .flex_shrink_0()
                     .p_4()
-                    .child(background())
+                    .child(background)
                     .child(cards)
                     .into_any_element()
             },

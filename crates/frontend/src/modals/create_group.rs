@@ -7,9 +7,12 @@ use gpui_component::{
     input::{Input, InputState},
     notification::NotificationType,
 };
-use schema::game::InstanceKind;
 
-use crate::{entity::instance::InstanceEntries, interface_config::InterfaceConfig};
+use crate::{
+    component::instance_groups::group_names,
+    entity::DataEntities,
+    interface_config::{GroupsOf, InterfaceConfig},
+};
 
 pub(super) fn validate<'a>(input: &'a str, existing: &[SharedString]) -> Result<&'a str, &'static str> {
     let name = input.trim();
@@ -22,7 +25,7 @@ pub(super) fn validate<'a>(input: &'a str, existing: &[SharedString]) -> Result<
     Ok(name)
 }
 
-pub fn open(kind: InstanceKind, instances: Entity<InstanceEntries>, window: &mut Window, cx: &mut App) {
+pub fn open(of: GroupsOf, data: DataEntities, window: &mut Window, cx: &mut App) {
     let input = cx.new(|cx| InputState::new(window, cx).placeholder(t::instance::group::name()));
     let focus = input.clone();
     window.open_dialog(cx, move |dialog, _, _| {
@@ -41,21 +44,21 @@ pub fn open(kind: InstanceKind, instances: Entity<InstanceEntries>, window: &mut
                     .on_click(|_, window, cx| window.dispatch_action(Box::new(Confirm { secondary: false }), cx)),
             );
         let input = input.clone();
-        let instances = instances.clone();
+        let data = data.clone();
         dialog
             .title(t::instance::group::new())
             .child(Input::new(&input))
             .footer(buttons)
             .on_ok(move |_, window, cx| {
                 let value = input.read(cx).value();
-                let name = match validate(&value, &instances.read(cx).group_names(kind, cx)) {
+                let name = match validate(&value, &group_names(of, &data, cx)) {
                     Ok(name) => name,
                     Err(message) => {
                         window.push_notification((NotificationType::Error, message), cx);
                         return false;
                     },
                 };
-                InterfaceConfig::get_mut(cx).save_group(kind, name.to_owned().into());
+                InterfaceConfig::get_mut(cx).save_group(of, name.to_owned().into());
                 window.refresh();
                 true
             })

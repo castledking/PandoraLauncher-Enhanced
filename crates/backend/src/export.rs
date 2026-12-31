@@ -161,6 +161,10 @@ pub async fn export_instance(
         ExportFormat::Curseforge => export_curseforge_pack(&backend, &instance, &options, &output, &modal_action).await,
     };
 
+    finish(result, &modal_action);
+}
+
+fn finish(result: Result<(), ExportError>, modal_action: &ModalAction) {
     if let Err(error) = result {
         match error {
             ExportError::Cancelled => modal_action.clear_trackers(),
@@ -168,6 +172,31 @@ pub async fn export_instance(
         }
     }
     modal_action.set_finished();
+}
+
+/// Exports a Horizon instance, which has its folders laid out as in `.minecraft`.
+pub async fn export_horizon(
+    backend: Arc<BackendState>,
+    home: PathBuf,
+    options: ExportOptions,
+    output: PathBuf,
+    modal_action: ModalAction,
+) {
+    if !home.is_absolute() || !home.is_dir() {
+        return modal_action.set_finished_with_error("Unable to export instance, its folder is missing".into());
+    }
+    let home: Arc<Path> = home.into();
+    let instance = ExportInstanceData {
+        root_path: home.clone(),
+        dot_minecraft_path: home,
+        configuration: InstanceConfiguration::new(Ustr::from("26.3"), Loader::Vanilla),
+        // Nothing of Horizon's is synced
+        sync_targets: Default::default(),
+    };
+    finish(
+        export_instance_zip(&backend, &instance, &options, &output, &modal_action).await,
+        &modal_action,
+    );
 }
 
 async fn export_instance_zip(
@@ -351,7 +380,7 @@ fn collect_files(
             continue;
         }
 
-        if should_skip(&rel, rel_to_dot_minecraft.as_ref(), options) {
+        if should_skip(&rel, rel_to_dot_minecraft.as_ref(), options, root == dot_minecraft_path) {
             continue;
         }
 
@@ -427,7 +456,12 @@ static IGNORED_FILES: Lazy<FxHashSet<&'static str>> = Lazy::new(|| {
     set
 });
 
-fn should_skip(rel: &SafePath, rel_to_dot_minecraft: Option<&SafePath>, options: &ExportOptions) -> bool {
+fn should_skip(
+    rel: &SafePath,
+    rel_to_dot_minecraft: Option<&SafePath>,
+    options: &ExportOptions,
+    is_horizon: bool,
+) -> bool {
     // Exclude log artifacts regardless of where they are in the instance.
     if !options.include_logs {
         if let Some(file_name) = rel.file_name() {
@@ -460,7 +494,7 @@ fn should_skip(rel: &SafePath, rel_to_dot_minecraft: Option<&SafePath>, options:
 
     match name {
         "logs" | "crash-reports" => !options.include_logs,
-        ".cache" | "downloads" | ".fabric" => !options.include_cache,
+        ".cache" | "downloads" | ".fabric" | ".horizon-cache" => !options.include_cache,
         "saves" => !options.include_saves,
         "mods" => !options.include_mods,
         "resourcepacks" => !options.include_resourcepacks,
@@ -468,9 +502,24 @@ fn should_skip(rel: &SafePath, rel_to_dot_minecraft: Option<&SafePath>, options:
         "config" => !options.include_configs,
         "screenshots" => !options.include_screenshots,
         "backups" => !options.include_backups,
-        _ => false,
+        // Horizon's, and not in the folder of a Minecraft instance
+        "cache" => is_horizon && !options.include_cache,
+        // Skyline sorts Java mods into folders such as `mods-java-fabric-1.21.1`
+        name if is_horizon && (name == "horizon-mods" || name.starts_with("mods-")) => !options.include_mods,
+        name => is_horizon && HORIZON_PRIVATE.contains(&name),
     }
 }
+
+/// What Horizon keeps about the player and the computer, which isn't the instance's to give away.
+const HORIZON_PRIVATE: [&str; 7] = [
+    "telemetry",
+    "horizon-player.txt",
+    "cosmetics-owned.txt",
+    "command_history.txt",
+    ".last-used",
+    ".mod-browser.lock",
+    ".usercache.json.lock",
+];
 
 fn is_export_junk(rel: &SafePath) -> bool {
     let Some(file_name) = rel.file_name() else {

@@ -2,7 +2,7 @@
 //! arguments and the requirement to check the wrapper live in Pandora.
 use std::{collections::BTreeMap, path::Path};
 
-use bridge::horizon::{LaunchSettings, PlayOptions};
+use bridge::horizon::{LaunchHooks, LaunchSettings, PlayOptions};
 use serde::Deserialize;
 
 use super::{Horizon, instances, parse};
@@ -19,9 +19,27 @@ struct Profile {
     wrapper: String,
     pre_launch: String,
     post_exit: String,
+    // Older launchers don't have these
+    #[serde(default)]
+    gamemode: bool,
+    #[serde(default)]
+    mangohud: bool,
+    #[serde(default)]
+    dedicated_gpu: bool,
+    #[serde(default)]
+    found: Found,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Found {
+    gamemode: bool,
+    mangohud: bool,
 }
 
 const MARKER: &str = " --horizon-sandbox vars:";
+/// Among the names of the variables, which can't have the mark in them.
+const NO_NETWORK: &str = "!network";
 
 impl Profile {
     fn original_wrapper(&self) -> Option<&str> {
@@ -32,6 +50,14 @@ impl Profile {
         Some(tail.split_once(' ').map_or("", |(_, rest)| rest))
     }
 
+    fn no_network(&self) -> bool {
+        self.original_wrapper().is_some()
+            && self.wrapper.split_once(MARKER).is_some_and(|(_, tail)| {
+                let names = tail.split(' ').next().unwrap_or_default();
+                names.split(',').any(|name| name == NO_NETWORK)
+            })
+    }
+
     fn settings(&self) -> Result<LaunchSettings, String> {
         if self.env.values().any(|v| v.contains(['\n', '\r'])) {
             return Err("Edit multiline variables in Horizon Launcher.".into());
@@ -39,23 +65,41 @@ impl Profile {
         Ok(LaunchSettings {
             environment: self.env.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n"),
             sandbox: self.original_wrapper().is_some(),
+            no_network: self.no_network(),
+            hooks: self.hooks(),
+            has_gamemode: self.found.gamemode,
+            has_mangohud: self.found.mangohud,
         })
     }
 
-    fn wrapped(&self, vars: &BTreeMap<String, String>) -> Result<String, String> {
+    fn hooks(&self) -> LaunchHooks {
+        LaunchHooks {
+            pre_launch: self.pre_launch.clone(),
+            wrapper: self.original_wrapper().unwrap_or(&self.wrapper).to_owned(),
+            post_exit: self.post_exit.clone(),
+            gamemode: self.gamemode,
+            mangohud: self.mangohud,
+            dedicated_gpu: self.dedicated_gpu,
+        }
+    }
+
+    fn wrapped(vars: &BTreeMap<String, String>, no_network: bool, hooks: &LaunchHooks) -> Result<String, String> {
         if !cfg!(target_os = "linux") || !command::linux_sandbox_available() {
             return Err("Sandbox unavailable. On Linux install bubblewrap and xdg-dbus-proxy, or use a kernel with Landlock inside Flatpak.".into());
         }
-        if !self.pre_launch.is_empty() || !self.post_exit.is_empty() {
-            return Err("Remove the external pre-launch and post-exit commands in Horizon before sandboxing.".into());
+        if !hooks.pre_launch.is_empty() || !hooks.post_exit.is_empty() {
+            return Err(
+                "The pre-launch and post-exit commands run outside the sandbox. Turn them off to use it.".into()
+            );
         }
         let exe = bridge::launcher::current()
             .executable
             .to_str()
             .filter(|p| p.starts_with('/') && !p.contains(['\'', '\n']))
             .ok_or("Pandora’s path cannot be represented in a Horizon wrapper.")?;
-        let original = self.original_wrapper().unwrap_or(&self.wrapper);
-        let keys = vars.keys().cloned().collect::<Vec<_>>().join(",");
+        let original = hooks.wrapper.trim();
+        let names = vars.keys().map(String::as_str).chain(no_network.then_some(NO_NETWORK));
+        let keys = names.collect::<Vec<_>>().join(",");
         Ok(format!("'{exe}'{MARKER}{keys} {original}").trim_end().to_string())
     }
 }
@@ -117,12 +161,13 @@ impl Horizon {
         previous: &LaunchSettings,
         environment: &str,
         options: &PlayOptions,
+        hooks: &LaunchHooks,
     ) -> Result<(), String> {
         game_args(&options.arguments)?;
         let vars = variables(environment)?;
         let profile = self.profile(id, home).await?;
         if profile.settings()? != *previous {
-            return Err("Launch settings changed. Reopen the dialog before saving.".into());
+            return Err("Launch settings changed. Reopen the settings before saving.".into());
         }
         let mut args = vec!["--json".to_owned(), "instance".into(), "launch".into()];
         if vars != profile.env {
@@ -135,19 +180,36 @@ impl Horizon {
                         .into(),
                 );
             }
-            profile.wrapped(&vars)?
+            Profile::wrapped(&vars, options.no_network, hooks)?
         } else {
-            profile.original_wrapper().unwrap_or(&profile.wrapper).to_owned()
+            hooks.wrapper.trim().to_owned()
         };
         if wrapper != profile.wrapper {
             args.push(format!("--wrapper={wrapper}"));
+        }
+        for (name, before, now) in [
+            ("pre-launch", &profile.pre_launch, &hooks.pre_launch),
+            ("post-exit", &profile.post_exit, &hooks.post_exit),
+        ] {
+            if before != now.trim() {
+                args.push(format!("--{name}={}", now.trim()));
+            }
+        }
+        for (name, before, now) in [
+            ("gamemode", profile.gamemode, hooks.gamemode),
+            ("mangohud", profile.mangohud, hooks.mangohud),
+            ("dedicated-gpu", profile.dedicated_gpu, hooks.dedicated_gpu),
+        ] {
+            if before != now {
+                args.push(format!("--{name}={}", if now { "on" } else { "off" }));
+            }
         }
         if args.len() > 3 {
             args.extend(["--".into(), id.into()]);
             let saved: Profile = parse(&self.query(&args).await?)?;
             if saved.instance != id || saved.env != vars || saved.wrapper != wrapper {
                 return Err(
-                    "Horizon did not save the requested launch settings. Reopen the dialog to check them.".into()
+                    "Horizon did not save the requested launch settings. Reopen the settings to check them.".into()
                 );
             }
         }
@@ -156,8 +218,9 @@ impl Horizon {
 
     pub(super) async fn check_sandbox(&self, id: &str, home: &Path) -> Result<(), String> {
         let profile = self.profile(id, home).await?;
-        if id == "horizon" || profile.wrapper != profile.wrapped(&profile.env)? {
-            return Err("The sandbox wrapper changed. Save Launch options again before playing.".into());
+        if id == "horizon" || profile.wrapper != Profile::wrapped(&profile.env, profile.no_network(), &profile.hooks())?
+        {
+            return Err("The sandbox wrapper changed. Save the instance’s settings again before playing.".into());
         }
         Ok(())
     }
@@ -205,6 +268,10 @@ mod tests {
             pre_launch: String::new(),
             post_exit: String::new(),
             wrapper: "'/my files/pandora' --horizon-sandbox vars:A,B nice -n 5".into(),
+            gamemode: false,
+            mangohud: false,
+            dedicated_gpu: false,
+            found: Default::default(),
         };
         assert_eq!(profile.original_wrapper(), Some("nice -n 5"));
         profile.wrapper = "'/app/bin/pandora_launcher' --horizon-sandbox vars:".into();

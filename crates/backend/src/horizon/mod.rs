@@ -71,6 +71,9 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
             ])
         },
         Request::RenameInstance { id, name } => owned(&["instance", "rename", "--", id, name]),
+        Request::CopyInstance { id, name } => {
+            owned(&["--json", "instance", "create", &format!("--copy={id}"), "--", name])
+        },
         Request::DeleteInstance { id, .. } => owned(&["instance", "delete", "--", id]),
         Request::Play {
             instance,
@@ -122,6 +125,17 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
         Request::ForgetServer(dir) => owned(&["servers", "forget", folder(dir)?]),
         Request::Panel(dir) => owned(&["servers", "run", folder(dir)?, "--", "panel"]),
         Request::Installed(instance) => owned(&["--json", "mods", "list", &format!("--instance={instance}")]),
+        Request::RemoveContent { instance, project } => {
+            owned(&["mods", "remove", &format!("--instance={instance}"), "--", project])
+        },
+        Request::SetModEnabled {
+            instance,
+            project,
+            enabled,
+        } => {
+            let switch = if *enabled { "enable" } else { "disable" };
+            owned(&["mods", switch, &format!("--instance={instance}"), "--", project])
+        },
         Request::Review {
             instance,
             kind,
@@ -272,6 +286,15 @@ async fn respond(
             let imported = parse::<Imported>(&horizon.query(&arguments).await?)?;
             return Ok(Response::Imported(imported.imported));
         },
+        Request::CopyInstance { .. } => {
+            #[derive(Deserialize)]
+            struct Copy {
+                id: String,
+                home: std::path::PathBuf,
+            }
+            let Copy { id, home } = parse(&horizon.query(&arguments).await?)?;
+            return Ok(Response::Created { id, home });
+        },
         Request::LaunchSettings { id, home } => {
             return Ok(Response::LaunchSettings(horizon.launch_settings(id, home).await?));
         },
@@ -281,8 +304,9 @@ async fn respond(
             previous,
             environment,
             options,
+            hooks,
         } => {
-            horizon.save_launch_settings(id, home, previous, environment, options).await?;
+            horizon.save_launch_settings(id, home, previous, environment, options, hooks).await?;
         },
         Request::Play {
             instance,
@@ -298,6 +322,7 @@ async fn respond(
             return Ok(Response::Instances {
                 entries: instances(&horizon.query(&arguments).await?)?,
                 versions: versions(&horizon).await,
+                skyline: skyline::is_skyline(&horizon.path),
             });
         },
         Request::Servers => return Ok(Response::Servers(parse(&horizon.query(&arguments).await?)?)),

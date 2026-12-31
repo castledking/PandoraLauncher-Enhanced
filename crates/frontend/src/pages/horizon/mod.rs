@@ -4,7 +4,7 @@ pub mod discover;
 pub mod instance;
 mod launcher;
 pub mod list;
-mod options;
+mod runtime;
 
 use gpui::{prelude::*, *};
 use gpui_component::{

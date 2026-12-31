@@ -1,6 +1,6 @@
 //! Skyline also installs a system shim that execs /opt/skyline. Inside Flatpak
 //! select the equivalent user wrapper, even for a previously saved portal path.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bridge::modal_action::ModalAction;
 
@@ -17,6 +17,14 @@ pub fn skyline_launcher(chosen: Option<PathBuf>) -> Option<PathBuf> {
         return Some(home.join("skyline"));
     }
     chosen
+}
+
+/// Whether starting this launcher opens Skyline: its own wrapper, or the one its installer puts
+/// where any Horizon launcher would be found.
+pub(super) fn is_skyline(launcher: &Path) -> bool {
+    launcher.ends_with("skyline")
+        || std::fs::metadata(launcher).is_ok_and(|m| m.is_file() && m.len() < 4096)
+            && std::fs::read_to_string(launcher).is_ok_and(|text| text.contains("# Starts the Skyline launcher"))
 }
 
 fn is_system_shim(text: &str) -> bool {

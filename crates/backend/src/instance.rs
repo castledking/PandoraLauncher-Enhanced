@@ -866,7 +866,7 @@ impl Instance {
         .boxed()
     }
 
-    fn load_content_all(
+    pub(crate) fn load_content_all(
         folder: &Path,
         content_folder: ContentFolder,
         mod_metadata_manager: Arc<ModMetadataManager>,

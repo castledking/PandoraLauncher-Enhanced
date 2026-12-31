@@ -358,6 +358,11 @@ impl BackendState {
                 }),
                 dot_minecraft: dot_minecraft_dir.into(),
             })
+        } else if let InstallTarget::Folder(home) = &content.target {
+            Some(InstanceContentDirectories {
+                content_folders: EnumMap::from_fn(|folder: ContentFolder| home.join(folder.folder_name()).into()),
+                dot_minecraft: home.clone(),
+            })
         } else {
             None
         };

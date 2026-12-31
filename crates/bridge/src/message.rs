@@ -120,6 +120,13 @@ pub enum MessageToBackend {
         output: PathBuf,
         modal_action: ModalAction,
     },
+    /// The same for a Horizon instance, which is known by its folder. Always a zip.
+    ExportHorizon {
+        home: PathBuf,
+        options: ExportOptions,
+        output: PathBuf,
+        modal_action: ModalAction,
+    },
     RenameInstance {
         id: InstanceID,
         name: Ustr,
@@ -773,6 +780,11 @@ pub enum MessageToBackend {
     SetProxyPassword {
         password: String,
     },
+    CreateHorizonShortcut {
+        id: String,
+        name: String,
+        path: PathBuf,
+    },
     CreateInstanceShortcut {
         id: InstanceID,
         path: PathBuf,
@@ -983,6 +995,10 @@ pub enum MessageToFrontend {
     OpenOrFocusMainWindow,
     ManualCurseforgeDownloadsRequired {
         request: ManualCurseforgeDownloadRequest,
+    },
+    /// Plays a Horizon instance, by its ID, once its launcher has said which there are.
+    PlayHorizon {
+        id: String,
     },
     OpenUrl {
         url: Arc<str>,

@@ -374,6 +374,13 @@ impl Processor {
             MessageToFrontend::OpenUrl { url } => {
                 cx.open_url(&url);
             },
+            MessageToFrontend::PlayHorizon { .. } => {
+                self.with_main_window(message, cx, |this, message, window, cx| {
+                    if let MessageToFrontend::PlayHorizon { id } = message {
+                        crate::entity::horizon::play_once_known(&this.data, id, window, cx);
+                    }
+                });
+            },
             MessageToFrontend::RevealInstalledContent { .. } => {
                 self.with_main_window(message, cx, |this, message, window, cx| {
                     let MessageToFrontend::RevealInstalledContent {

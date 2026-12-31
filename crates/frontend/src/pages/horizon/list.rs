@@ -4,6 +4,7 @@ use std::{path::Path, time::Duration};
 use bridge::{
     horizon::{Instance, Request, Response, Server, ServerAction},
     instance::InstanceStatus,
+    message::MessageToBackend,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -366,6 +367,58 @@ fn rename(instance: &Instance, data: &DataEntities, window: &mut Window, cx: &mu
     });
 }
 
+pub(super) fn duplicate(instance: &Instance, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    let (id, home) = (instance.id.clone(), instance.home.clone());
+    let data = data.clone();
+    let suggested = t::instance::duplicate::copy_of(&instance.name).into();
+    let title = t::instance::duplicate::title();
+    let confirm = t::instance::duplicate::action();
+    crate::modals::rename_instance::open_name_dialog(title, confirm, suggested, window, cx, move |name, window, cx| {
+        if name.is_empty() {
+            return Err(t::horizon::instances::name_empty());
+        }
+        let request = Request::CopyInstance {
+            id: id.clone(),
+            name: name.to_owned(),
+        };
+        let home = home.clone();
+        let error = t::instance::duplicate::error();
+        horizon::change(&data, request, error, true, window, cx, move |answer, _, cx| {
+            // What Pandora keeps of its settings goes along
+            if let Response::Created { home: copy, .. } = answer {
+                let saved = &mut InterfaceConfig::get_mut(cx).workspace.horizon_play;
+                if let Some(options) = saved.get(&home).cloned() {
+                    saved.insert(copy, options);
+                }
+            }
+        });
+        Ok(())
+    });
+}
+
+/// Asks where a shortcut that plays an instance goes.
+pub(super) fn create_shortcut(instance: &Instance, data: &DataEntities, cx: &mut App) {
+    let user_dirs = directories::UserDirs::new();
+    let desktop = user_dirs.as_ref().and_then(directories::UserDirs::desktop_dir);
+    let extension = if cfg!(target_os = "windows") {
+        "lnk"
+    } else if cfg!(target_os = "macos") {
+        "app"
+    } else {
+        "desktop"
+    };
+    let suggested = format!("{}.{extension}", instance.name);
+    let receiver = cx.prompt_for_new_path(desktop.unwrap_or(std::path::Path::new(".")), Some(&suggested));
+    let backend = data.backend_handle.clone();
+    let (id, name) = (instance.id.clone(), instance.name.clone());
+    cx.spawn(async move |_| {
+        if let Ok(Ok(Some(path))) = receiver.await {
+            backend.send(MessageToBackend::CreateHorizonShortcut { id, name, path });
+        }
+    })
+    .detach();
+}
+
 fn manage(server: &Server, action: ServerAction, data: &DataEntities, window: &mut Window, cx: &mut App) {
     let request = Request::Manage {
         dir: server.dir.clone(),
@@ -480,16 +533,10 @@ fn menu_items(menu: PopupMenu, item: &Item, data: &DataEntities, cx: &App) -> Po
                 let data = data.clone();
                 move |_, window, cx| rename(&instance, &data, window, cx)
             }))
-            .item(
-                PopupMenuItem::new(t::horizon::launch_options())
-                    .icon(PandoraIcon::Settings2)
-                    .disabled(status != InstanceStatus::NotRunning)
-                    .on_click({
-                        let instance = instance.clone();
-                        let data = data.clone();
-                        move |_, window, cx| super::options::open(&data, &instance, window, cx)
-                    }),
-            )
+            .item(PopupMenuItem::new(t::horizon::launch_options()).icon(PandoraIcon::Settings2).on_click({
+                let id = instance.id.clone();
+                move |_, window, cx| super::instance::open_settings(&id, window, cx)
+            }))
             .when(instance.takes_content() && !data.horizon.read(cx).versions.is_empty(), |menu| {
                 let instance = instance.clone();
                 let data = data.clone();
@@ -610,7 +657,7 @@ fn delete_button_for(index: usize, item: &Item, data: &DataEntities, cx: &App) -
     }))
 }
 
-fn open_remove_dialog(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
+pub(super) fn open_remove_dialog(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
     let (title, description, label) = match item {
         Item::Instance(instance) => (
             t::instance::delete_dialog::title(&instance.name),

@@ -110,7 +110,7 @@ pub enum ContentType {
 }
 
 impl ContentType {
-    fn content_folder(self) -> ContentFolder {
+    pub fn content_folder(self) -> ContentFolder {
         match self {
             ContentType::Mods => ContentFolder::Mods,
             ContentType::ResourcePacks => ContentFolder::ResourcePacks,
@@ -120,7 +120,7 @@ impl ContentType {
         }
     }
 
-    fn title(self) -> &'static str {
+    pub fn title(self) -> &'static str {
         match self {
             ContentType::Mods => t::instance::content::mods(),
             ContentType::ResourcePacks => t::instance::content::resourcepacks(),
@@ -130,7 +130,7 @@ impl ContentType {
         }
     }
 
-    fn install_select(self) -> &'static str {
+    pub fn install_select(self) -> &'static str {
         match self {
             ContentType::Mods => t::instance::content::install::select_mods(),
             ContentType::ResourcePacks => t::instance::content::install::select_resourcepacks(),
@@ -179,7 +179,7 @@ impl ContentType {
         }
     }
 
-    fn sort_key(self, config: &InterfaceConfig) -> InstanceContentSortKey {
+    pub fn sort_key(self, config: &InterfaceConfig) -> InstanceContentSortKey {
         match self {
             ContentType::Mods => config.instance_mods_sort_key,
             ContentType::ResourcePacks => config.instance_resourcepacks_sort_key,
@@ -189,7 +189,7 @@ impl ContentType {
         }
     }
 
-    fn sort_enabled_first(self, config: &InterfaceConfig) -> bool {
+    pub fn sort_enabled_first(self, config: &InterfaceConfig) -> bool {
         match self {
             ContentType::Mods => config.instance_mods_sort_enabled_first,
             ContentType::ResourcePacks => config.instance_resourcepacks_sort_enabled_first,
@@ -199,7 +199,7 @@ impl ContentType {
         }
     }
 
-    fn set_sort_key(self, config: &mut InterfaceConfig, value: InstanceContentSortKey) {
+    pub fn set_sort_key(self, config: &mut InterfaceConfig, value: InstanceContentSortKey) {
         match self {
             ContentType::Mods => config.instance_mods_sort_key = value,
             ContentType::ResourcePacks => config.instance_resourcepacks_sort_key = value,
@@ -209,7 +209,7 @@ impl ContentType {
         }
     }
 
-    fn set_sort_enabled_first(self, config: &mut InterfaceConfig, value: bool) {
+    pub fn set_sort_enabled_first(self, config: &mut InterfaceConfig, value: bool) {
         match self {
             ContentType::Mods => config.instance_mods_sort_enabled_first = value,
             ContentType::ResourcePacks => config.instance_resourcepacks_sort_enabled_first = value,
@@ -221,6 +221,134 @@ impl ContentType {
 
     fn display(self, config: &InterfaceConfig) -> ContentListDisplay {
         config.content_list_display(self.content_folder())
+    }
+}
+
+/// Told when how a list is shown has changed, to paint it again.
+pub type Changed = std::rc::Rc<dyn Fn(&mut App)>;
+
+/// How a list of content is shown, which Horizon's instances have the same choices for.
+impl ContentType {
+    pub fn sort_dropdown(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<SelectState<NamedDropdown<InstanceContentSortKey>>> {
+        let sort_key = self.saved_sort_key(cx);
+        let items: Vec<_> = self
+            .valid_sort_modes()
+            .iter()
+            .map(|key| NamedDropdownItem {
+                name: key.name(),
+                item: *key,
+            })
+            .collect();
+        let row = items.iter().position(|v| v.item == sort_key).unwrap_or(0);
+        cx.new(|cx| SelectState::new(NamedDropdown::new(items), Some(IndexPath::new(row)), window, cx))
+    }
+
+    /// What it was last sorted by, as far as this kind can be.
+    pub fn saved_sort_key(self, cx: &App) -> InstanceContentSortKey {
+        let sort_key = self.sort_key(InterfaceConfig::get(cx));
+        let valid = self.valid_sort_modes();
+        if valid.contains(&sort_key) { sort_key } else { valid[0] }
+    }
+
+    /// Two buttons that show or hide the rows' highlight colours and their category names.
+    pub fn label_toggles(self, changed: Changed, cx: &App) -> impl IntoElement + use<> {
+        let display = self.display(InterfaceConfig::get(cx));
+        let colors = display.show_label_colors;
+        let names = display.show_label_names;
+        h_flex()
+            .gap_1()
+            .child(
+                Button::new("label_colors")
+                    .outline()
+                    .small()
+                    .icon(PandoraIcon::Palette)
+                    .selected(colors)
+                    .toggled(colors)
+                    .tooltip(if colors {
+                        t::instance::content::view::hide_label_colors()
+                    } else {
+                        t::instance::content::view::show_label_colors()
+                    })
+                    .on_click({
+                        let changed = changed.clone();
+                        move |_, _, cx| {
+                            self.update_display(
+                                |display| display.show_label_colors = !display.show_label_colors,
+                                &changed,
+                                cx,
+                            )
+                        }
+                    }),
+            )
+            .child(
+                Button::new("label_names")
+                    .outline()
+                    .small()
+                    .icon(PandoraIcon::Tags)
+                    .selected(names)
+                    .toggled(names)
+                    .tooltip(if names {
+                        t::instance::content::view::hide_label_names()
+                    } else {
+                        t::instance::content::view::show_label_names()
+                    })
+                    .on_click({
+                        let changed = changed.clone();
+                        move |_, _, cx| {
+                            self.update_display(
+                                |display| display.show_label_names = !display.show_label_names,
+                                &changed,
+                                cx,
+                            )
+                        }
+                    }),
+            )
+    }
+
+    /// The View menu: standard or compact rows, and whether standard rows show icons.
+    pub fn view_menu(self, changed: Changed, cx: &App) -> impl IntoElement + use<> {
+        let display = self.display(InterfaceConfig::get(cx));
+
+        Button::new("view_mode")
+            .outline()
+            .small()
+            .label(format!("{}{}", t::instance::content::view::prefix(), display.view_mode.name()))
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let display = self.display(InterfaceConfig::get(cx));
+
+                let menu = ContentListViewMode::iter().fold(menu, |menu, view_mode| {
+                    let changed = changed.clone();
+                    menu.item(PopupMenuItem::new(view_mode.name()).checked(display.view_mode == view_mode).on_click(
+                        move |_, _, cx| self.update_display(|display| display.view_mode = view_mode, &changed, cx),
+                    ))
+                });
+
+                // Compact rows never have icons, so the choice only applies to standard rows
+                let show_icons_label = if display.is_compact() {
+                    t::instance::content::view::icons_hidden_in_compact()
+                } else {
+                    t::instance::content::view::show_icons()
+                };
+                let changed = changed.clone();
+                menu.separator().item(
+                    PopupMenuItem::new(show_icons_label)
+                        .checked(display.show_icons)
+                        .disabled(display.is_compact())
+                        .on_click(move |_, _, cx| {
+                            self.update_display(|display| display.show_icons = !display.show_icons, &changed, cx);
+                        }),
+                )
+            })
+    }
+
+    fn update_display(self, update: impl FnOnce(&mut ContentListDisplay), changed: &Changed, cx: &mut App) {
+        update(InterfaceConfig::get_mut(cx).content_list_display_mut(self.content_folder()));
+        changed(cx);
     }
 }
 
@@ -250,13 +378,8 @@ impl InstanceContentSubpage {
             (content_folder != ContentFolder::Mods).then(|| instance.content[ContentFolder::Mods].clone());
 
         let config = InterfaceConfig::get(cx);
-        let mut sort_key = content_type.sort_key(config);
         let enabled_first = content_type.sort_enabled_first(config);
-
-        let valid_sort_modes = content_type.valid_sort_modes();
-        if !valid_sort_modes.contains(&sort_key) {
-            sort_key = valid_sort_modes[0];
-        }
+        let sort_key = content_type.saved_sort_key(cx);
 
         let updating = Arc::new(Mutex::new(FxHashSet::default()));
         let mut content_list_delegate = ContentListDelegate::new(
@@ -277,18 +400,7 @@ impl InstanceContentSubpage {
             (false, 0)
         };
 
-        let sort_dropdown = cx.new(|cx| {
-            let items = valid_sort_modes
-                .iter()
-                .map(|key| NamedDropdownItem {
-                    name: key.name(),
-                    item: *key,
-                })
-                .collect::<Vec<_>>();
-
-            let row = items.iter().position(|v| v.item == sort_key).unwrap_or(0);
-            SelectState::new(NamedDropdown::new(items), Some(IndexPath::new(row)), window, cx)
-        });
+        let sort_dropdown = content_type.sort_dropdown(window, cx);
 
         let content_list =
             cx.new(move |cx| ListState::new(content_list_delegate, window, cx).selectable(false).searchable(true));
@@ -559,16 +671,25 @@ impl Render for InstanceContentSubpage {
                 )
             });
 
+        let display_changed: Changed = {
+            let page = cx.weak_entity();
+            std::rc::Rc::new(move |cx| {
+                _ = page.update(cx, |page, cx| {
+                    page.content_list.update(cx, |_, cx| cx.notify());
+                    cx.notify();
+                });
+            })
+        };
         let filter_bar_controls = h_flex()
             .cursor_default()
             .block_mouse_except_scroll()
             .gap_3()
             .items_center()
-            .child(self.render_label_toggles(cx))
+            .child(self.content_type.label_toggles(display_changed.clone(), cx))
             .child(
                 div().child(Select::new(&self.sort_dropdown).small().title_prefix(t::instance::content::sort_prefix())),
             )
-            .child(div().child(self.render_view_menu(cx)))
+            .child(div().child(self.content_type.view_menu(display_changed, cx)))
             .child(
                 h_flex()
                     .gap_1()
@@ -707,92 +828,6 @@ impl Render for InstanceContentSubpage {
 }
 
 impl InstanceContentSubpage {
-    /// Two buttons that show or hide the rows' highlight colours and their category names.
-    fn render_label_toggles(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let display = self.content_type.display(InterfaceConfig::get(cx));
-        let colors = display.show_label_colors;
-        let names = display.show_label_names;
-        h_flex()
-            .gap_1()
-            .child(
-                Button::new("label_colors")
-                    .outline()
-                    .small()
-                    .icon(PandoraIcon::Palette)
-                    .selected(colors)
-                    .toggled(colors)
-                    .tooltip(if colors {
-                        t::instance::content::view::hide_label_colors()
-                    } else {
-                        t::instance::content::view::show_label_colors()
-                    })
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.update_display(|display| display.show_label_colors = !display.show_label_colors, cx);
-                    })),
-            )
-            .child(
-                Button::new("label_names")
-                    .outline()
-                    .small()
-                    .icon(PandoraIcon::Tags)
-                    .selected(names)
-                    .toggled(names)
-                    .tooltip(if names {
-                        t::instance::content::view::hide_label_names()
-                    } else {
-                        t::instance::content::view::show_label_names()
-                    })
-                    .on_click(cx.listener(|page, _, _, cx| {
-                        page.update_display(|display| display.show_label_names = !display.show_label_names, cx);
-                    })),
-            )
-    }
-
-    /// The View menu: standard or compact rows, and whether standard rows show icons.
-    fn render_view_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let display = self.content_type.display(InterfaceConfig::get(cx));
-        let this = cx.entity();
-
-        Button::new("view_mode")
-            .outline()
-            .small()
-            .label(format!("{}{}", t::instance::content::view::prefix(), display.view_mode.name()))
-            .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
-                let display = this.read(cx).content_type.display(InterfaceConfig::get(cx));
-
-                let menu = ContentListViewMode::iter().fold(menu, |menu, view_mode| {
-                    menu.item(PopupMenuItem::new(view_mode.name()).checked(display.view_mode == view_mode).on_click(
-                        window.listener_for(&this, move |page, _, _, cx| {
-                            page.update_display(|display| display.view_mode = view_mode, cx);
-                        }),
-                    ))
-                });
-
-                // Compact rows never have icons, so the choice only applies to standard rows
-                let show_icons_label = if display.is_compact() {
-                    t::instance::content::view::icons_hidden_in_compact()
-                } else {
-                    t::instance::content::view::show_icons()
-                };
-                menu.separator().item(
-                    PopupMenuItem::new(show_icons_label)
-                        .checked(display.show_icons)
-                        .disabled(display.is_compact())
-                        .on_click(window.listener_for(&this, |page, _, _, cx| {
-                            page.update_display(|display| display.show_icons = !display.show_icons, cx);
-                        })),
-                )
-            })
-    }
-
-    fn update_display(&mut self, update: impl FnOnce(&mut ContentListDisplay), cx: &mut Context<Self>) {
-        let folder = self.content_type.content_folder();
-        update(InterfaceConfig::get_mut(cx).content_list_display_mut(folder));
-        self.content_list.update(cx, |_, cx| cx.notify());
-        cx.notify();
-    }
-
     /// Where the back button should lead after browsing for content: the server's page for a
     /// server, the instance's page otherwise.
     fn return_path(&self) -> [PageType; 2] {

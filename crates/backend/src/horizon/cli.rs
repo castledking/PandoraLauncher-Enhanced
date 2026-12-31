@@ -794,7 +794,7 @@ esac"#,
                 std::fs::write(dir.join("supports-versions"), "").unwrap();
             }
             let result = crate::horizon::run(Some(horizon.path), Request::Instances, context, horizon.action).await;
-            let Ok(Response::Instances { entries, versions }) = result else {
+            let Ok(Response::Instances { entries, versions, .. }) = result else {
                 panic!("expected instances")
             };
             assert_eq!(entries[0].id, "world");
@@ -892,9 +892,14 @@ esac
         let options = PlayOptions::default();
         let mut stale = settings.clone();
         stale.environment.clear();
-        assert!(horizon.save_launch_settings("a", home, &stale, "", &options).await.is_err());
+        assert!(
+            horizon
+                .save_launch_settings("a", home, &stale, "", &options, &settings.hooks)
+                .await
+                .is_err()
+        );
         horizon
-            .save_launch_settings("a", home, &settings, "A=one two\nB=0", &options)
+            .save_launch_settings("a", home, &settings, "A=one two\nB=0", &options, &settings.hooks)
             .await
             .unwrap();
         let calls = std::fs::read_to_string(dir.join("calls")).unwrap();

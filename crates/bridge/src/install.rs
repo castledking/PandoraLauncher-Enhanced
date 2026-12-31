@@ -1,4 +1,7 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use schema::{
     content::{ContentInstallReason, ContentSource},
@@ -15,6 +18,8 @@ use crate::{
 #[derive(Debug, Clone)]
 pub enum InstallTarget {
     Instance(InstanceID),
+    /// A game folder Pandora has no instance of its own for, such as one of Horizon's.
+    Folder(Arc<Path>),
     Library,
     NewInstance {
         loader_version: Option<Ustr>,

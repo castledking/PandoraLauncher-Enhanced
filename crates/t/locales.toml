@@ -7579,6 +7579,8 @@ en = "Close the game before changing its files."
 en = "This pack changed or is already updating. Reopen the version picker."
 [horizon.content.wrong_files]
 en = "Only .${extension: &str} files can be added here."
+[horizon.browse.runs_on]
+en = "Loader and version"
 [horizon.sign_in]
 en = "Sign in with Microsoft"
 [horizon.signed_in]

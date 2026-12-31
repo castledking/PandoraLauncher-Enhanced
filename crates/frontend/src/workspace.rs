@@ -72,7 +72,8 @@ impl DiscoverProvider {
         match game {
             GameId::Minecraft => &[Self::Modrinth, Self::CurseForge],
             GameId::Hytale => &[Self::CurseForge, Self::Modtale],
-            GameId::Horizon => &[Self::Horizon],
+            // The others are for Skyline, which runs Java mods
+            GameId::Horizon => &[Self::Horizon, Self::Modrinth, Self::CurseForge],
             GameId::Unsupported => &[],
         }
     }
@@ -176,6 +177,8 @@ pub struct WorkspaceNavigation {
     pub horizon_target: Option<String>,
     pub horizon_play: std::collections::BTreeMap<std::path::PathBuf, bridge::horizon::PlayOptions>,
     pub horizon_servers: std::collections::BTreeMap<std::path::PathBuf, bridge::horizon::ServerOptions>,
+    /// The loader and version whose mods are looked for when playing with Skyline.
+    pub skyline_mods: bridge::horizon::SkylineMods,
     /// Whether the launcher that's found by itself turned out to be Skyline's.
     pub found_skyline: bool,
 }
@@ -203,6 +206,7 @@ impl Default for WorkspaceNavigation {
             horizon_target: None,
             horizon_play: Default::default(),
             horizon_servers: Default::default(),
+            skyline_mods: Default::default(),
             found_skyline: false,
         }
     }
@@ -269,6 +273,9 @@ impl WorkspaceNavigation {
     }
 
     pub fn provider(&self, game: GameId) -> DiscoverProvider {
+        if game == GameId::Horizon && !self.skyline() {
+            return DiscoverProvider::Horizon;
+        }
         let providers = DiscoverProvider::for_game(game);
         let selected = self.game(game).discover_provider;
         if providers.contains(&selected) {

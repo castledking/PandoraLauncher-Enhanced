@@ -1679,7 +1679,7 @@ pub fn icon_for(str: &str) -> Option<&'static str> {
     }
 }
 
-fn categories_for(project_type: ModrinthProjectType) -> &'static [&'static str] {
+pub(crate) fn categories_for(project_type: ModrinthProjectType) -> &'static [&'static str] {
     match project_type {
         ModrinthProjectType::Mod => FILTER_MOD_CATEGORIES,
         ModrinthProjectType::Plugin => FILTER_PLUGIN_CATEGORIES,

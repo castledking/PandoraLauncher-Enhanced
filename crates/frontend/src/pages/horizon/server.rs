@@ -1,5 +1,5 @@
-//! A Horizon server's own page, with the tabs one of Minecraft's has: its console, logs, properties
-//! and settings. Horizon's launcher runs the server and keeps its settings.
+//! A Horizon server's own page, with the tabs one of Minecraft's has: its console, logs, mods,
+//! properties and settings. Horizon's launcher runs the server and keeps its settings.
 use std::{path::PathBuf, sync::Arc};
 
 use bridge::{
@@ -27,7 +27,7 @@ use crate::{
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
     pages::{
-        instance::logs_subpage::InstanceLogsSubpage,
+        instance::{content_subpage::ContentType, logs_subpage::InstanceLogsSubpage},
         page::Page,
         server::{
             console_subpage::ServerConsoleSubpage,
@@ -43,6 +43,7 @@ use crate::{
 };
 
 use super::{
+    instance::content::HorizonContentSubpage,
     list::{Item, SERVER_POLL, manage, open_remove_dialog, power_button, server_details},
     runtime::{self, RuntimeChanged, RuntimeSettings},
 };
@@ -58,6 +59,7 @@ const RESTART_ON_CRASH: &str = "engine.restart_on_crash";
 enum ServerTab {
     Console,
     Logs,
+    Content,
     Properties,
     Settings,
 }
@@ -129,6 +131,11 @@ impl HorizonServerPage {
                 let source = LogSource::Folder(Arc::from(self.dir.as_path()));
                 let backend = data.backend_handle.clone();
                 cx.new(|cx| InstanceLogsSubpage::new(source, backend, window, cx)).into()
+            },
+            ServerTab::Content => {
+                let place = server.place();
+                cx.new(|cx| HorizonContentSubpage::new(&place, ContentType::Mods, data, window, cx))
+                    .into()
             },
             ServerTab::Properties => cx.new(|cx| ServerPropertiesSubpage::new(of, window, cx)).into(),
             ServerTab::Settings => cx.new(|cx| ServerSettings::new(data, server, window, cx)).into(),
@@ -207,12 +214,16 @@ impl Render for HorizonServerPage {
         let Some(server) = self.server(cx) else {
             return super::not_connected(&self.data, cx).unwrap_or_else(|| div().into_any_element());
         };
+        // Horizon's own mods for servers aren't Pandora's to install
+        let java = self.data.horizon.read(cx).runs_java_mods(&server.id(), cx);
         let tabs = [
             (ServerTab::Console, t::server::tab::console(), PandoraIcon::SquareTerminal),
             (ServerTab::Logs, t::instance::logs::title(), PandoraIcon::Scroll),
+            (ServerTab::Content, t::instance::content::mods(), PandoraIcon::PackageOpen),
             (ServerTab::Properties, t::server::tab::properties(), PandoraIcon::SlidersVertical),
             (ServerTab::Settings, t::settings::title(), PandoraIcon::Settings),
         ];
+        let tabs: Vec<_> = tabs.into_iter().filter(|(tab, ..)| java || *tab != ServerTab::Content).collect();
         let subpage = match &self.subpage {
             Some((tab, subpage)) if *tab == self.tab => subpage.clone(),
             _ => {

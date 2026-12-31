@@ -1,7 +1,7 @@
 //! A Horizon instance's own page, opened from its card or row, with tabs a Minecraft instance has.
 //! What's in its folder is read and changed by Pandora itself. What Horizon's browser installed goes
 //! through its launcher.
-mod content;
+pub mod content;
 mod quickplay;
 mod settings;
 
@@ -11,7 +11,7 @@ use std::{
 };
 
 use bridge::{
-    horizon::{Instance, Kind},
+    horizon::{Instance, Kind, is_server},
     message::LogSource,
 };
 use gpui::{prelude::*, *};
@@ -35,7 +35,7 @@ use crate::{
     },
     root,
     ui::PageType,
-    workspace::WorkspacePage,
+    workspace::{DiscoverProvider, WorkspacePage},
 };
 
 use super::list::{Item, menu_button, power_button};
@@ -70,16 +70,33 @@ pub fn open_settings(instance: &str, window: &mut Window, cx: &mut App) {
 }
 
 /// Opens Discover to add something to an instance, coming back to its page afterwards.
-fn discover_for(data: &DataEntities, instance: &str, kind: Kind, window: &mut Window, cx: &mut App) {
-    InterfaceConfig::get_mut(cx).workspace.horizon_target = Some(instance.to_owned());
+pub fn discover_for(
+    data: &DataEntities,
+    instance: &Instance,
+    kind: Kind,
+    provider: DiscoverProvider,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let workspace = &mut InterfaceConfig::get_mut(cx).workspace;
+    workspace.horizon_target = Some(instance.id.clone());
+    workspace.set_provider(schema::game::GameId::Horizon, provider);
     data.horizon.update(cx, |state, _| state.discover_kind = kind);
-    let page = PageType::HorizonInstance {
-        id: instance.to_owned().into(),
+    let path = if is_server(&instance.id) {
+        let servers = PageType::Horizon {
+            page: WorkspacePage::Servers,
+        };
+        [servers, super::server::route(&instance.home)]
+    } else {
+        let page = PageType::HorizonInstance {
+            id: instance.id.clone().into(),
+        };
+        [INSTANCES, page]
     };
     let discover = PageType::Horizon {
         page: WorkspacePage::Discover,
     };
-    root::switch_page(discover, &[INSTANCES, page], window, cx);
+    root::switch_page(discover, &path, window, cx);
 }
 
 pub struct HorizonInstancePage {
@@ -160,12 +177,15 @@ impl Page for HorizonInstancePage {
             .label(t::horizon::open_folder())
             .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx));
         let add_mods = instance.takes_content().then(|| {
-            let (data, id) = (self.data.clone(), instance.id.clone());
+            let (data, instance) = (self.data.clone(), instance.clone());
             Button::new("horizon-page-add-mods")
                 .info()
                 .icon(PandoraIcon::Puzzle)
                 .label(t::horizon::instances::add_mods())
-                .on_click(move |_, window, cx| discover_for(&data, &id, Kind::Mod, window, cx))
+                .on_click(move |_, window, cx| {
+                    let provider = InterfaceConfig::get(cx).workspace.provider(schema::game::GameId::Horizon);
+                    discover_for(&data, &instance, Kind::Mod, provider, window, cx);
+                })
         });
         let item = Item::Instance(instance);
         Some(
@@ -255,8 +275,8 @@ mod tests {
 
     #[test]
     fn remembered_tab_respects_horizon_and_quickplay_availability() {
-        assert_eq!(shown_tab(Datapacks, true), Quickplay);
-        assert_eq!(shown_tab(Datapacks, false), Logs);
+        assert_eq!(shown_tab(LiveGameOutput, true), Quickplay);
+        assert_eq!(shown_tab(LiveGameOutput, false), Logs);
         assert_eq!(shown_tab(Quickplay, false), Logs);
         assert_eq!(shown_tab(Screenshots, false), Screenshots);
     }

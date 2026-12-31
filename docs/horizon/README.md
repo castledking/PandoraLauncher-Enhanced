@@ -56,4 +56,10 @@ Enabling the sandbox sets Pandora as the instance’s outer game wrapper in Hori
 
 Many mods contain native code. They are compiled into the game and run with its permissions. Pandora asks before installing one. Native mods inside a modpack stay off until they are allowed in the Horizon Launcher.
 
-Mods from Modrinth and CurseForge are made for Minecraft and don't work in Horizon.
+Mods from Modrinth and CurseForge are made for Minecraft and don't work in Horizon itself. Skyline runs some of them. Its launcher also has Horizon’s own versions; instances on those aren’t offered Java mods.
+
+### Java mods in Skyline
+
+With **Use installed Skyline** selected, Discover can switch between Horizon, Modrinth and CurseForge at the top. Pick the loader and version at the side: NeoForge or Fabric 1.21.1, Forge or Fabric 1.20.1, or Forge 1.7.10. Mods made for anything else aren’t offered. Servers have a Mods tab for them as well.
+
+Pandora puts a mod and the mods it requires in the instance’s `mods` folder. Skyline sorts them into a folder for each loader and version when the game starts. The Mods tab lists them under their loader and version, and looks for each mod’s updates there.

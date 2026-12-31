@@ -7,7 +7,7 @@ use std::{
 
 use bridge::{
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
-    instance::{ContentFolder, ContentSummary, ContentType, InstancePath, ModpackFileSource},
+    instance::{ContentFolder, ContentSummary, ContentType, InstanceContentSummary, InstancePath, ModpackFileSource},
     manual_download::ManualCurseforgeDownload,
     modal_action::{ModalAction, ProgressTrackerFinishType},
     safe_path::SafePath,
@@ -133,7 +133,34 @@ struct InstalledContentIds {
     required_versions: FxHashSet<Arc<str>>,
 }
 
+impl InstalledContentIds {
+    fn add(&mut self, summary: &InstanceContentSummary, with_hash: bool) {
+        if summary.enabled && with_hash {
+            self.enabled_hashes.insert(summary.content_summary.hash);
+        }
+        match summary.content_source {
+            ContentSource::ModrinthProject { ref project_id } => {
+                self.modrinth_projects.insert(project_id.clone());
+            },
+            ContentSource::CurseforgeProject { project_id } => {
+                self.curseforge_projects.insert(project_id);
+            },
+            _ => {},
+        }
+        if let Some(id) = &summary.content_summary.id {
+            self.summary_ids.insert(id.clone());
+        }
+    }
+}
+
 impl BackendState {
+    async fn horizon_mods(self: &Arc<Self>, home: Arc<Path>) -> Vec<bridge::horizon::Content> {
+        let metadata = self.mod_metadata_manager.clone();
+        tokio::task::spawn_blocking(move || crate::horizon::folder::content(&home, ContentFolder::Mods, &metadata))
+            .await
+            .unwrap_or_default()
+    }
+
     pub async fn install_content(self: &Arc<Self>, content: ContentInstall, modal_action: ModalAction) {
         let _in_use = self.content_library_in_use.read().await;
 
@@ -191,21 +218,21 @@ impl BackendState {
                     continue;
                 };
                 for summary in summaries.iter() {
-                    if summary.enabled && legacy::strict_target(&content) {
-                        installed_content_ids.enabled_hashes.insert(summary.content_summary.hash);
-                    }
-                    match summary.content_source {
-                        ContentSource::ModrinthProject { ref project_id } => {
-                            installed_content_ids.modrinth_projects.insert(project_id.clone());
-                        },
-                        ContentSource::CurseforgeProject { project_id } => {
-                            installed_content_ids.curseforge_projects.insert(project_id);
-                        },
-                        _ => {},
-                    }
-                    if let Some(id) = &summary.content_summary.id {
-                        installed_content_ids.summary_ids.insert(id.clone());
-                    }
+                    installed_content_ids.add(summary, legacy::strict_target(&content));
+                }
+            }
+        }
+
+        if let InstallTarget::Folder(home) = &content.target
+            && let Some(ids) = &mut installed_content_ids
+        {
+            // Only what's sorted for this loader and version counts, with what hasn't been yet. The
+            // same project for another version says nothing about this one.
+            let (loader, version) = (content.loader, content.minecraft_version);
+            let mods = self.horizon_mods(home.clone()).await;
+            for installed in &mods {
+                if installed.is_for(loader, &version) {
+                    ids.add(&installed.summary, false);
                 }
             }
         }
@@ -360,7 +387,7 @@ impl BackendState {
             })
         } else if let InstallTarget::Folder(home) | InstallTarget::ReplacePack { home, .. } = &content.target {
             Some(InstanceContentDirectories {
-                content_folders: EnumMap::from_fn(|folder: ContentFolder| home.join(folder.folder_name()).into()),
+                content_folders: EnumMap::from_fn(|kind: ContentFolder| home.join(kind.folder_name()).into()),
                 dot_minecraft: home.clone(),
             })
         } else {

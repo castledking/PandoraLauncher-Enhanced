@@ -3,7 +3,7 @@
 use std::{collections::BTreeSet, ops::Range, sync::Arc};
 
 use bridge::{
-    horizon::{Instance, Kind, Project, Request, Response, Review},
+    horizon::{Instance, Kind, Project, Request, Response, Review, is_server},
     instance::InstanceStatus,
 };
 use gpui::{prelude::*, *};
@@ -18,9 +18,11 @@ use gpui_component::{
     scroll::{ScrollableElement, Scrollbar},
     skeleton::Skeleton,
     spinner::Spinner,
+    tab::{Tab, TabBar},
     tooltip::Tooltip,
     v_flex,
 };
+use schema::game::GameId;
 
 use crate::{
     component::error_alert::ErrorAlert,
@@ -34,11 +36,13 @@ use crate::{
     pages::page::Page,
     root,
     ui::PageType,
-    workspace::WorkspacePage,
+    workspace::{DiscoverProvider, WorkspacePage},
 };
 
+use super::skyline_browse::{SkylineBrowse, Source};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Sort {
+pub(super) enum Sort {
     Relevance,
     Downloads,
     Updated,
@@ -46,9 +50,9 @@ enum Sort {
 }
 
 impl Sort {
-    const ALL: [Self; 4] = [Self::Relevance, Self::Downloads, Self::Updated, Self::Newest];
+    pub(super) const ALL: [Self; 4] = [Self::Relevance, Self::Downloads, Self::Updated, Self::Newest];
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::Relevance => t::modrinth::sort::relevance(),
             Self::Downloads => t::modrinth::sort::downloads(),
@@ -58,7 +62,7 @@ impl Sort {
     }
 }
 
-fn kind_name(kind: Kind) -> &'static str {
+pub(super) fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Mod => t::instance::content::mods(),
         Kind::Resource => t::instance::content::resourcepacks(),
@@ -67,7 +71,7 @@ fn kind_name(kind: Kind) -> &'static str {
     }
 }
 
-fn search_hint(kind: Kind) -> &'static str {
+pub(super) fn search_hint(kind: Kind) -> &'static str {
     match kind {
         Kind::Mod => t::instance::content::search::mod_(),
         Kind::Resource => t::instance::content::search::resourcepack(),
@@ -136,6 +140,8 @@ pub struct HorizonDiscoverPage {
     looked_at: Option<String>,
     scroll_handle: UniformListScrollHandle,
     image_cache: Entity<RetainAllImageCache>,
+    /// Modrinth and CurseForge, for Skyline, once one of them has been opened.
+    browse: Option<Entity<SkylineBrowse>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -167,6 +173,7 @@ impl HorizonDiscoverPage {
             looked_at: None,
             scroll_handle: UniformListScrollHandle::new(),
             image_cache: RetainAllImageCache::new(cx),
+            browse: None,
             _subscriptions: subscriptions,
         };
         page.find_projects(cx);
@@ -352,64 +359,6 @@ impl HorizonDiscoverPage {
             .collect()
     }
 
-    /// The instance that installing goes into, and changing it.
-    fn render_target(&self, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let state = self.data.horizon.read(cx);
-        let heading = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
-        if let Connection::Missing(_) = state.connection {
-            return v_flex()
-                .gap_2()
-                .child(heading(t::horizon::discover::connect_first()))
-                .child(Button::new("horizon-connect").w_full().label(t::horizon::discover::set_up()).on_click(
-                    |_, window, cx| {
-                        let instances = PageType::Horizon {
-                            page: WorkspacePage::Instances,
-                        };
-                        root::switch_page(instances, &[], window, cx);
-                    },
-                ))
-                .into_any_element();
-        }
-        let Some(target) = state.target(cx) else {
-            return heading(t::horizon::discover::loading_instances()).into_any_element();
-        };
-        let choices: Vec<_> = state
-            .instances
-            .iter()
-            .filter(|instance| instance.takes_content())
-            .map(|instance| (instance.id.clone(), SharedString::from(instance.name.clone())))
-            .collect();
-        let selected = target.id.clone();
-        let page = cx.weak_entity();
-        v_flex()
-            .gap_1()
-            .child(heading(t::instance::content::drop::install_into()))
-            .child(
-                Button::new("horizon-target")
-                    .w_full()
-                    .outline()
-                    .label(SharedString::from(target.name.clone()))
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |menu, _, _| {
-                        choices.iter().fold(menu, |menu, (id, name)| {
-                            let page = page.clone();
-                            let id = id.clone();
-                            menu.item(PopupMenuItem::new(name.clone()).checked(id == selected).on_click(
-                                move |_, _, cx| {
-                                    InterfaceConfig::get_mut(cx).workspace.horizon_target = Some(id.clone());
-                                    _ = page.update(cx, |page, cx| {
-                                        page.look_at_target(cx);
-                                        cx.notify();
-                                    });
-                                },
-                            ))
-                        })
-                    }),
-            )
-            .into_any_element()
-    }
-
     fn render_filters(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let unselected = cx.theme().button_foreground.opacity(0.5);
         let kinds = ButtonGroup::new("horizon-kind")
@@ -513,21 +462,143 @@ impl HorizonDiscoverPage {
             .flex_shrink_0()
             .p_3()
             .gap_3()
-            .child(self.render_target(cx))
+            .child(target_picker(&self.data, cx))
             .child(kinds)
             .children(categories)
             .child(sorts)
     }
 }
 
+/// Where there is to look for what's installed into. Horizon's own registry isn't for servers.
+fn providers(data: &DataEntities, cx: &App) -> Vec<DiscoverProvider> {
+    let server = data.horizon.read(cx).target(cx).is_some_and(|target| is_server(&target.id));
+    let all = DiscoverProvider::for_game(GameId::Horizon).iter().copied();
+    all.filter(|provider| !server || *provider != DiscoverProvider::Horizon).collect()
+}
+
+/// Whether what's installed into runs Java mods, which are found on the other sites.
+fn java_mods(data: &DataEntities, cx: &App) -> bool {
+    let state = data.horizon.read(cx);
+    let target = state.target(cx).map_or("", |target| &target.id);
+    state.runs_java_mods(target, cx)
+}
+
+fn provider(data: &DataEntities, cx: &App) -> DiscoverProvider {
+    if !java_mods(data, cx) {
+        return DiscoverProvider::Horizon;
+    }
+    let picked = InterfaceConfig::get(cx).workspace.provider(GameId::Horizon);
+    if providers(data, cx).contains(&picked) {
+        picked
+    } else {
+        DiscoverProvider::Modrinth
+    }
+}
+
+/// The instance that installing goes into, and changing it.
+pub(super) fn target_picker(data: &DataEntities, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let state = data.horizon.read(cx);
+    let heading = |text: &'static str| div().text_xs().text_color(theme.muted_foreground).child(text);
+    if let Connection::Missing(_) = state.connection {
+        return v_flex()
+            .gap_2()
+            .child(heading(t::horizon::discover::connect_first()))
+            .child(Button::new("horizon-connect").w_full().label(t::horizon::discover::set_up()).on_click(
+                |_, window, cx| {
+                    let instances = PageType::Horizon {
+                        page: WorkspacePage::Instances,
+                    };
+                    root::switch_page(instances, &[], window, cx);
+                },
+            ))
+            .into_any_element();
+    }
+    let Some(target) = state.target(cx) else {
+        return heading(t::horizon::discover::loading_instances()).into_any_element();
+    };
+    let choices: Vec<_> = state
+        .instances
+        .iter()
+        .chain(if InterfaceConfig::get(cx).workspace.skyline() {
+            state.server_places()
+        } else {
+            &[]
+        })
+        .filter(|instance| instance.takes_content() && (!is_server(&instance.id) || instance.plays_skyline()))
+        .map(|instance| (instance.id.clone(), SharedString::from(instance.name.clone())))
+        .collect();
+    let selected = target.id.clone();
+    let horizon = data.horizon.clone();
+    v_flex()
+        .gap_1()
+        .child(heading(t::instance::content::drop::install_into()))
+        .child(
+            Button::new("horizon-target")
+                .w_full()
+                .outline()
+                .label(SharedString::from(target.name.clone()))
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, _| {
+                    choices.iter().fold(menu, |menu, (id, name)| {
+                        let horizon = horizon.clone();
+                        let id = id.clone();
+                        menu.item(PopupMenuItem::new(name.clone()).checked(id == selected).on_click(move |_, _, cx| {
+                            InterfaceConfig::get_mut(cx).workspace.horizon_target = Some(id.clone());
+                            // Whatever shows what it has looks at the new one
+                            horizon.update(cx, |_, cx| cx.notify());
+                        }))
+                    })
+                }),
+        )
+        .into_any_element()
+}
+
 impl Page for HorizonDiscoverPage {
+    /// Skyline also runs Java mods, so with it there's a choice of where to look.
+    fn controls(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !java_mods(&self.data, cx) {
+            return None;
+        }
+        let provider = provider(&self.data, cx);
+        let providers = providers(&self.data, cx);
+        let tabs = TabBar::new("horizon-provider")
+            .segmented()
+            .selected_index(providers.iter().position(|shown| *shown == provider).unwrap_or(0))
+            .children(providers.iter().map(|provider| Tab::new().label(provider.name())))
+            .on_click(cx.listener(move |_, index: &usize, _, cx| {
+                if let Some(provider) = providers.get(*index) {
+                    InterfaceConfig::get_mut(cx).workspace.set_provider(GameId::Horizon, *provider);
+                    cx.notify();
+                }
+            }));
+        Some(tabs.into_any_element())
+    }
+
     fn scrollable(&self, _: &App) -> bool {
         false
     }
 }
 
 impl Render for HorizonDiscoverPage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let source = match provider(&self.data, cx) {
+            DiscoverProvider::Modrinth => Some(Source::Modrinth),
+            DiscoverProvider::CurseForge => Some(Source::Curseforge),
+            _ => None,
+        };
+        if let Some(source) = source {
+            let browse = match &self.browse {
+                Some(browse) => browse.clone(),
+                None => {
+                    let browse = cx.new(|cx| SkylineBrowse::new(source, self.kind, &self.data, window, cx));
+                    self.browse = Some(browse.clone());
+                    browse
+                },
+            };
+            browse.update(cx, |browse, cx| browse.set_source(source, cx));
+            return browse.into_any_element();
+        }
         let theme = cx.theme().clone();
         let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
         let scroll_handle = self.scroll_handle.clone();
@@ -594,7 +665,13 @@ impl Render for HorizonDiscoverPage {
                     .bg(theme.group_box.opacity(bg_opacity * 0.4))
                     .child(results),
             );
-        h_flex().flex_1().min_h_0().size_full().child(self.render_filters(cx)).child(content)
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .size_full()
+            .child(self.render_filters(cx))
+            .child(content)
+            .into_any_element()
     }
 }
 

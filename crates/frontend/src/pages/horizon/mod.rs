@@ -7,6 +7,7 @@ mod launcher;
 pub mod list;
 pub mod runtime;
 pub mod server;
+mod skyline_browse;
 
 use gpui::{prelude::*, *};
 use gpui_component::{

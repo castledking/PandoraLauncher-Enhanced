@@ -78,7 +78,8 @@ impl HorizonQuickplaySubpage {
         let playing = self.data.horizon.read(cx).status(&self.id) != InstanceStatus::NotRunning;
         if playing {
             cx.notify();
-        } else if self.was_playing {
+        }
+        if !playing && self.was_playing {
             self.load(cx);
         } else if self.servers.read(cx).delegate().waiting() {
             self.load_servers(cx);

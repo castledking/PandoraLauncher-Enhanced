@@ -1611,22 +1611,47 @@ fn read_aux_for(folder: &Path, summary: &ContentSummary, relative_path: &SafePat
 }
 
 
+fn listed_server_ip<'a>(server: &'a nbt::CompoundRef<'_>) -> Option<&'a str> {
+    if server.find_byte("hidden").is_some_and(|hidden| *hidden != 0) {
+        return None;
+    }
+    server.find_string("ip").map(String::as_str)
+}
+
 /// Moves an entry of a `servers.dat` to another place in it.
 pub(crate) fn move_server(server_dat_path: &Path, from_index: usize, to_index: usize) -> Result<(), String> {
     if !server_dat_path.is_file() {
-        return Err("server.dat is not a file".into());
+        return Err("servers.dat is not a file".into());
     }
-    let raw = std::fs::read(server_dat_path).map_err(|err| format!("Error while reading server.dat: {err}"))?;
+    let raw = std::fs::read(server_dat_path).map_err(|err| format!("Error while reading servers.dat: {err}"))?;
     let mut nbt_data = raw.as_slice();
     let mut result =
-        nbt::decode::read_named(&mut nbt_data).map_err(|err| format!("Error while decoding server.dat: {err}"))?;
+        nbt::decode::read_named(&mut nbt_data).map_err(|err| format!("Error while decoding servers.dat: {err}"))?;
     let mut root = result.as_compound_mut().ok_or("Unable to get root compound")?;
     let mut servers =
         root.find_list_mut("servers", nbt::TAG_COMPOUND_ID).ok_or("Unable to get servers list")?;
-    if servers.move_index(from_index, to_index) {
+    // The arrows use visible rows. Leave hidden and incomplete records in their original slots.
+    let visible: Vec<_> = (0..servers.len())
+        .filter(|&i| {
+            servers
+                .get(i)
+                .and_then(|entry| entry.as_compound())
+                .is_some_and(|server| listed_server_ip(&server).is_some())
+        })
+        .collect();
+    if from_index >= visible.len() || to_index >= visible.len() {
+        return Err("Server row is no longer available".into());
+    }
+    if from_index != to_index {
+        let mut current = from_index;
+        while current != to_index {
+            let next = if current < to_index { current + 1 } else { current - 1 };
+            servers.swap(visible[current], visible[next]);
+            current = next;
+        }
         let bytes = nbt::encode::write_named(&result);
         crate::fs::write_safe(server_dat_path, &bytes)
-            .map_err(|err| format!("Error while writing server.dat: {err}"))?;
+            .map_err(|err| format!("Error while writing servers.dat: {err}"))?;
     }
     Ok(())
 }
@@ -1705,17 +1730,11 @@ fn load_servers_summary(
     for server in servers.iter() {
         let server = server.as_compound().unwrap();
 
-        if let Some(hidden) = server.find_byte("hidden")
-            && *hidden != 0
-        {
-            continue;
-        }
-
-        let Some(ip) = server.find_string("ip") else {
+        let Some(ip) = listed_server_ip(&server) else {
             continue;
         };
 
-        let ip: Arc<str> = ip.as_str().into();
+        let ip: Arc<str> = ip.into();
         let result = ServerListPinger::load_status(backend, ip.clone(), version, instance);
         let (pinging, status, ping) = match result {
             PingResult::Pinging => (true, None, None),
@@ -1757,6 +1776,31 @@ fn load_servers_summary(
     }
 
     Ok(summaries)
+}
+
+#[cfg(test)]
+mod server_order_tests {
+    use super::*;
+
+    #[test]
+    fn reorder_uses_visible_server_rows() {
+        let path = std::env::temp_dir().join(format!("servers-{}.dat", uuid::Uuid::new_v4()));
+        scopeguard::defer! { let _ = std::fs::remove_file(&path); }
+        let fixture = |first: &str, last: &str| {
+            let data = format!(
+                r#"{{servers:[{{ip:"hidden",hidden:1b}},{{ip:"{first}"}},{{name:"missing address"}},{{ip:"{last}"}}]}}"#
+            );
+            nbt::stringified::from_snbt(&data).unwrap()
+        };
+        let read = || nbt::decode::read_named(&mut std::fs::read(&path).unwrap().as_slice()).unwrap();
+        let original = fixture("a", "b");
+        std::fs::write(&path, nbt::encode::write_named(&original)).unwrap();
+        move_server(&path, 0, 1).unwrap();
+        assert_eq!(read(), fixture("b", "a"));
+        move_server(&path, 1, 0).unwrap();
+        assert!(move_server(&path, 0, 2).is_err());
+        assert_eq!(read(), original);
+    }
 }
 
 #[cfg(test)]

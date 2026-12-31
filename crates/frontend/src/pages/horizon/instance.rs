@@ -2,7 +2,10 @@
 //! What's in its folder is read and changed by Pandora itself, without Horizon's launcher.
 mod quickplay;
 
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use bridge::{horizon::Instance, message::LogSource};
 use gpui::{prelude::*, *};
@@ -65,7 +68,7 @@ fn add_mods(instance: &str, window: &mut Window, cx: &mut App) {
 pub struct HorizonInstancePage {
     data: DataEntities,
     id: SharedString,
-    subpage: Option<(InstanceSubpageType, AnyView)>,
+    subpage: Option<(InstanceSubpageType, PathBuf, AnyView)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -183,11 +186,12 @@ impl Render for HorizonInstancePage {
         let config = InterfaceConfig::get(cx);
         let quickplay = config.show_instance_quickplay;
         let tab = shown_tab(config.instance_subpage, quickplay);
+        // Horizon can update the folder for the same ID. Each tab owns its folder and actions.
         let subpage = match &self.subpage {
-            Some((current, subpage)) if *current == tab => subpage.clone(),
+            Some((current, home, subpage)) if *current == tab && *home == instance.home => subpage.clone(),
             _ => {
                 let subpage = self.create_subpage(tab, &instance, window, cx);
-                self.subpage = Some((tab, subpage.clone()));
+                self.subpage = Some((tab, instance.home.clone(), subpage.clone()));
                 subpage
             },
         };
@@ -213,5 +217,18 @@ impl Render for HorizonInstancePage {
             )
             .child(v_flex().flex_1().min_h_0().size_full().child(subpage))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{InstanceSubpageType::*, shown_tab};
+
+    #[test]
+    fn remembered_tab_respects_horizon_and_quickplay_availability() {
+        assert_eq!(shown_tab(Mods, true), Quickplay);
+        assert_eq!(shown_tab(Mods, false), Logs);
+        assert_eq!(shown_tab(Quickplay, false), Logs);
+        assert_eq!(shown_tab(Screenshots, false), Screenshots);
     }
 }

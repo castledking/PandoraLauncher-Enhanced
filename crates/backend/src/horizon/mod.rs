@@ -376,6 +376,28 @@ mod tests {
     }
 
     #[test]
+    fn quick_play_keeps_the_target_in_one_argument() {
+        let play = |target| {
+            args(&Request::Play {
+                instance: "my-world".into(),
+                home: "world".into(),
+                options: Default::default(),
+                account: None,
+                quick_play: Some(target),
+            })
+        };
+        assert_eq!(
+            play(QuickPlayLaunch::Singleplayer("New World".into())).unwrap(),
+            ["play", "--instance=my-world", "--world=New World"]
+        );
+        assert_eq!(
+            play(QuickPlayLaunch::Multiplayer("example.org:25565".into())).unwrap(),
+            ["play", "--instance=my-world", "--server=example.org:25565"]
+        );
+        assert!(play(QuickPlayLaunch::Realms("123".into())).is_err());
+    }
+
+    #[test]
     fn only_native_instances_are_install_targets() {
         let list = instances(
             br#"[{"id":"horizon","name":"Default","home":"game","java":null,"played_secs":90,"last_played_ms":5},

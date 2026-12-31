@@ -715,6 +715,11 @@ impl<'a> ListRefMut<'a> {
         self.get_self_node().1.len()
     }
 
+    /// Swaps two list entries. Both indices must be in bounds.
+    pub fn swap(&mut self, a: usize, b: usize) {
+        self.get_self_node_mut().1.swap(a, b);
+    }
+
     pub fn move_index(&mut self, from: usize, to: usize) -> bool {
         let (_, children) = self.get_self_node_mut();
         if from >= children.len() || to >= children.len() || from == to {

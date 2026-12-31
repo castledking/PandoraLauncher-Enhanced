@@ -459,7 +459,12 @@ pub fn ask_folder(
     request: FolderRequest,
 ) -> impl Future<Output = Result<FolderResponse, String>> + use<> {
     let (channel, answer) = tokio::sync::oneshot::channel();
-    backend.send(MessageToBackend::HorizonFolder { home, request, channel });
+    backend.send(MessageToBackend::HorizonFolder {
+        home,
+        request,
+        modal_action: ModalAction::default(),
+        channel,
+    });
     async move { answer.await.unwrap_or_else(|_| Err(t::horizon::interrupted().into())) }
 }
 
@@ -493,6 +498,43 @@ pub fn change_folder_quietly(state: &Entity<HorizonState>, home: &Path, request:
         })
         .detach();
     });
+}
+
+/// Does something to an instance's files that takes a while, and says when it's over.
+pub fn work_in_folder(
+    data: &DataEntities,
+    home: &Path,
+    request: FolderRequest,
+    modal_action: ModalAction,
+    cx: &mut App,
+) {
+    let (channel, answer) = tokio::sync::oneshot::channel();
+    data.backend_handle.send(MessageToBackend::HorizonFolder {
+        home: home.into(),
+        request,
+        modal_action,
+        channel,
+    });
+    let state = data.horizon.clone();
+    let home = home.to_owned();
+    cx.spawn(async move |cx| {
+        _ = answer.await;
+        state.update(cx, |_, cx| cx.emit(FolderChanged(home)));
+    })
+    .detach();
+}
+
+/// Has whatever shows an instance's folder look again once `modal_action` is over.
+pub fn changed_after(data: &DataEntities, home: &Path, modal_action: ModalAction, cx: &mut App) {
+    let state = data.horizon.clone();
+    let home = home.to_owned();
+    cx.spawn(async move |cx| {
+        while modal_action.get_finished_at().is_none() {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+        }
+        state.update(cx, |_, cx| cx.emit(FolderChanged(home)));
+    })
+    .detach();
 }
 
 /// Removes or switches what Horizon's browser installed in an instance, one after the other, as its

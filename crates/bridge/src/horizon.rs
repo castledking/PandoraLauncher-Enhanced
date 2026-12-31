@@ -5,6 +5,7 @@ use std::{
 };
 
 use schema::{
+    content::ContentSource,
     content_label::ContentLabelEdit,
     instance::{InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
 };
@@ -344,6 +345,19 @@ pub enum FolderRequest {
     Screenshots,
     DeleteScreenshot(Arc<Path>),
     Content(ContentFolder),
+    /// Finds out which projects the files are from, for their icons and updates.
+    Identify(ContentFolder),
+    CheckUpdates(ContentFolder),
+    /// Installs the newer versions that were found.
+    Update {
+        folder: ContentFolder,
+        paths: Vec<Arc<Path>>,
+    },
+    /// Says which project files put there by hand are from.
+    SetProject {
+        hashes: Arc<[[u8; 20]]>,
+        source: ContentSource,
+    },
     SetEnabled {
         paths: Vec<Arc<Path>>,
         enabled: bool,
@@ -365,5 +379,7 @@ pub enum FolderResponse {
         /// The IDs of the mods that are on.
         mods_on: Arc<[String]>,
     },
+    /// Whether there's anything new to show.
+    Identified(bool),
     Done,
 }

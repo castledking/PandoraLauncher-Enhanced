@@ -392,7 +392,7 @@ pub fn change_mod_version(
     backend_handle: &BackendHandle,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> ModalAction {
     let modal_action = ModalAction::default();
 
     updating.lock().insert(hash);
@@ -408,7 +408,8 @@ pub fn change_mod_version(
         modal_action: modal_action.clone(),
     });
 
-    modals::generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action);
+    modals::generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action.clone());
+    modal_action
 }
 
 pub fn start_update_check(instance: InstanceID, backend_handle: &BackendHandle, window: &mut Window, cx: &mut App) {

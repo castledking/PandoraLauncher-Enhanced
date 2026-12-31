@@ -56,16 +56,44 @@ pub(crate) fn after_content_loaded(
     folder: ContentFolder,
     content: &[InstanceContentSummary],
 ) {
-    let manager = &backend.mod_metadata_manager;
     let directories = {
         let state = backend.instance_state.read();
         state.instances.get(id).map(|instance| instance.get_active_content_directories())
     };
+    let files = content.iter().map(|summary| {
+        let path = directories
+            .as_ref()
+            .map(|directories| directories.resolve(summary.instance_path()).into());
+        (summary, path)
+    });
+    let (unlinked, missing_icons) = to_look_up(backend, files);
+    if unlinked.is_empty() && missing_icons.is_empty() {
+        return;
+    }
+    tokio::task::spawn(link_content(backend.clone(), id, folder, unlinked, missing_icons));
+}
 
+/// The same for files that aren't in one of Pandora's instances. Ends once they've been looked up,
+/// with whether there's anything new to show.
+pub(crate) async fn link_files(backend: &Arc<BackendState>, content: &[bridge::horizon::Content]) -> bool {
+    let files = content.iter().map(|content| (&content.summary, Some(content.path.clone())));
+    let (unlinked, missing_icons) = to_look_up(backend, files);
+    if unlinked.is_empty() && missing_icons.is_empty() {
+        return false;
+    }
+    link_content(backend.clone(), InstanceID::dangling(), ContentFolder::Mods, unlinked, missing_icons).await
+}
+
+/// The files and icons among `content` that nobody has asked about this session.
+fn to_look_up<'a>(
+    backend: &BackendState,
+    content: impl Iterator<Item = (&'a InstanceContentSummary, Option<Arc<Path>>)>,
+) -> (Vec<Unlinked>, FxHashMap<Arc<str>, MissingIcon>) {
+    let manager = &backend.mod_metadata_manager;
     let mut unlinked: FxHashMap<[u8; 20], Unlinked> = FxHashMap::default();
     let mut missing_icons: FxHashMap<Arc<str>, MissingIcon> = FxHashMap::default();
 
-    for summary in content {
+    for (summary, path) in content {
         if !summary.can_toggle || ContentSummary::is_unknown(&summary.content_summary) {
             continue;
         }
@@ -77,7 +105,7 @@ pub(crate) fn after_content_loaded(
                 if let Some(entry) = unlinked.get_mut(&hash) {
                     entry.paths.push(summary.relative_path.clone());
                 } else if manager.claim_identify_attempt(hash) {
-                    let Some(directories) = &directories else {
+                    let Some(read_path) = path else {
                         continue;
                     };
                     unlinked.insert(
@@ -87,7 +115,7 @@ pub(crate) fn after_content_loaded(
                             source: summary.content_source.clone(),
                             has_icon: has_embedded_icon,
                             paths: vec![summary.relative_path.clone()],
-                            read_path: directories.resolve(summary.instance_path()).into(),
+                            read_path,
                         },
                     );
                 }
@@ -115,12 +143,7 @@ pub(crate) fn after_content_loaded(
         }
     }
 
-    if unlinked.is_empty() && missing_icons.is_empty() {
-        return;
-    }
-
-    let unlinked = unlinked.into_values().collect();
-    tokio::task::spawn(link_content(backend.clone(), id, folder, unlinked, missing_icons));
+    (unlinked.into_values().collect(), missing_icons)
 }
 
 async fn link_content(
@@ -129,7 +152,7 @@ async fn link_content(
     folder: ContentFolder,
     unlinked: Vec<Unlinked>,
     mut missing_icons: FxHashMap<Arc<str>, MissingIcon>,
-) {
+) -> bool {
     let manager = &backend.mod_metadata_manager;
     let mut changes = FolderChanges::no_changes();
 
@@ -172,7 +195,7 @@ async fn link_content(
     }
 
     if changes.is_empty() && updated_icon_keys.is_empty() {
-        return;
+        return false;
     }
     let mut instance_state = backend.instance_state.write();
     if !changes.is_empty()
@@ -213,6 +236,7 @@ async fn link_content(
             }
         }
     }
+    true
 }
 
 /// Looks files up on Modrinth by SHA-1, then the ones Modrinth doesn't know on CurseForge by

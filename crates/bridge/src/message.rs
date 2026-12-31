@@ -603,6 +603,7 @@ pub enum MessageToBackend {
     HorizonFolder {
         home: Arc<Path>,
         request: crate::horizon::FolderRequest,
+        modal_action: ModalAction,
         channel: tokio::sync::oneshot::Sender<Result<crate::horizon::FolderResponse, String>>,
     },
     /// The official Hytale installs on this computer. They hold server files too, so they're also

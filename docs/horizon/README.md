@@ -50,7 +50,7 @@ Enabling the sandbox sets Pandora as the instance’s outer game wrapper in Hori
 
 ## Pages
 
-- **Instances** creates, renames, starts, stops and deletes instances. Deleted ones go to the trash. They and the servers can be sorted into groups and given icons, which Pandora keeps for itself. **View** opens an instance: its playtime, worlds and servers to go straight to, its logs, its screenshots, and its mods, resource packs and shaders. Those can be turned off, removed and labelled there; packs from Horizon’s registry can only be removed. **Settings** also duplicates and exports an instance and makes a shortcut that plays it.
+- **Instances** creates, renames, starts, stops and deletes instances. Deleted ones go to the trash. They and the servers can be sorted into groups and given icons, which Pandora keeps for itself. **View** opens an instance: its playtime, worlds and servers to go straight to, its logs, its screenshots, and its mods, resource packs and shaders. Those can be turned off, removed and labelled there, and packs from Modrinth and CurseForge updated; packs from Horizon’s registry can only be removed. **Settings** also duplicates and exports an instance and makes a shortcut that plays it.
 - **Servers** creates, starts, stops, restarts and backs up servers. **Manage** opens a running server's web panel. Creating one requires agreeing to the Minecraft EULA. Servers keep running after Pandora is closed.
 - **Discover** searches the [Horizon registry](https://github.com/horizon-rust/horizon/blob/main/docs/mod-browser.md) for mods, resource packs, shaders and modpacks, and installs them into the chosen instance. Before anything is installed, Horizon says whether it fits the version. A modpack becomes an instance of its own.
 

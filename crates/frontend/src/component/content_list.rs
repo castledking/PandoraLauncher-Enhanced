@@ -12,12 +12,14 @@ use bridge::{
     content_label::{global_content_keys, modpack_file_source},
     handle::BackendHandle,
     horizon::{FolderRequest, Request},
+    install::InstallTarget,
     instance::{
         ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceContentSummary, InstanceID,
-        ModpackFilePath, UNKNOWN_CONTENT_SUMMARY,
+        InstancePath, ModpackFilePath, UNKNOWN_CONTENT_SUMMARY,
     },
     message::MessageToBackend,
     modal_action::ModalAction,
+    safe_path::SafePath,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -50,6 +52,7 @@ use crate::{
     entity::{DataEntities, horizon},
     icon::PandoraIcon,
     interface_config::{ContentListDisplay, InstanceContentSortKey, InterfaceConfig},
+    modals::change_version::{self, ChangeIn},
     png_render_cache,
 };
 
@@ -105,6 +108,9 @@ enum SummaryOrChild {
     Child(ContentEntryChild),
 }
 
+/// The Minecraft version Horizon is, which updates are looked for.
+const GAME_VERSION: &str = "26.3";
+
 /// What there is to know about a row that's in one of Horizon's instances.
 #[derive(Clone)]
 pub struct HorizonRow {
@@ -123,6 +129,17 @@ pub struct HorizonFiles {
     pub rows: FxHashMap<u64, HorizonRow>,
     /// The game is running, and has them open.
     pub locked: bool,
+}
+
+impl HorizonFiles {
+    /// Whether the game has the files open. Says so when it does.
+    fn in_use(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.locked {
+            let message = SharedString::from(t::horizon::content::close_first());
+            window.push_notification((NotificationType::Warning, message), cx);
+        }
+        self.locked
+    }
 }
 
 pub struct ContentListDelegate {
@@ -200,7 +217,7 @@ impl ContentListDelegate {
         sort_key: InstanceContentSortKey,
         enabled_first: bool,
     ) -> Self {
-        let (loader, version) = (Loader::Vanilla, Ustr::default());
+        let (loader, version) = (Loader::Vanilla, Ustr::from(GAME_VERSION));
         let updating = Default::default();
         let id = InstanceID::dangling();
         Self {
@@ -211,6 +228,10 @@ impl ContentListDelegate {
 
     pub fn horizon_mut(&mut self) -> Option<&mut HorizonFiles> {
         self.horizon.as_mut()
+    }
+
+    fn horizon_row(&self, element_id: u64) -> Option<&HorizonRow> {
+        self.horizon.as_ref()?.rows.get(&element_id)
     }
 
     /// The rows an action on one is for: the whole selection when it's part of that, or else only it.
@@ -275,9 +296,7 @@ impl ContentListDelegate {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if horizon.locked {
-            let message = SharedString::from(t::horizon::content::close_first());
-            window.push_notification((NotificationType::Warning, message), cx);
+        if horizon.in_use(window, cx) {
             return;
         }
         let (mut requests, mut paths) = (Vec::new(), Vec::new());
@@ -296,6 +315,75 @@ impl ContentListDelegate {
         }
     }
 
+    /// The rows newer versions were found of. Horizon's launcher updates what it installed.
+    pub fn updatable(&self) -> Vec<u64> {
+        let newer =
+            |summary: &&InstanceContentSummary| summary.update.can_update(self.for_loader, self.for_version.as_str());
+        let rows = self.content.iter().filter(newer);
+        let own = |summary: &&InstanceContentSummary| {
+            self.horizon_row(summary.filename_hash).is_none_or(|row| row.registry.is_none())
+        };
+        rows.filter(own).map(|summary| summary.filename_hash).collect()
+    }
+
+    /// Installs the newer versions that were found of these rows in a Horizon instance.
+    pub fn update_horizon(&self, rows: Vec<u64>, window: &mut Window, cx: &mut App) {
+        let Some(horizon) = &self.horizon else { return };
+        if horizon.in_use(window, cx) {
+            return;
+        }
+        let updatable = self.updatable();
+        let rows: Vec<u64> = rows.into_iter().filter(|row| updatable.contains(row)).collect();
+        let paths: Vec<_> = rows.iter().filter_map(|row| self.horizon_row(*row)?.path.clone()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        self.updating.lock().extend(&rows);
+        let modal_action = ModalAction::default();
+        modal_action.add_finish_effect({
+            let updating = self.updating.clone();
+            move || {
+                let mut updating = updating.lock();
+                for row in rows {
+                    updating.remove(&row);
+                }
+            }
+        });
+        let request = FolderRequest::Update {
+            folder: self.content_folder,
+            paths,
+        };
+        horizon::work_in_folder(&self.data, &horizon.home, request, modal_action.clone(), cx);
+        let error = t::instance::content::update::download::error().into();
+        crate::modals::generic::show_notification(window, cx, error, modal_action);
+    }
+
+    /// Asks which project the acted-on files come from, and links them to it.
+    fn set_project(&self, element_id: u64, window: &mut Window, cx: &mut App) {
+        let Some((hashes, name)) = self.set_project_targets(element_id) else {
+            return;
+        };
+        let home = self.horizon.as_ref().map(|horizon| horizon.home.clone());
+        let (id, content_folder) = (self.id, self.content_folder);
+        let data = self.data.clone();
+        let save = move |source, window: &mut Window, cx: &mut App| {
+            let hashes = hashes.clone();
+            match &home {
+                Some(home) => {
+                    let request = FolderRequest::SetProject { hashes, source };
+                    horizon::change_folder(&data, home, request, window, cx);
+                },
+                None => data.backend_handle.send(MessageToBackend::SetContentProject {
+                    id,
+                    content_folder,
+                    hashes,
+                    source,
+                }),
+            }
+        };
+        crate::modals::drop_install::open_set_project(name, self.backend_handle.clone(), save, window, cx);
+    }
+
     /// Whose label a change to these rows is for. Nothing keeps one for what isn't a file.
     fn label_target(&self, summaries: &[&InstanceContentSummary]) -> Option<LabelTarget> {
         let Some(horizon) = &self.horizon else {
@@ -306,7 +394,7 @@ impl ContentListDelegate {
         };
         let paths: Vec<_> = summaries
             .iter()
-            .filter_map(|summary| horizon.rows.get(&summary.filename_hash)?.path.clone())
+            .filter_map(|summary| self.horizon_row(summary.filename_hash)?.path.clone())
             .collect();
         (!paths.is_empty()).then(|| LabelTarget::Horizon {
             state: self.data.horizon.clone(),
@@ -393,9 +481,6 @@ impl ContentListDelegate {
     /// The files "Set project" links, which is the whole selection when the row is part of it, and
     /// the name to title the dialog with.
     fn set_project_targets(&self, element_id: u64) -> Option<(Arc<[[u8; 20]]>, SharedString)> {
-        if self.horizon.is_some() {
-            return None;
-        }
         let clicked = self.content.iter().find(|summary| summary.filename_hash == element_id)?;
         let hashes: Arc<[[u8; 20]]> = if self.is_selected(element_id) {
             self.content
@@ -490,16 +575,36 @@ impl ContentListDelegate {
                 }))
         };
 
-        let status = summary.update.status_if_matches(self.for_loader, self.for_version.as_str());
+        let horizon_row = self.horizon_row(element_id);
+        let (for_loader, for_version) = (self.for_loader, self.for_version);
+        let status = summary.update.status_if_matches(for_loader, for_version.as_str());
         let is_loading = self.updating.lock().contains(&element_id);
         let open_change_version = {
             let summary = summary.clone();
             let data = self.data.clone();
             let updating = self.updating.clone();
             let list = cx.entity();
+            let change_in = self.horizon.as_ref().and_then(|horizon| {
+                let path = horizon_row?.path.as_ref()?.strip_prefix(&horizon.home).ok()?;
+                let path = InstancePath::InDotMinecraft(SafePath::from_std_path(path)?);
+                Some((InstallTarget::Folder(horizon.home.clone()), path))
+            });
             move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                 cx.stop_propagation();
-                crate::modals::change_version::open(id, &summary, &data, updating.clone(), list.clone(), window, cx);
+                let updating = updating.clone();
+                match &change_in {
+                    Some((target, path)) => {
+                        let change_in = ChangeIn {
+                            target: target.clone(),
+                            installed_path: path.clone(),
+                            loader: for_loader,
+                            minecraft_version: for_version,
+                            update_channel: Default::default(),
+                        };
+                        change_version::open_in(change_in, &summary, &data, updating, list.clone(), window, cx);
+                    },
+                    None => change_version::open(id, &summary, &data, updating, list.clone(), window, cx),
+                }
             }
         };
         let source_name = match summary.content_source {
@@ -508,7 +613,8 @@ impl ContentListDelegate {
             _ => t::common::unknown(),
         };
         let update_button = match status {
-            _ if self.horizon.is_some() => None,
+            // Horizon's launcher keeps its own up to date
+            _ if horizon_row.is_some_and(|row| row.registry.is_some()) => None,
             bridge::instance::ContentUpdateStatus::Unknown | bridge::instance::ContentUpdateStatus::ManualInstall => {
                 if summary.content_source == ContentSource::Manual {
                     Some(
@@ -521,6 +627,10 @@ impl ContentListDelegate {
                                 let data = self.data.clone();
                                 cx.listener(move |this, _: &ClickEvent, window: &mut Window, cx| {
                                     cx.stop_propagation();
+                                    if this.delegate().horizon.is_some() {
+                                        this.delegate().set_project(element_id, window, cx);
+                                        return;
+                                    }
 
                                     let delegate = this.delegate_mut();
                                     let ids = if delegate.is_selected(element_id) {
@@ -591,6 +701,13 @@ impl ContentListDelegate {
                             }
 
                             let delegate = this.delegate_mut();
+                            if delegate.horizon.is_some() {
+                                let ids = delegate.acted_on(element_id).iter().map(|row| row.filename_hash).collect();
+                                delegate.update_horizon(ids, window, cx);
+                                delegate.clear_selection();
+                                cx.notify();
+                                return;
+                            }
                             if delegate.is_selected(element_id) {
                                 let mods = delegate.content.iter().filter_map(|summary| {
                                     (delegate.is_selected(summary.filename_hash)
@@ -821,24 +938,20 @@ impl ContentListDelegate {
                             .separator();
                     }
                     // Linking a file added by hand to its project, for its icon and updates
-                    if let Some((hashes, name)) = delegate.set_project_targets(element_id) {
-                        let backend_handle = delegate.backend_handle.clone();
-                        let instance = delegate.id;
-                        let content_folder = delegate.content_folder;
+                    if delegate.horizon.is_none()
+                        || delegate
+                            .horizon_row(element_id)
+                            .is_some_and(|row| row.path.is_some() && row.registry.is_none())
+                    {
+                        let list_for_project = list.clone();
                         menu = menu
                             .item(
                                 PopupMenuItem::new(t::instance::content::set_project())
                                     .icon(PandoraIcon::Link)
                                     .on_click(move |_, window, cx| {
-                                        crate::modals::drop_install::open_set_project(
-                                            instance,
-                                            content_folder,
-                                            hashes.clone(),
-                                            name.clone(),
-                                            backend_handle.clone(),
-                                            window,
-                                            cx,
-                                        );
+                                        list_for_project.update(cx, |list, cx| {
+                                            list.delegate().set_project(element_id, window, cx);
+                                        });
                                     }),
                             )
                             .separator();

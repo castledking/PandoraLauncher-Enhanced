@@ -2,7 +2,7 @@
 //! removed by its launcher, and packs put there by hand are files like a Minecraft instance's.
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
 };
@@ -14,6 +14,7 @@ use bridge::{
         ContentFolder, ContentSummary, ContentUpdateContext, ContentUpdateStatus, InstanceContentID,
         InstanceContentSummary, InstanceStatus, UNKNOWN_CONTENT_SUMMARY,
     },
+    modal_action::ModalAction,
     safe_path::SafePath,
 };
 use gpui::{prelude::*, *};
@@ -240,7 +241,10 @@ impl HorizonContentSubpage {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         let request = FolderRequest::Content(self.folder());
-        let answer = ask_folder(&self.data.backend_handle, self.instance.home.as_path().into(), request);
+        let look_up = FolderRequest::Identify(self.folder());
+        let home: Arc<Path> = self.instance.home.as_path().into();
+        let backend = self.data.backend_handle.clone();
+        let answer = ask_folder(&backend, home.clone(), request);
         // A registry pack must never briefly look like a manually installed file.
         // Refresh both sources together, including after edits in the other launcher.
         let installed = horizon::send(&self.data, Request::Installed(self.instance.id.clone()), cx);
@@ -262,6 +266,10 @@ impl HorizonContentSubpage {
                 }
                 page.update_list(cx);
             });
+            // Shown as they are meanwhile. What's been asked about isn't asked about again
+            if let Ok(FolderResponse::Identified(true)) = ask_folder(&backend, home, look_up).await {
+                _ = page.update(cx, |page, cx| page.load(cx));
+            }
         });
     }
 
@@ -393,6 +401,23 @@ impl HorizonContentSubpage {
         });
         Some(menu.into_any_element())
     }
+
+    fn check_updates(&self, window: &mut Window, cx: &mut App) {
+        let modal_action = ModalAction::default();
+        let request = FolderRequest::CheckUpdates(self.folder());
+        horizon::work_in_folder(&self.data, &self.instance.home, request, modal_action.clone(), cx);
+        let title = t::instance::content::update::check::title().into();
+        let error = t::instance::content::update::check::error().into();
+        crate::modals::generic::show_modal(window, cx, title, error, modal_action);
+    }
+
+    fn update_all_label(&self, count: usize) -> String {
+        match self.folder() {
+            ContentFolder::ResourcePacks => t::instance::content::update_all_resourcepacks(count),
+            ContentFolder::Shaders => t::instance::content::update_all_shaders(count),
+            _ => t::instance::content::update_all_mods(count),
+        }
+    }
 }
 
 impl Render for HorizonContentSubpage {
@@ -406,12 +431,41 @@ impl Render for HorizonContentSubpage {
             self.file_drag_over = false;
         }
 
+        // Horizon's launcher keeps the mods up to date
+        let packs = self.folder() != ContentFolder::Mods;
+        let updatable = self.list.read(cx).delegate().updatable();
         let header = h_flex()
             .gap_3()
             .mb_1()
             .ml_1()
             .child(div().text_lg().child(self.content_type.title()))
-            .children(self.add_button(cx));
+            .when(packs, |header| {
+                header.child(
+                    Button::new("update_check")
+                        .label(t::instance::content::update::check::label(false))
+                        .success()
+                        .compact()
+                        .small()
+                        .on_click(cx.listener(|page, _, window, cx| page.check_updates(window, cx))),
+                )
+            })
+            .children(self.add_button(cx))
+            .when(!updatable.is_empty(), |header| {
+                header.child(
+                    Button::new("update_all")
+                        .label(self.update_all_label(updatable.len()))
+                        .success()
+                        .compact()
+                        .small()
+                        .on_click(cx.listener(move |page, _, window, cx| {
+                            let updatable = updatable.clone();
+                            page.list.update(cx, |list, cx| {
+                                list.delegate().update_horizon(updatable, window, cx);
+                                cx.notify();
+                            });
+                        })),
+                )
+            });
         // The same choices a Minecraft instance's list has
         let changed: Changed = {
             let page = cx.weak_entity();

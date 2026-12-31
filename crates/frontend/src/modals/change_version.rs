@@ -246,7 +246,7 @@ fn display_game_version(game_versions: &[Ustr]) -> Option<String> {
 
 struct ChangeVersionDialog {
     title: SharedString,
-    instance_id: InstanceID,
+    target: InstallTarget,
     data: DataEntities,
     content_source: ContentSource,
     version_label: SharedString,
@@ -278,6 +278,15 @@ struct ChangeVersionDialog {
     changelog_retry_task: Task<()>,
 }
 
+/// Where the content whose version is changed is, and what it has to run on.
+pub struct ChangeIn {
+    pub target: InstallTarget,
+    pub installed_path: InstancePath,
+    pub loader: Loader,
+    pub minecraft_version: Ustr,
+    pub update_channel: UpdateChannel,
+}
+
 pub fn open(
     instance_id: InstanceID,
     summary: &InstanceContentSummary,
@@ -290,9 +299,33 @@ pub fn open(
     let Some(instance_entry) = data.instances.read(cx).entries.get(&instance_id) else {
         return;
     };
-    let loader = instance_entry.read(cx).configuration.loader;
-    let minecraft_version = instance_entry.read(cx).configuration.minecraft_version;
-    let update_channel = instance_entry.read(cx).configuration.update_channel;
+    let configuration = &instance_entry.read(cx).configuration;
+    let change_in = ChangeIn {
+        target: InstallTarget::Instance(instance_id),
+        installed_path: summary.instance_path(),
+        loader: configuration.loader,
+        minecraft_version: configuration.minecraft_version,
+        update_channel: configuration.update_channel,
+    };
+    open_in(change_in, summary, data, updating, content_list, window, cx);
+}
+
+pub fn open_in(
+    change_in: ChangeIn,
+    summary: &InstanceContentSummary,
+    data: &DataEntities,
+    updating: Arc<Mutex<FxHashSet<u64>>>,
+    content_list: Entity<ListState<ContentListDelegate>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let ChangeIn {
+        target,
+        installed_path,
+        loader,
+        minecraft_version,
+        update_channel,
+    } = change_in;
 
     let mut sha1 = [0_u8; 20];
     sha1.copy_from_slice(&summary.content_summary.hash);
@@ -318,12 +351,12 @@ pub fn open(
 
     let dialog = ChangeVersionDialog {
         title,
-        instance_id,
+        target,
         data: data.clone(),
         content_source: summary.content_source.clone(),
         version_label,
         installed_sha1,
-        installed_path: summary.instance_path(),
+        installed_path,
         enabled: summary.enabled,
         updating,
         content_list,
@@ -712,7 +745,8 @@ impl ChangeVersionDialog {
             .when(!is_downgrade, |button| button.success())
             .when_some(selected.clone(), |button, selected| {
                 button.on_click({
-                    let instance_id = self.instance_id;
+                    let target = self.target.clone();
+                    let data = self.data.clone();
                     let installed_path = self.installed_path.clone();
                     let enabled = self.enabled;
                     let content_source = self.content_source.clone();
@@ -819,13 +853,13 @@ impl ChangeVersionDialog {
                         };
 
                         let content_install = ContentInstall {
-                            target: InstallTarget::Instance(instance_id),
+                            target: target.clone(),
                             loader,
                             minecraft_version,
                             files: vec![install_file].into(),
                         };
 
-                        root::change_mod_version(
+                        let modal_action = root::change_mod_version(
                             content_install,
                             filename_hash,
                             &updating,
@@ -833,6 +867,9 @@ impl ChangeVersionDialog {
                             window,
                             cx,
                         );
+                        if let InstallTarget::Folder(home) = &target {
+                            crate::entity::horizon::changed_after(&data, home, modal_action, cx);
+                        }
                         content_list.update(cx, |_, cx| cx.notify());
                         window.close_dialog(cx);
                     }

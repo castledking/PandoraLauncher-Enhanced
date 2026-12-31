@@ -40,9 +40,6 @@ use crate::{
         page::Page,
         servers_page::{list_controls, status_pill},
     },
-    root,
-    ui::PageType,
-    workspace::WorkspacePage,
 };
 
 /// How much further the icons in the list are from the edge than from what's after them.
@@ -251,7 +248,7 @@ impl Render for HorizonListPage {
 }
 
 #[derive(Clone)]
-enum Item {
+pub(super) enum Item {
     Instance(Instance),
     Server(Server),
 }
@@ -387,7 +384,7 @@ fn manage(server: &Server, action: ServerAction, data: &DataEntities, window: &m
 }
 
 /// Start, or stop when it's running.
-fn power_button(index: usize, item: &Item, data: &DataEntities, cx: &App) -> Button {
+pub(super) fn power_button(index: usize, item: &Item, data: &DataEntities, cx: &App) -> Button {
     let status = item.status(data, cx);
     let button = Button::new(("horizon-power", index));
     let data = data.clone();
@@ -432,31 +429,20 @@ fn power_button(index: usize, item: &Item, data: &DataEntities, cx: &App) -> But
     }
 }
 
-/// What there is to do with it besides starting it: finding mods for an instance, and for a
-/// server its panel, which only answers while the server runs. The icon comes separately, as the list
+/// What there is to do with it besides starting it: an instance's own page, and for a server
+/// its panel, which only answers while the server runs. The icon comes separately, as the list
 /// has no room for it.
 fn second_button(index: usize, item: &Item, data: &DataEntities, cx: &App) -> (PandoraIcon, Button) {
     let running = item.status(data, cx) == InstanceStatus::Running;
     let button = Button::new(("horizon-second", index)).info();
     let data = data.clone();
     match item {
-        Item::Instance(instance) if !instance.takes_content() => {
-            let folder = instance.home.clone();
-            let button = button
-                .label(t::horizon::folder())
-                .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx));
-            (PandoraIcon::FolderOpen, button)
-        },
         Item::Instance(instance) => {
             let id = instance.id.clone();
-            let button = button.label(t::horizon::instances::add_mods()).on_click(move |_, window, cx| {
-                InterfaceConfig::get_mut(cx).workspace.horizon_target = Some(id.clone());
-                let discover = PageType::Horizon {
-                    page: WorkspacePage::Discover,
-                };
-                root::switch_page(discover, &[], window, cx);
-            });
-            (PandoraIcon::Puzzle, button)
+            let button = button
+                .label(t::instance::view())
+                .on_click(move |_, window, cx| super::instance::open(&id, window, cx));
+            (PandoraIcon::Settings2, button)
         },
         Item::Server(server) => {
             let dir = server.dir.clone();
@@ -582,7 +568,12 @@ fn remove(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
     });
 }
 
-fn menu_button(index: usize, item: &Item, data: &DataEntities, size: gpui_component::Size) -> impl IntoElement {
+pub(super) fn menu_button(
+    index: usize,
+    item: &Item,
+    data: &DataEntities,
+    size: gpui_component::Size,
+) -> impl IntoElement {
     let item = item.clone();
     let data = data.clone();
     Button::new(("horizon-menu", index))

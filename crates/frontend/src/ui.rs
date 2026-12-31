@@ -112,6 +112,10 @@ pub enum PageType {
     Horizon {
         page: WorkspacePage,
     },
+    /// One of Horizon's instances, by its ID.
+    HorizonInstance {
+        id: SharedString,
+    },
     Hytale {
         page: WorkspacePage,
     },
@@ -185,6 +189,10 @@ impl PageType {
             },
             PageType::Servers => t::server::title().into(),
             PageType::Horizon { page } => format!("Horizon {}", page.title()).into(),
+            PageType::HorizonInstance { id } => {
+                let instance = data.horizon.read(cx).instance(id);
+                instance.map(|instance| instance.name.clone().into()).unwrap_or_else(|| id.clone())
+            },
             PageType::Hytale { page } => format!("{} {}", GameId::Hytale.name(), page.title()).into(),
             PageType::HytaleServerPage { name } => name.clone(),
             PageType::HytaleBrowse { source, .. } => {
@@ -213,6 +221,7 @@ pub enum LauncherPage {
     InstancePage(Entity<InstancePage>),
     Servers(Entity<ServersPage>),
     Horizon(Entity<crate::pages::horizon::list::HorizonListPage>),
+    HorizonInstance(Entity<crate::pages::horizon::instance::HorizonInstancePage>),
     HorizonDiscover(Entity<crate::pages::horizon::discover::HorizonDiscoverPage>),
     HytaleInstances(Entity<crate::pages::hytale_instances_page::HytaleInstancesPage>),
     HytaleServers(Entity<crate::pages::hytale_servers_page::HytaleServersPage>),
@@ -264,6 +273,7 @@ impl LauncherPage {
             LauncherPage::InstancePage(entity) => process(entity, window, cx),
             LauncherPage::Servers(entity) => process(entity, window, cx),
             LauncherPage::Horizon(entity) => process(entity, window, cx),
+            LauncherPage::HorizonInstance(entity) => process(entity, window, cx),
             LauncherPage::HorizonDiscover(entity) => process(entity, window, cx),
             LauncherPage::HytaleInstances(entity) => process(entity, window, cx),
             LauncherPage::HytaleServers(entity) => process(entity, window, cx),
@@ -652,6 +662,10 @@ impl LauncherUI {
                     _ => ListKind::Instances,
                 };
                 Ok(LauncherPage::Horizon(cx.new(|cx| HorizonListPage::new(kind, data, window, cx))))
+            },
+            PageType::HorizonInstance { id } => {
+                use crate::pages::horizon::instance::HorizonInstancePage;
+                Ok(LauncherPage::HorizonInstance(cx.new(|cx| HorizonInstancePage::new(id, data, window, cx))))
             },
             PageType::Hytale {
                 page: WorkspacePage::Servers,

@@ -1,15 +1,19 @@
 //! What the official launcher last said about Horizon's instances and servers. It's kept between
 //! pages, so switching to one shows it as it was left while it's asked again.
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use bridge::{
     handle::BackendHandle,
-    horizon::{Instance, Project, Request, Response, Server, ServerAction},
+    horizon::{FolderRequest, FolderResponse, Instance, Project, Request, Response, Server, ServerAction},
     instance::InstanceStatus,
-    message::MessageToBackend,
+    message::{MessageToBackend, QuickPlayLaunch},
     modal_action::ModalAction,
 };
-use gpui::{App, Context, SharedString, Window};
+use gpui::{App, Context, EventEmitter, SharedString, Window};
 use gpui_component::{WindowExt, notification::NotificationType};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -30,6 +34,11 @@ pub enum Registry {
     Loaded(Arc<[Project]>),
     Failed(SharedString),
 }
+
+/// Pandora changed something in an instance's folder.
+pub struct FolderChanged(pub PathBuf);
+
+impl EventEmitter<FolderChanged> for HorizonState {}
 
 pub struct HorizonState {
     backend: BackendHandle,
@@ -187,6 +196,16 @@ impl HorizonState {
         });
     }
 
+    pub fn instance(&self, id: &str) -> Option<&Instance> {
+        self.instances.iter().find(|instance| instance.id == id)
+    }
+
+    /// How long the game has been running, or 0 when it isn't.
+    pub fn session_secs(&self, instance: &str) -> u64 {
+        let started = self.games.get(instance).and_then(|game| game.get_finished_at());
+        started.map_or(0, |started| started.elapsed().as_secs())
+    }
+
     pub fn is_installed(&self, instance: &str, project: &str) -> bool {
         // A modpack is an instance of its own
         self.installed.get(instance).is_some_and(|projects| projects.contains(project))
@@ -287,6 +306,17 @@ impl HorizonState {
 /// Plays an instance as Pandora's selected Microsoft account, installing and preparing the game
 /// first if it has to.
 pub fn play(data: &DataEntities, instance: &Instance, window: &mut Window, cx: &mut App) {
+    play_at(data, instance, None, window, cx);
+}
+
+/// The same, going straight to a world or server.
+pub fn play_at(
+    data: &DataEntities,
+    instance: &Instance,
+    quick_play: Option<QuickPlayLaunch>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let account = data.accounts.read(cx).selected_account.clone();
     if account.as_ref().is_some_and(|account| account.offline) {
         let message = SharedString::from(t::horizon::needs_microsoft());
@@ -312,6 +342,7 @@ pub fn play(data: &DataEntities, instance: &Instance, window: &mut Window, cx: &
                 .cloned()
                 .unwrap_or_default(),
             account: account.map(|account| account.uuid),
+            quick_play,
         };
         Some(state.send(request, game.clone(), cx))
     });
@@ -331,6 +362,34 @@ pub fn play(data: &DataEntities, instance: &Instance, window: &mut Window, cx: &
         });
     })
     .detach();
+}
+
+/// Reads or changes something in an instance's folder, which needs no launcher.
+pub fn ask_folder(
+    backend: &BackendHandle,
+    home: Arc<Path>,
+    request: FolderRequest,
+) -> impl Future<Output = Result<FolderResponse, String>> + use<> {
+    let (channel, answer) = tokio::sync::oneshot::channel();
+    backend.send(MessageToBackend::HorizonFolder { home, request, channel });
+    async move { answer.await.unwrap_or_else(|_| Err(t::horizon::interrupted().into())) }
+}
+
+/// Changes something in an instance's folder, then has whatever shows it look again.
+pub fn change_folder(data: &DataEntities, home: &Path, request: FolderRequest, window: &mut Window, cx: &mut App) {
+    let answer = ask_folder(&data.backend_handle, home.into(), request);
+    let home = home.to_owned();
+    let state = data.horizon.clone();
+    window
+        .spawn(cx, async move |cx| {
+            let answer = answer.await;
+            state.update(cx, |_, cx| cx.emit(FolderChanged(home)));
+            if let Err(error) = answer {
+                let message = SharedString::from(format!("{}. {error}", t::horizon::change_error()));
+                _ = cx.update(|window, cx| window.push_notification((NotificationType::Error, message), cx));
+            }
+        })
+        .detach();
 }
 
 /// Changes something, then asks again how things stand. `progress` shows what's going on while it

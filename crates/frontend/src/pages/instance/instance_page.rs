@@ -1,7 +1,7 @@
 use bridge::{
     handle::BackendHandle,
     instance::{InstanceID, InstanceStatus},
-    message::MessageToBackend,
+    message::{LogSource, MessageToBackend},
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
@@ -264,7 +264,7 @@ impl InstanceSubpageType {
         tab
     }
 
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             InstanceSubpageType::Quickplay => t::instance::quickplay(),
             InstanceSubpageType::Logs => t::instance::logs::title(),
@@ -293,7 +293,8 @@ impl InstanceSubpageType {
                 InstanceSubpage::Quickplay(cx.new(|cx| InstanceQuickplaySubpage::new(instance, data, window, cx)))
             },
             InstanceSubpageType::Logs => {
-                InstanceSubpage::Logs(cx.new(|cx| InstanceLogsSubpage::new(instance, backend_handle, window, cx)))
+                let source = LogSource::Instance(instance.read(cx).id);
+                InstanceSubpage::Logs(cx.new(|cx| InstanceLogsSubpage::new(source, backend_handle, window, cx)))
             },
             InstanceSubpageType::Mods => {
                 InstanceSubpage::Mods(cx.new(|cx| {

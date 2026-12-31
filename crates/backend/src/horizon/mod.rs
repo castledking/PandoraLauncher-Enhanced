@@ -2,6 +2,7 @@
 //! install registry files ourselves. In particular a native mod can run arbitrary code.
 mod cli;
 mod find;
+pub mod folder;
 mod options;
 mod registry;
 mod skyline;
@@ -12,6 +13,7 @@ use std::{path::Path, sync::Arc};
 use bridge::{
     handle::FrontendHandle,
     horizon::{Installed, Instance, Kind, Request, Response, Review, ServerAction},
+    message::QuickPlayLaunch,
     modal_action::ModalAction,
 };
 use serde::Deserialize;
@@ -74,11 +76,21 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
             instance,
             account,
             options,
+            quick_play,
             ..
         } => {
             let mut args = owned(&["play", &format!("--instance={instance}")]);
             if let Some(account) = account {
                 args.push(format!("--account={account}"));
+            }
+            if let Some(quick_play) = quick_play {
+                let (option, target) = match quick_play {
+                    QuickPlayLaunch::Singleplayer(world) => ("world", world),
+                    QuickPlayLaunch::Multiplayer(address) => ("server", address),
+                    QuickPlayLaunch::Realms(_) => return Err("Horizon can’t open Realms directly.".into()),
+                };
+                let target = target.to_str().ok_or("Invalid world or server name")?;
+                args.push(format!("--{option}={target}"));
             }
             args.extend(options::game_args(&options.arguments)?);
             args
@@ -277,6 +289,7 @@ async fn respond(
             home,
             options,
             account,
+            ..
         } => {
             let guard = options.sandbox.then_some((instance.as_str(), home.as_path()));
             horizon.play(&arguments, *account, &context, guard).await?;
@@ -349,6 +362,7 @@ mod tests {
             home: "world".into(),
             options: Default::default(),
             account,
+            quick_play: None,
         };
         assert_eq!(args(&play(None)).unwrap(), ["play", "--instance=my-world"]);
         assert_eq!(

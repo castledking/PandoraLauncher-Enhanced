@@ -2,6 +2,7 @@ use std::ffi::OsString;
 
 use bridge::{
     handle::BackendHandle,
+    horizon::{self, FolderRequest},
     instance::{InstanceID, InstanceServerSummary, InstanceWorldSummary},
     message::{BridgeDataLoadState, MessageToBackend, QuickPlayLaunch},
     serial::AtomicOptionSerial,
@@ -23,6 +24,26 @@ use crate::{
     png_render_cache, root,
 };
 
+/// What the worlds and servers in the lists are played in.
+#[derive(Clone)]
+pub enum PlayIn {
+    Minecraft { id: InstanceID, name: SharedString },
+    Horizon(Box<horizon::Instance>),
+}
+
+impl PlayIn {
+    fn start(&self, quick_play: QuickPlayLaunch, data: &DataEntities, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::Minecraft { id, name } => {
+                root::start_instance(*id, name.clone(), Some(quick_play), data, window, cx);
+            },
+            Self::Horizon(instance) => {
+                crate::entity::horizon::play_at(data, instance, Some(quick_play), window, cx);
+            },
+        }
+    }
+}
+
 pub struct InstanceQuickplaySubpage {
     instance: Entity<InstanceEntry>,
     backend_handle: BackendHandle,
@@ -43,31 +64,19 @@ impl InstanceQuickplaySubpage {
     ) -> Self {
         let instance_entity = instance.clone();
         let instance = instance.read(cx);
-        let instance_id = instance.id;
+        let play_in = PlayIn::Minecraft {
+            id: instance.id,
+            name: instance.name.clone(),
+        };
 
         let worlds_state = instance.worlds_state.clone();
         let servers_state = instance.servers_state.clone();
 
-        let worlds = instance.worlds.read(cx).clone().map(|l| l.to_vec());
-        let worlds_list_delegate = WorldsListDelegate {
-            id: instance_id,
-            name: instance.name.clone(),
-            data: data.clone(),
-            loaded: worlds.is_some(),
-            worlds: worlds.clone().unwrap_or_default(),
-            searched: worlds.unwrap_or_default(),
-        };
+        let mut worlds_list_delegate = WorldsListDelegate::new(play_in.clone(), data);
+        worlds_list_delegate.set_worlds(instance.worlds.read(cx).clone().map(|l| l.to_vec()));
 
-        let servers = instance.servers.read(cx).clone().map(|l| l.to_vec());
-        let servers_list_delegate = ServersListDelegate {
-            id: instance_id,
-            name: instance.name.clone(),
-            data: data.clone(),
-            loaded: servers.is_some(),
-            servers: servers.clone().unwrap_or_default(),
-            searched: servers.unwrap_or_default(),
-            search_query: String::new(),
-        };
+        let mut servers_list_delegate = ServersListDelegate::new(play_in, data);
+        servers_list_delegate.set_servers(instance.servers.read(cx).clone().map(|l| l.to_vec()));
 
         let worlds = instance.worlds.clone();
         let servers = instance.servers.clone();
@@ -76,10 +85,7 @@ impl InstanceQuickplaySubpage {
         let world_list = cx.new(move |cx| {
             cx.observe(&worlds, |list: &mut ListState<WorldsListDelegate>, worlds, cx| {
                 let worlds = worlds.read(cx).clone().map(|l| l.to_vec());
-                let delegate = list.delegate_mut();
-                delegate.loaded = worlds.is_some();
-                delegate.worlds = worlds.clone().unwrap_or_default();
-                delegate.searched = worlds.unwrap_or_default();
+                list.delegate_mut().set_worlds(worlds);
                 cx.notify();
             })
             .detach();
@@ -119,8 +125,6 @@ impl InstanceQuickplaySubpage {
 
 impl Render for InstanceQuickplaySubpage {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        let theme = cx.theme();
-        let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
         let instance = self.instance.read(cx);
         let playtime = instance.playtime;
         let instance_id = instance.id;
@@ -137,11 +141,31 @@ impl Render for InstanceQuickplaySubpage {
                 .send_with_serial(MessageToBackend::RequestLoadServers { id: instance_id }, &self.servers_serial);
         }
 
+        quickplay_layout(
+            playtime.current_session_secs,
+            playtime.total_secs,
+            &self.world_list,
+            &self.server_list,
+            cx,
+        )
+    }
+}
+
+/// The playtime, over the lists of worlds and servers.
+pub fn quickplay_layout(
+    session_secs: u64,
+    total_secs: u64,
+    world_list: &Entity<ListState<WorldsListDelegate>>,
+    server_list: &Entity<ListState<ServersListDelegate>>,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    let bg_opacity = InterfaceConfig::get(cx).bg_opacity();
         let worlds_header = div().mb_1().ml_1().text_lg().child(t::instance::worlds());
         let servers_header = div().mb_1().ml_1().text_lg().child(t::instance::servers());
-        let total_playtime = format_playtime(playtime.total_secs);
-        let current_session = if playtime.current_session_secs > 0 {
-            format_playtime(playtime.current_session_secs)
+        let total_playtime = format_playtime(total_secs);
+        let current_session = if session_secs > 0 {
+            format_playtime(session_secs)
         } else {
             t::instance::current_session::not_running().into()
         };
@@ -179,7 +203,7 @@ impl Render for InstanceQuickplaySubpage {
                                 .rounded(theme.radius)
                                 .border_color(theme.border)
                                 .bg(theme.group_box.opacity(bg_opacity * 0.4))
-                                .child(List::new(&self.world_list).search_placeholder(t::common::search())),
+                                .child(List::new(world_list).search_placeholder(t::common::search())),
                         ),
                     )
                     .child(
@@ -191,11 +215,10 @@ impl Render for InstanceQuickplaySubpage {
                                 .rounded(theme.radius)
                                 .border_color(theme.border)
                                 .bg(theme.group_box.opacity(bg_opacity * 0.4))
-                                .child(List::new(&self.server_list).search_placeholder(t::common::search())),
+                                .child(List::new(server_list).search_placeholder(t::common::search())),
                         ),
                     ),
             )
-    }
 }
 
 fn card(label: impl Into<SharedString>, value: SharedString, theme: &Theme, bg_opacity: f32) -> Div {
@@ -227,12 +250,36 @@ pub fn format_playtime(total_secs: u64) -> SharedString {
 }
 
 pub struct WorldsListDelegate {
-    id: InstanceID,
-    name: SharedString,
+    play_in: PlayIn,
     data: DataEntities,
     loaded: bool,
     worlds: Vec<InstanceWorldSummary>,
     searched: Vec<InstanceWorldSummary>,
+    search_query: String,
+}
+
+impl WorldsListDelegate {
+    pub fn new(play_in: PlayIn, data: &DataEntities) -> Self {
+        Self {
+            play_in,
+            data: data.clone(),
+            loaded: false,
+            worlds: Vec::new(),
+            searched: Vec::new(),
+            search_query: String::new(),
+        }
+    }
+
+    pub fn set_worlds(&mut self, worlds: Option<Vec<InstanceWorldSummary>>) {
+        self.loaded = worlds.is_some();
+        self.worlds = worlds.unwrap_or_default();
+        self.search();
+    }
+
+    fn search(&mut self) {
+        let query = self.search_query.as_str();
+        self.searched = self.worlds.iter().filter(|w| w.title.contains(query)).cloned().collect();
+    }
 }
 
 impl ListDelegate for WorldsListDelegate {
@@ -280,8 +327,7 @@ impl ListDelegate for WorldsListDelegate {
                 .child(SharedString::from(summary.subtitle.clone())),
         );
 
-        let id = self.id;
-        let name = self.name.clone();
+        let play_in = self.play_in.clone();
         let data = self.data.clone();
         let target = summary.relative_path.file_name().unwrap_or_default().to_owned();
         let item = ListItem::new(ix).p_1().child(
@@ -290,14 +336,7 @@ impl ListDelegate for WorldsListDelegate {
                 .child(
                     div()
                         .child(Button::new(ix).success().icon(PandoraIcon::Play).on_click(move |_, window, cx| {
-                            root::start_instance(
-                                id,
-                                name.clone(),
-                                Some(QuickPlayLaunch::Singleplayer(target.clone().into())),
-                                &data,
-                                window,
-                                cx,
-                            );
+                            play_in.start(QuickPlayLaunch::Singleplayer(target.clone().into()), &data, window, cx);
                         }))
                         .px_2(),
                 )
@@ -312,15 +351,15 @@ impl ListDelegate for WorldsListDelegate {
     }
 
     fn perform_search(&mut self, query: &str, _window: &mut Window, _cx: &mut Context<ListState<Self>>) -> Task<()> {
-        self.searched = self.worlds.iter().filter(|w| w.title.contains(query)).cloned().collect();
+        self.search_query = query.to_owned();
+        self.search();
 
         Task::ready(())
     }
 }
 
 pub struct ServersListDelegate {
-    id: InstanceID,
-    name: SharedString,
+    play_in: PlayIn,
     data: DataEntities,
     loaded: bool,
     servers: Vec<InstanceServerSummary>,
@@ -436,8 +475,7 @@ impl ListDelegate for ServersListDelegate {
                 )
             });
 
-        let id = self.id;
-        let name = self.name.clone();
+        let play_in = self.play_in.clone();
         let data = self.data.clone();
         let target = OsString::from(summary.ip.to_string());
         let row_index = ix.row;
@@ -447,12 +485,12 @@ impl ListDelegate for ServersListDelegate {
             .small()
             .icon(PandoraIcon::ArrowUp)
             .disabled(!can_reorder || row_index == 0)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 let delegate = this.delegate_mut();
                 if !delegate.can_reorder() || row_index == 0 {
                     return;
                 }
-                delegate.reorder_servers(row_index, row_index.saturating_sub(1), cx);
+                delegate.reorder_servers(row_index, row_index.saturating_sub(1), window, cx);
             }));
 
         let move_down = Button::new(("server-down", row_index))
@@ -460,12 +498,12 @@ impl ListDelegate for ServersListDelegate {
             .small()
             .icon(PandoraIcon::ArrowDown)
             .disabled(!can_reorder || row_index + 1 >= self.searched.len())
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 let delegate = this.delegate_mut();
                 if !delegate.can_reorder() || row_index + 1 >= delegate.searched.len() {
                     return;
                 }
-                delegate.reorder_servers(row_index, row_index + 1, cx);
+                delegate.reorder_servers(row_index, row_index + 1, window, cx);
             }));
 
         let item = ListItem::new(ix).p_1().child(
@@ -474,14 +512,7 @@ impl ListDelegate for ServersListDelegate {
                 .child(
                     div()
                         .child(Button::new(ix).success().icon(PandoraIcon::Play).on_click(move |_, window, cx| {
-                            root::start_instance(
-                                id,
-                                name.clone(),
-                                Some(QuickPlayLaunch::Multiplayer(target.clone())),
-                                &data,
-                                window,
-                                cx,
-                            );
+                            play_in.start(QuickPlayLaunch::Multiplayer(target.clone()), &data, window, cx);
                         }))
                         .px_2(),
                 )
@@ -505,11 +536,27 @@ impl ListDelegate for ServersListDelegate {
 }
 
 impl ServersListDelegate {
+    pub fn new(play_in: PlayIn, data: &DataEntities) -> Self {
+        Self {
+            play_in,
+            data: data.clone(),
+            loaded: false,
+            servers: Vec::new(),
+            searched: Vec::new(),
+            search_query: String::new(),
+        }
+    }
+
+    /// Whether some of the servers haven't answered yet.
+    pub fn waiting(&self) -> bool {
+        self.servers.iter().any(|server| server.pinging)
+    }
+
     fn can_reorder(&self) -> bool {
         self.search_query.is_empty()
     }
 
-    fn set_servers(&mut self, servers: Option<Vec<InstanceServerSummary>>) {
+    pub fn set_servers(&mut self, servers: Option<Vec<InstanceServerSummary>>) {
         self.loaded = servers.is_some();
         self.servers = servers.unwrap_or_default();
         self.searched = self.apply_search(&self.search_query);
@@ -523,16 +570,31 @@ impl ServersListDelegate {
         }
     }
 
-    fn reorder_servers(&mut self, from_index: usize, to_index: usize, cx: &mut Context<ListState<Self>>) {
+    fn reorder_servers(
+        &mut self,
+        from_index: usize,
+        to_index: usize,
+        window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) {
         if !self.can_reorder() {
             return;
         }
 
-        self.data.backend_handle.send(MessageToBackend::ReorderServers {
-            id: self.id,
-            from_index,
-            to_index,
-        });
+        match &self.play_in {
+            PlayIn::Minecraft { id, .. } => self.data.backend_handle.send(MessageToBackend::ReorderServers {
+                id: *id,
+                from_index,
+                to_index,
+            }),
+            PlayIn::Horizon(instance) => {
+                let request = FolderRequest::MoveServer {
+                    from: from_index,
+                    to: to_index,
+                };
+                crate::entity::horizon::change_folder(&self.data, &instance.home, request, window, cx);
+            },
+        }
         cx.notify();
     }
 }

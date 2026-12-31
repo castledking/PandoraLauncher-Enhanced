@@ -6,6 +6,7 @@ use std::{
 
 use bridge::{
     handle::BackendHandle,
+    horizon::{FolderRequest, FolderResponse},
     instance::{InstanceID, InstanceScreenshotSummary},
     message::{BridgeDataLoadState, MessageToBackend},
     serial::AtomicOptionSerial,
@@ -29,17 +30,31 @@ use rustc_hash::FxHashSet;
 use schema::unique_bytes::UniqueBytes;
 
 use crate::{
-    entity::{DataEntities, instance::InstanceEntry},
+    entity::{DataEntities, horizon, instance::InstanceEntry},
     icon::PandoraIcon,
     interface_config::{InterfaceConfig, ScreenshotSort},
     png_render_cache,
 };
 
+/// Where the screenshots shown are from.
+enum Source {
+    Instance {
+        id: InstanceID,
+        state: BridgeDataLoadState,
+        serial: AtomicOptionSerial,
+    },
+    /// One of Horizon's instances, by its folder.
+    Horizon {
+        home: Arc<Path>,
+        data: DataEntities,
+    },
+}
+
 pub struct InstanceScreenshotsSubpage {
-    instance: Entity<InstanceEntry>,
+    source: Source,
+    screenshots: Entity<Option<Arc<[InstanceScreenshotSummary]>>>,
     backend_handle: BackendHandle,
-    screenshots_state: BridgeDataLoadState,
-    screenshots_serial: AtomicOptionSerial,
+    load_task: Task<()>,
     thumbs: HashMap<Arc<Path>, LoadedThumbnail>,
     thumb_queue: VecDeque<InstanceScreenshotSummary>,
     thumb_task: Option<Task<()>>,
@@ -66,12 +81,84 @@ impl InstanceScreenshotsSubpage {
         window: &mut gpui::Window,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
-        let instance_entity = instance.clone();
+        cx.observe(instance, |_, _, cx| {
+            cx.notify();
+        })
+        .detach();
         let instance = instance.read(cx);
-
-        let screenshots_state = instance.screenshots_state.clone();
+        let source = Source::Instance {
+            id: instance.id,
+            state: instance.screenshots_state.clone(),
+            serial: AtomicOptionSerial::default(),
+        };
         let screenshots = instance.screenshots.clone();
+        Self::with_source(source, screenshots, data, window, cx)
+    }
 
+    pub fn for_horizon(home: Arc<Path>, data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let screenshots = cx.new(|_| None);
+        let source = Source::Horizon {
+            home,
+            data: data.clone(),
+        };
+        let mut this = Self::with_source(source, screenshots, data, window, cx);
+        this.reload(cx);
+        cx.subscribe(&data.horizon, |this, _, horizon::FolderChanged(changed), cx| {
+            if matches!(&this.source, Source::Horizon { home, .. } if **home == **changed) {
+                this.reload(cx);
+            }
+        })
+        .detach();
+        // The game took more while it had the screen
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.reload(cx);
+            }
+        })
+        .detach();
+        this
+    }
+
+    /// Reads the folder of a Horizon instance again. Nothing watches those.
+    fn reload(&mut self, cx: &mut Context<Self>) {
+        let Source::Horizon { home, .. } = &self.source else {
+            return;
+        };
+        let answer = horizon::ask_folder(&self.backend_handle, home.clone(), FolderRequest::Screenshots);
+        let screenshots = self.screenshots.clone();
+        self.load_task = cx.spawn(async move |_, cx| {
+            let found = match answer.await {
+                Ok(FolderResponse::Screenshots(found)) => found,
+                _ => Arc::from([]),
+            };
+            screenshots.update(cx, |screenshots, cx| {
+                if screenshots.as_ref() != Some(&found) {
+                    *screenshots = Some(found);
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    fn delete(&mut self, path: Arc<Path>, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.source {
+            Source::Instance { id, .. } => {
+                self.backend_handle.send(MessageToBackend::DeleteScreenshots { id: *id, path });
+            },
+            Source::Horizon { home, data } => {
+                let request = FolderRequest::DeleteScreenshot(path);
+                horizon::change_folder(data, home, request, window, cx);
+            },
+        }
+    }
+
+    fn with_source(
+        source: Source,
+        screenshots: Entity<Option<Arc<[InstanceScreenshotSummary]>>>,
+        data: &DataEntities,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let search_state = cx.new(|cx| InputState::new(window, cx).placeholder(t::common::search()));
         cx.subscribe(&search_state, Self::on_search).detach();
 
@@ -80,18 +167,13 @@ impl InstanceScreenshotsSubpage {
         })
         .detach();
 
-        cx.observe(&instance_entity, |_, _, cx| {
-            cx.notify();
-        })
-        .detach();
-
         cx.on_release(Self::clear_preview).detach();
 
         let mut this = Self {
-            instance: instance_entity,
+            source,
+            screenshots,
             backend_handle: data.backend_handle.clone(),
-            screenshots_state,
-            screenshots_serial: AtomicOptionSerial::default(),
+            load_task: Task::ready(()),
             thumbs: HashMap::new(),
             thumb_queue: VecDeque::new(),
             thumb_task: None,
@@ -119,7 +201,7 @@ impl InstanceScreenshotsSubpage {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let all = self.instance.read(cx).screenshots.read(cx).clone().unwrap_or_default();
+        let all = self.screenshots.read(cx).clone().unwrap_or_default();
         let config = InterfaceConfig::get(cx);
         let list = config.screenshot_list;
         self.listed = sorted_matches(&all, &self.search_query, config.screenshot_sort).into();
@@ -347,7 +429,6 @@ impl InstanceScreenshotsSubpage {
             if let Some((_, w, h)) = &self.full_image {
                 details.push_str(&format!("   ·   {w} × {h}"));
             }
-            let id = self.instance.read(cx).id;
             let tools = h_flex()
                 .gap_1()
                 .flex_wrap()
@@ -373,7 +454,7 @@ impl InstanceScreenshotsSubpage {
                         .tooltip(t::instance::screenshots::copy())
                         .on_click(move |_, _, cx| copy_image(&copy, cx)),
                 )
-                .child(self.delete_button(id, &item.path, "delete", cx));
+                .child(self.delete_button(&item.path, "delete", cx));
             layout = layout.child(
                 v_flex()
                     .flex_1()
@@ -389,29 +470,18 @@ impl InstanceScreenshotsSubpage {
         layout
     }
 
-    fn delete_button(
-        &self,
-        id: InstanceID,
-        path: &Arc<Path>,
-        button_id: impl Into<ElementId>,
-        cx: &Context<Self>,
-    ) -> Button {
+    fn delete_button(&self, path: &Arc<Path>, button_id: impl Into<ElementId>, cx: &Context<Self>) -> Button {
         if self.confirming_delete.lock().contains(path) {
-            let backend_handle = self.backend_handle.clone();
             let confirming_delete = self.confirming_delete.clone();
             let delete_path = path.clone();
-            Button::new(button_id)
-                .danger()
-                .icon(PandoraIcon::Check)
-                .on_click(cx.listener(move |_, _, _, cx| {
+            Button::new(button_id).danger().icon(PandoraIcon::Check).on_click(cx.listener(
+                move |this, _, window, cx| {
                     cx.stop_propagation();
                     confirming_delete.lock().remove(&delete_path);
-                    backend_handle.send(MessageToBackend::DeleteScreenshots {
-                        id,
-                        path: delete_path.clone(),
-                    });
+                    this.delete(delete_path.clone(), window, cx);
                     cx.notify();
-                }))
+                },
+            ))
         } else {
             let confirming_delete = self.confirming_delete.clone();
             let arm_path = path.clone();
@@ -431,18 +501,15 @@ impl InstanceScreenshotsSubpage {
 impl Render for InstanceScreenshotsSubpage {
     fn render(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
         let muted_foreground = cx.theme().muted_foreground;
-        let instance = self.instance.read(cx);
-        let instance_id = instance.id;
-
-        self.screenshots_state.set_observed();
-        if self.screenshots_state.should_load() {
-            self.backend_handle.send_with_serial(
-                MessageToBackend::RequestLoadScreenshots { id: instance_id },
-                &self.screenshots_serial,
-            );
+        if let Source::Instance { id, state, serial } = &self.source {
+            state.set_observed();
+            if state.should_load() {
+                self.backend_handle
+                    .send_with_serial(MessageToBackend::RequestLoadScreenshots { id: *id }, serial);
+            }
         }
 
-        let all_screenshots = instance.screenshots.read(cx).clone();
+        let all_screenshots = self.screenshots.read(cx).clone();
         let Some(all_screenshots) = all_screenshots else {
             return v_flex()
                 .size_full()
@@ -595,14 +662,9 @@ impl Render for InstanceScreenshotsSubpage {
                                                     }),
                                             )
                                             .child(
-                                                self.delete_button(
-                                                    instance_id,
-                                                    &path,
-                                                    ("screenshot-delete", index),
-                                                    cx,
-                                                )
-                                                .compact()
-                                                .small(),
+                                                self.delete_button(&path, ("screenshot-delete", index), cx)
+                                                    .compact()
+                                                    .small(),
                                             ),
                                     ),
                             ),
@@ -639,7 +701,6 @@ impl InstanceScreenshotsSubpage {
         let folder_path = screenshot.path.clone();
         let prev_path = index.checked_sub(1).and_then(|index| screenshots.get(index)).cloned();
         let next_path = screenshots.get(index + 1).cloned();
-        let id = self.instance.read(cx).id;
 
         let header = h_flex()
             .px_2()
@@ -672,7 +733,7 @@ impl InstanceScreenshotsSubpage {
                     copy_image(&copy_path, cx);
                 }
             }))
-            .child(self.delete_button(id, &delete_path, "delete", cx));
+            .child(self.delete_button(&delete_path, "delete", cx));
 
         let body = self.preview(cx);
 

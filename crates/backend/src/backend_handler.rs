@@ -13,7 +13,7 @@ use bridge::{
     instance::{ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceID},
     keep_alive::KeepAlive,
     message::{
-        AccountCapesResult, AccountSkinResult, EmbeddedOrRaw, GameOutputMsg, LogFiles, MessageToBackend,
+        AccountCapesResult, AccountSkinResult, EmbeddedOrRaw, GameOutputMsg, LogFiles, LogSource, MessageToBackend,
         MessageToFrontend, QuickPlayLaunch,
     },
     meta::MetadataResult,
@@ -70,6 +70,14 @@ use crate::{
 };
 
 impl BackendState {
+    fn logs_folder(&self, source: &LogSource) -> Option<PathBuf> {
+        let game_folder = match source {
+            LogSource::Instance(id) => self.instance_state.read().instances.get(*id)?.dot_minecraft_path.clone(),
+            LogSource::Folder(folder) => folder.clone(),
+        };
+        Some(game_folder.join("logs"))
+    }
+
     pub async fn handle_message(self: &Arc<Self>, message: MessageToBackend) {
         match message {
             MessageToBackend::RequestMetadata { request, force_reload } => {
@@ -1584,11 +1592,11 @@ impl BackendState {
             MessageToBackend::Sleep5s => {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             },
-            MessageToBackend::ReadLog { instance, path, send } => {
+            MessageToBackend::ReadLog { source, path, send } => {
                 let frontend = self.send.clone();
                 let serial = AtomicOptionSerial::default();
 
-                let file = match std::fs::File::open(path) {
+                let file = match std::fs::File::open(&path) {
                     Ok(file) => file,
                     Err(e) => {
                         let error = format!("Unable to read file: {e}");
@@ -1646,16 +1654,21 @@ impl BackendState {
                 let initial_data = buffer.to_vec();
                 let file = tokio::fs::File::from_std(reader.into_inner());
                 let backend = Arc::downgrade(self);
+                let log_path = path;
                 tokio::task::spawn(async move {
                     let mut factory = ArcStrFactory::default();
                     let stream = tokio::io::AsyncReadExt::chain(initial_data.as_slice(), file);
                     let mut reader = tokio::io::BufReader::new(stream);
                     let mut line = Vec::new();
-                    let is_running = || {
-                        backend.upgrade().is_some_and(|backend| {
-                            backend.instance_state.read().instances.get(instance)
+                    let is_running = || match &source {
+                        LogSource::Instance(instance) => backend.upgrade().is_some_and(|backend| {
+                            backend.instance_state.read().instances.get(*instance)
                                 .is_some_and(|entry| entry.status() != bridge::instance::InstanceStatus::NotRunning)
-                        })
+                        }),
+                        // Pandora doesn't run it, but a log still being written was changed just now
+                        LogSource::Folder(_) => std::fs::metadata(&log_path)
+                            .and_then(|metadata| metadata.modified())
+                            .is_ok_and(|time| time.elapsed().is_ok_and(|age| age < Duration::from_secs(2))),
                     };
                     loop {
                         tokio::select! {
@@ -1694,9 +1707,10 @@ impl BackendState {
                     }
                 });
             },
-            MessageToBackend::GetLogFiles { instance: id, channel } => {
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    let logs = instance.dot_minecraft_path.join("logs");
+            MessageToBackend::GetLogFiles { source, channel } => {
+                if let Some(logs) = self.logs_folder(&source) {
+                    // Skyline says in a text file which mods it left out, and why
+                    let with_notes = matches!(source, LogSource::Folder(_));
 
                     if let Ok(read_dir) = std::fs::read_dir(logs) {
                         let mut paths_with_time = Vec::new();
@@ -1719,7 +1733,7 @@ impl BackendState {
                             }
                             if filename.ends_with(".log.gz") {
                                 total_gzipped_size += metadata.len();
-                            } else if !filename.ends_with(".log") {
+                            } else if !filename.ends_with(".log") && !(with_notes && filename.ends_with(".txt")) {
                                 continue;
                             }
 
@@ -2148,6 +2162,12 @@ impl BackendState {
                     _ = channel.send(crate::horizon::run(launcher, request, context, modal_action).await);
                 });
             },
+            MessageToBackend::HorizonFolder { home, request, channel } => {
+                let backend = self.clone();
+                tokio::spawn(async move {
+                    _ = channel.send(crate::horizon::folder::run(backend, home, request).await);
+                });
+            },
             MessageToBackend::FindHytaleInstalls { channel } => {
                 let this = self.clone();
                 tokio::task::spawn_blocking(move || channel.send(this.hytale_installs()));
@@ -2290,12 +2310,10 @@ impl BackendState {
             MessageToBackend::ApplyServerSync { plan, modal_action } => {
                 self.apply_server_sync(plan, modal_action).await;
             },
-            MessageToBackend::CleanupOldLogFiles { instance: id } => {
+            MessageToBackend::CleanupOldLogFiles { source } => {
                 let mut deleted = 0;
 
-                if let Some(instance) = self.instance_state.write().instances.get_mut(id) {
-                    let logs = instance.dot_minecraft_path.join("logs");
-
+                if let Some(logs) = self.logs_folder(&source) {
                     if let Ok(read_dir) = std::fs::read_dir(logs) {
                         for file in read_dir {
                             let Ok(entry) = file else {

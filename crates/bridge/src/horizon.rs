@@ -1,10 +1,16 @@
 //! The official launcher owns Horizon's instances, authentication and server runtime.
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::instance::InstanceStatus;
+use crate::{
+    instance::{InstanceScreenshotSummary, InstanceServerSummary, InstanceStatus, InstanceWorldSummary},
+    message::QuickPlayLaunch,
+};
 
 /// Skyline installs a user wrapper even when the system command is installed.
 /// Flatpak's own XDG_DATA_HOME points at a different, empty installation.
@@ -204,6 +210,8 @@ pub enum Request {
         options: PlayOptions,
         /// Pandora's selected Microsoft account, for Horizon to play as.
         account: Option<Uuid>,
+        /// The world or server to go to at once.
+        quick_play: Option<QuickPlayLaunch>,
     },
     Servers,
     CreateServer {
@@ -249,5 +257,25 @@ pub enum Response {
     Link(Arc<str>),
     /// Installed, except for native mods the player hasn't allowed in Horizon yet.
     NativeModsOff,
+    Done,
+}
+
+/// What Pandora reads and changes in an instance's folder itself.
+#[derive(Clone, Debug)]
+pub enum FolderRequest {
+    Worlds,
+    Servers,
+    MoveServer {
+        from: usize,
+        to: usize,
+    },
+    Screenshots,
+    DeleteScreenshot(Arc<Path>),
+}
+
+pub enum FolderResponse {
+    Worlds(Arc<[InstanceWorldSummary]>),
+    Servers(Arc<[InstanceServerSummary]>),
+    Screenshots(Arc<[InstanceScreenshotSummary]>),
     Done,
 }

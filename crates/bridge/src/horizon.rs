@@ -4,11 +4,15 @@ use std::{
     sync::Arc,
 };
 
+use schema::content_label::ContentLabelEdit;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    instance::{InstanceScreenshotSummary, InstanceServerSummary, InstanceStatus, InstanceWorldSummary},
+    instance::{
+        ContentFolder, InstanceContentSummary, InstanceScreenshotSummary, InstanceServerSummary, InstanceStatus,
+        InstanceWorldSummary,
+    },
     message::QuickPlayLaunch,
 };
 
@@ -150,11 +154,17 @@ impl Review {
     }
 }
 
-/// Something installed in an instance.
-#[derive(Clone, Debug, Deserialize)]
+/// Something Horizon's own browser installed in an instance.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
 pub struct Installed {
     pub source: String,
     pub project: String,
+    pub title: String,
+    /// The version, as its author wrote it.
+    pub number: String,
+    /// Where it is in the instance's folder, such as `resourcepacks/name.zip`.
+    pub file: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,6 +239,17 @@ pub enum Request {
     Panel(PathBuf),
     Registry,
     Installed(String),
+    /// Removes what Horizon's browser installed.
+    RemoveContent {
+        instance: String,
+        project: String,
+    },
+    /// Turns a mod Horizon's browser installed on or off. Packs can't be.
+    SetModEnabled {
+        instance: String,
+        project: String,
+        enabled: bool,
+    },
     Review {
         instance: String,
         kind: Kind,
@@ -260,6 +281,13 @@ pub enum Response {
     Done,
 }
 
+/// A file in one of an instance's content folders.
+#[derive(Clone, Debug)]
+pub struct Content {
+    pub path: Arc<Path>,
+    pub summary: InstanceContentSummary,
+}
+
 /// What Pandora reads and changes in an instance's folder itself.
 #[derive(Clone, Debug)]
 pub enum FolderRequest {
@@ -271,11 +299,27 @@ pub enum FolderRequest {
     },
     Screenshots,
     DeleteScreenshot(Arc<Path>),
+    Content(ContentFolder),
+    SetEnabled {
+        paths: Vec<Arc<Path>>,
+        enabled: bool,
+    },
+    DeleteContent(Vec<Arc<Path>>),
+    SetLabel {
+        folder: ContentFolder,
+        paths: Vec<Arc<Path>>,
+        edit: ContentLabelEdit,
+    },
 }
 
 pub enum FolderResponse {
     Worlds(Arc<[InstanceWorldSummary]>),
     Servers(Arc<[InstanceServerSummary]>),
     Screenshots(Arc<[InstanceScreenshotSummary]>),
+    Content {
+        files: Arc<[Content]>,
+        /// The IDs of the mods that are on.
+        mods_on: Arc<[String]>,
+    },
     Done,
 }

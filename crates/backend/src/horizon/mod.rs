@@ -122,6 +122,17 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
         Request::ForgetServer(dir) => owned(&["servers", "forget", folder(dir)?]),
         Request::Panel(dir) => owned(&["servers", "run", folder(dir)?, "--", "panel"]),
         Request::Installed(instance) => owned(&["--json", "mods", "list", &format!("--instance={instance}")]),
+        Request::RemoveContent { instance, project } => {
+            owned(&["mods", "remove", &format!("--instance={instance}"), "--", project])
+        },
+        Request::SetModEnabled {
+            instance,
+            project,
+            enabled,
+        } => {
+            let switch = if *enabled { "enable" } else { "disable" };
+            owned(&["mods", switch, &format!("--instance={instance}"), "--", project])
+        },
         Request::Review {
             instance,
             kind,

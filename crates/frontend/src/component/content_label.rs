@@ -5,12 +5,13 @@
 //! instance or server, then the global label for that content, then (for the category) the
 //! category its Modrinth or CurseForge tags put it in.
 
-use std::{rc::Rc, sync::Arc};
+use std::{path::Path, rc::Rc, sync::Arc};
 
 use bridge::{
     content_label::{ContentTags, ProjectTags, project_tag_key, project_tag_key_of_global_key},
     handle::BackendHandle,
-    instance::{InstanceContentID, InstanceID},
+    horizon::FolderRequest,
+    instance::{ContentFolder, InstanceContentID, InstanceID},
     message::MessageToBackend,
 };
 use gpui::{prelude::*, *};
@@ -28,6 +29,7 @@ use schema::{
 use ustr::Ustr;
 
 use crate::{
+    entity::horizon::{self, HorizonState},
     icon::PandoraIcon,
     interface_config::{ContentCategory, InterfaceConfig, OTHER_CONTENT_CATEGORY},
     pages::modrinth_page::icon_for,
@@ -352,6 +354,13 @@ pub enum LabelTarget {
         instance: InstanceID,
         content_ids: Arc<[InstanceContentID]>,
     },
+    /// Files in the folder of one of Horizon's instances.
+    Horizon {
+        state: Entity<HorizonState>,
+        home: Arc<Path>,
+        folder: ContentFolder,
+        paths: Vec<Arc<Path>>,
+    },
     /// One of a modpack's own files, known by its [`schema::content_label::child_label_keys`].
     Child {
         instance: InstanceID,
@@ -373,6 +382,19 @@ impl LabelTarget {
                     content_ids: content_ids.to_vec(),
                     edit,
                 });
+            },
+            LabelTarget::Horizon {
+                state,
+                home,
+                folder,
+                paths,
+            } => {
+                let request = FolderRequest::SetLabel {
+                    folder: *folder,
+                    paths: paths.clone(),
+                    edit,
+                };
+                horizon::change_folder_quietly(state, home, request, cx);
             },
             LabelTarget::Child {
                 instance,

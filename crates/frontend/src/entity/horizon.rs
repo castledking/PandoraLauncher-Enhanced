@@ -8,14 +8,17 @@ use std::{
 
 use bridge::{
     handle::BackendHandle,
-    horizon::{FolderRequest, FolderResponse, Instance, Project, Request, Response, Server, ServerAction},
+    horizon::{
+        FolderRequest, FolderResponse, Installed, Instance, Kind, Project, Request, Response, Server, ServerAction,
+    },
+    install::ContentInstall,
     instance::InstanceStatus,
     message::{MessageToBackend, QuickPlayLaunch},
     modal_action::ModalAction,
 };
-use gpui::{App, Context, EventEmitter, SharedString, Window};
+use gpui::{App, Context, Entity, EventEmitter, SharedString, Window};
 use gpui_component::{WindowExt, notification::NotificationType};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use crate::{entity::DataEntities, interface_config::InterfaceConfig, modals::generic};
 
@@ -58,9 +61,11 @@ pub struct HorizonState {
     /// What's being done to a server, by its folder.
     working: FxHashMap<PathBuf, ServerAction>,
     /// The registry projects in the instances that have been looked at.
-    installed: FxHashMap<String, FxHashSet<String>>,
+    installed: FxHashMap<String, Vec<Installed>>,
     /// The registry project being installed.
     pub installing: Option<String>,
+    /// What Discover starts out looking for.
+    pub discover_kind: Kind,
 }
 
 type Answer = Result<Response, String>;
@@ -83,6 +88,7 @@ impl HorizonState {
             working: Default::default(),
             installed: Default::default(),
             installing: None,
+            discover_kind: Kind::Mod,
         }
     }
 
@@ -190,10 +196,14 @@ impl HorizonState {
         let instance = instance.to_owned();
         self.ask(Request::Installed(instance.clone()), cx, move |this, answer, _| {
             if let Ok(Response::Installed(list)) = answer {
-                let projects = list.into_iter().map(|installed| installed.project).collect();
-                this.installed.insert(instance, projects);
+                this.installed.insert(instance, list);
             }
         });
+    }
+
+    /// What Horizon's browser has put in an instance, as far as it's been looked at.
+    pub fn installed(&self, instance: &str) -> &[Installed] {
+        self.installed.get(instance).map_or(&[], Vec::as_slice)
     }
 
     pub fn instance(&self, id: &str) -> Option<&Instance> {
@@ -208,7 +218,7 @@ impl HorizonState {
 
     pub fn is_installed(&self, instance: &str, project: &str) -> bool {
         // A modpack is an instance of its own
-        self.installed.get(instance).is_some_and(|projects| projects.contains(project))
+        self.installed(instance).iter().any(|installed| installed.project == project)
             || self.instances.iter().any(|instance| instance.id.strip_prefix("pack:") == Some(project))
     }
 
@@ -392,6 +402,80 @@ pub fn change_folder(data: &DataEntities, home: &Path, request: FolderRequest, w
         .detach();
 }
 
+/// The same from where there's no window to say what went wrong in.
+pub fn change_folder_quietly(state: &Entity<HorizonState>, home: &Path, request: FolderRequest, cx: &mut App) {
+    let home = home.to_owned();
+    state.update(cx, |state, cx| {
+        let answer = ask_folder(&state.backend, home.as_path().into(), request);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = answer.await {
+                log::error!("Unable to change {}: {error}", home.display());
+            }
+            _ = this.update(cx, |_, cx| cx.emit(FolderChanged(home)));
+        })
+        .detach();
+    });
+}
+
+/// Removes or switches what Horizon's browser installed in an instance, one after the other, as its
+/// launcher keeps them all in the same file.
+pub fn change_installed(
+    data: &DataEntities,
+    instance: &str,
+    requests: Vec<Request>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state = data.horizon.clone();
+    let instance = instance.to_owned();
+    state.update(cx, |state, _| state.changes += 1);
+    window
+        .spawn(cx, async move |cx| {
+            let mut problem = None;
+            for request in requests {
+                let answer = state.update(cx, |state, cx| state.send(request, ModalAction::default(), cx));
+                if let Err(error) = answer.await {
+                    problem = Some(error);
+                    break;
+                }
+            }
+            state.update(cx, |state, cx| {
+                state.changes -= 1;
+                state.load_installed(&instance, cx);
+                if let Some(home) = state.instance(&instance).map(|instance| instance.home.clone()) {
+                    cx.emit(FolderChanged(home));
+                }
+                state.refresh(cx);
+                cx.notify();
+            });
+            if let Some(error) = problem {
+                let message = SharedString::from(format!("{}. {error}", t::horizon::change_error()));
+                _ = cx.update(|window, cx| window.push_notification((NotificationType::Error, message), cx));
+            }
+        })
+        .detach();
+}
+
+/// Puts files in an instance's folder, showing how it goes.
+pub fn install_files(data: &DataEntities, home: &Path, content: ContentInstall, window: &mut Window, cx: &mut App) {
+    let modal_action = ModalAction::default();
+    generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action.clone());
+    let state = data.horizon.clone();
+    let backend = data.backend_handle.clone();
+    let home = home.to_owned();
+    cx.spawn(async move |cx| {
+        backend.send(MessageToBackend::InstallContent {
+            content,
+            modal_action: modal_action.clone(),
+        });
+        while modal_action.get_finished_at().is_none() {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+        }
+        state.update(cx, |_, cx| cx.emit(FolderChanged(home)));
+    })
+    .detach();
+}
+
 /// Changes something, then asks again how things stand. `progress` shows what's going on while it
 /// takes its time; without it only an error is shown.
 pub fn change(
@@ -487,7 +571,11 @@ pub fn open_launcher(data: &DataEntities, window: &mut Window, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use bridge::{horizon::Instance, instance::InstanceStatus, modal_action::ModalAction};
+    use bridge::{
+        horizon::{Installed, Instance},
+        instance::InstanceStatus,
+        modal_action::ModalAction,
+    };
 
     use super::HorizonState;
 
@@ -533,7 +621,11 @@ mod tests {
         let mut state = state(serde_json::json!([
             {"id": "pack:sky", "name": "Sky", "home": "/a", "kind": "pack"},
         ]));
-        state.installed.insert("default".into(), ["map".to_owned()].into_iter().collect());
+        let map = Installed {
+            project: "map".into(),
+            ..Default::default()
+        };
+        state.installed.insert("default".into(), vec![map]);
         assert!(state.is_installed("default", "sky"));
         assert!(state.is_installed("default", "map"));
         assert!(!state.is_installed("other", "map"));

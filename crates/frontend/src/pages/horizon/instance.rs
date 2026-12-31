@@ -1,5 +1,7 @@
 //! A Horizon instance's own page, opened from its card or row, with tabs a Minecraft instance has.
-//! What's in its folder is read and changed by Pandora itself, without Horizon's launcher.
+//! What's in its folder is read and changed by Pandora itself. What Horizon's browser installed goes
+//! through its launcher.
+mod content;
 mod quickplay;
 
 use std::{
@@ -7,7 +9,10 @@ use std::{
     sync::Arc,
 };
 
-use bridge::{horizon::Instance, message::LogSource};
+use bridge::{
+    horizon::{Instance, Kind},
+    message::LogSource,
+};
 use gpui::{prelude::*, *};
 use gpui_component::{
     button::{Button, ButtonVariants},
@@ -22,7 +27,7 @@ use crate::{
     interface_config::InterfaceConfig,
     pages::{
         instance::{
-            instance_page::InstanceSubpageType, logs_subpage::InstanceLogsSubpage,
+            content_subpage::ContentType, instance_page::InstanceSubpageType, logs_subpage::InstanceLogsSubpage,
             screenshots_subpage::InstanceScreenshotsSubpage,
         },
         page::Page,
@@ -39,10 +44,13 @@ const INSTANCES: PageType = PageType::Horizon {
 };
 
 /// The tabs, in the order a Minecraft instance has them.
-const TABS: [InstanceSubpageType; 3] = [
+const TABS: [InstanceSubpageType; 6] = [
     InstanceSubpageType::Quickplay,
     InstanceSubpageType::Logs,
+    InstanceSubpageType::Mods,
+    InstanceSubpageType::ResourcePacks,
     InstanceSubpageType::Screenshots,
+    InstanceSubpageType::Shaders,
 ];
 
 /// Opens an instance's page.
@@ -53,9 +61,10 @@ pub fn open(instance: &str, window: &mut Window, cx: &mut App) {
     root::switch_page(page, &[INSTANCES], window, cx);
 }
 
-/// Opens Discover to add mods to an instance, coming back to its page afterwards.
-fn add_mods(instance: &str, window: &mut Window, cx: &mut App) {
+/// Opens Discover to add something to an instance, coming back to its page afterwards.
+fn discover_for(data: &DataEntities, instance: &str, kind: Kind, window: &mut Window, cx: &mut App) {
     InterfaceConfig::get_mut(cx).workspace.horizon_target = Some(instance.to_owned());
+    data.horizon.update(cx, |state, _| state.discover_kind = kind);
     let page = PageType::HorizonInstance {
         id: instance.to_owned().into(),
     };
@@ -106,7 +115,14 @@ impl HorizonInstancePage {
     ) -> AnyView {
         let data = &self.data;
         let home: Arc<Path> = instance.home.as_path().into();
+        let content = |content_type, window: &mut Window, cx: &mut App| {
+            cx.new(|cx| content::HorizonContentSubpage::new(instance, content_type, data, window, cx))
+                .into()
+        };
         match tab {
+            InstanceSubpageType::Mods => content(ContentType::Mods, window, cx),
+            InstanceSubpageType::ResourcePacks => content(ContentType::ResourcePacks, window, cx),
+            InstanceSubpageType::Shaders => content(ContentType::Shaders, window, cx),
             InstanceSubpageType::Quickplay => {
                 cx.new(|cx| quickplay::HorizonQuickplaySubpage::new(instance, data, window, cx)).into()
             },
@@ -131,12 +147,12 @@ impl Page for HorizonInstancePage {
             .label(t::horizon::open_folder())
             .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx));
         let add_mods = instance.takes_content().then(|| {
-            let id = instance.id.clone();
+            let (data, id) = (self.data.clone(), instance.id.clone());
             Button::new("horizon-page-add-mods")
                 .info()
                 .icon(PandoraIcon::Puzzle)
                 .label(t::horizon::instances::add_mods())
-                .on_click(move |_, window, cx| add_mods(&id, window, cx))
+                .on_click(move |_, window, cx| discover_for(&data, &id, Kind::Mod, window, cx))
         });
         let item = Item::Instance(instance);
         Some(
@@ -226,8 +242,8 @@ mod tests {
 
     #[test]
     fn remembered_tab_respects_horizon_and_quickplay_availability() {
-        assert_eq!(shown_tab(Mods, true), Quickplay);
-        assert_eq!(shown_tab(Mods, false), Logs);
+        assert_eq!(shown_tab(Settings, true), Quickplay);
+        assert_eq!(shown_tab(Settings, false), Logs);
         assert_eq!(shown_tab(Quickplay, false), Logs);
         assert_eq!(shown_tab(Screenshots, false), Screenshots);
     }

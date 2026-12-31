@@ -81,7 +81,7 @@ impl BackendState {
                 .instances
                 .get_mut(id)
                 .is_some_and(|instance| instance.configuration.get().server.is_some()),
-            InstallTarget::NewInstance { .. } => false,
+            InstallTarget::NewInstance { .. } | InstallTarget::Folder(_) => false,
             InstallTarget::Library => return Ok(()),
         };
         let project = self

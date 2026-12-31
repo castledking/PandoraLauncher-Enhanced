@@ -141,7 +141,8 @@ pub struct HorizonDiscoverPage {
 
 impl HorizonDiscoverPage {
     pub fn new(data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let kind = Kind::Mod;
+        // The tab it was opened from says what to look for, once
+        let kind = data.horizon.update(cx, |state, _| std::mem::replace(&mut state.discover_kind, Kind::Mod));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(search_hint(kind)).clean_on_escape());
         let mut subscriptions = super::keep_fresh(data, window, cx);
         subscriptions.push(cx.subscribe(&search, |page, _, event: &InputEvent, cx| {

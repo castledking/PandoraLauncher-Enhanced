@@ -1,5 +1,6 @@
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
+    path::Path,
     rc::Rc,
     sync::{
         Arc,
@@ -10,6 +11,7 @@ use std::{
 use bridge::{
     content_label::{global_content_keys, modpack_file_source},
     handle::BackendHandle,
+    horizon::{FolderRequest, Request},
     instance::{
         ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceContentSummary, InstanceID,
         ModpackFilePath, UNKNOWN_CONTENT_SUMMARY,
@@ -19,17 +21,18 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Disableable, IndexPath, Sizable, Size,
+    ActiveTheme, Disableable, IndexPath, Sizable, Size, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     list::{ListDelegate, ListItem, ListState},
     menu::{ContextMenuExt, PopupMenuItem},
+    notification::NotificationType,
     spinner::Spinner,
     switch::Switch,
     v_flex,
 };
 use parking_lot::Mutex;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use schema::{
     content::ContentSource,
     content_label::{ContentLabel, ContentLabelEdit, child_label_keys, find_child_label},
@@ -44,7 +47,7 @@ use crate::{
         content_label::{self, LabelMenu, LabelSources, LabelTarget},
         error_alert::ErrorAlert,
     },
-    entity::DataEntities,
+    entity::{DataEntities, horizon},
     icon::PandoraIcon,
     interface_config::{ContentListDisplay, InstanceContentSortKey, InterfaceConfig},
     png_render_cache,
@@ -102,8 +105,30 @@ enum SummaryOrChild {
     Child(ContentEntryChild),
 }
 
+/// What there is to know about a row that's in one of Horizon's instances.
+#[derive(Clone)]
+pub struct HorizonRow {
+    /// The file, unless it's something Horizon's launcher keeps.
+    pub path: Option<Arc<Path>>,
+    /// What Horizon's browser knows it as, which then removes it.
+    pub registry: Option<String>,
+}
+
+/// The Horizon instance a list belongs to. Its files are known by their paths, which Pandora has no
+/// IDs for.
+pub struct HorizonFiles {
+    pub instance: Arc<str>,
+    pub home: Arc<Path>,
+    /// By the `filename_hash` of the row's summary.
+    pub rows: FxHashMap<u64, HorizonRow>,
+    /// The game is running, and has them open.
+    pub locked: bool,
+}
+
 pub struct ContentListDelegate {
+    /// A stand-in when the list is a Horizon instance's.
     id: InstanceID,
+    horizon: Option<HorizonFiles>,
     content_folder: ContentFolder,
     for_loader: Loader,
     for_version: Ustr,
@@ -142,6 +167,7 @@ impl ContentListDelegate {
     ) -> Self {
         Self {
             id,
+            horizon: None,
             content_folder,
             for_loader,
             for_version,
@@ -164,6 +190,130 @@ impl ContentListDelegate {
             selected_range: FxHashSet::default(),
             last_clicked_non_range: None,
         }
+    }
+
+    /// The list of a Horizon instance's files.
+    pub fn for_horizon(
+        files: HorizonFiles,
+        content_folder: ContentFolder,
+        data: &DataEntities,
+        sort_key: InstanceContentSortKey,
+        enabled_first: bool,
+    ) -> Self {
+        let (loader, version) = (Loader::Vanilla, Ustr::default());
+        let updating = Default::default();
+        let id = InstanceID::dangling();
+        Self {
+            horizon: Some(files),
+            ..Self::new(id, content_folder, data, loader, version, sort_key, enabled_first, updating)
+        }
+    }
+
+    pub fn horizon_mut(&mut self) -> Option<&mut HorizonFiles> {
+        self.horizon.as_mut()
+    }
+
+    /// The rows an action on one is for: the whole selection when it's part of that, or else only it.
+    fn acted_on(&self, element_id: u64) -> Vec<&InstanceContentSummary> {
+        let selected = self.is_selected(element_id);
+        self.content
+            .iter()
+            .filter(|summary| {
+                if selected {
+                    self.is_selected(summary.filename_hash)
+                } else {
+                    summary.filename_hash == element_id
+                }
+            })
+            .collect()
+    }
+
+    fn delete(&self, element_id: u64, window: &mut Window, cx: &mut App) {
+        let Some(horizon) = &self.horizon else {
+            self.backend_handle.send(MessageToBackend::DeleteContent {
+                id: self.id,
+                content_ids: self.acted_on(element_id).into_iter().map(|summary| summary.id).collect(),
+            });
+            return;
+        };
+        let rows = self.acted_on(element_id);
+        let removal = |project: String| Request::RemoveContent {
+            instance: horizon.instance.to_string(),
+            project,
+        };
+        self.change_horizon(horizon, &rows, removal, FolderRequest::DeleteContent, window, cx);
+    }
+
+    fn set_enabled(&self, element_id: u64, enabled: bool, window: &mut Window, cx: &mut App) {
+        let Some(horizon) = &self.horizon else {
+            self.backend_handle.send(MessageToBackend::SetContentEnabled {
+                id: self.id,
+                content_ids: self.acted_on(element_id).into_iter().map(|summary| summary.id).collect(),
+                enabled,
+            });
+            return;
+        };
+        let mut rows = self.acted_on(element_id);
+        rows.retain(|summary| summary.can_toggle);
+        let switch = |project: String| Request::SetModEnabled {
+            instance: horizon.instance.to_string(),
+            project,
+            enabled,
+        };
+        let files = |paths| FolderRequest::SetEnabled { paths, enabled };
+        self.change_horizon(horizon, &rows, switch, files, window, cx);
+    }
+
+    /// Changes rows of a Horizon instance: what its browser installed through its launcher, and other
+    /// files here. Not while the game has them open.
+    fn change_horizon(
+        &self,
+        horizon: &HorizonFiles,
+        rows: &[&InstanceContentSummary],
+        installed: impl Fn(String) -> Request,
+        files: impl FnOnce(Vec<Arc<Path>>) -> FolderRequest,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if horizon.locked {
+            let message = SharedString::from(t::horizon::content::close_first());
+            window.push_notification((NotificationType::Warning, message), cx);
+            return;
+        }
+        let (mut requests, mut paths) = (Vec::new(), Vec::new());
+        for row in rows.iter().filter_map(|summary| horizon.rows.get(&summary.filename_hash)) {
+            match (&row.registry, &row.path) {
+                (Some(project), _) => requests.push(installed(project.clone())),
+                (None, Some(path)) => paths.push(path.clone()),
+                (None, None) => {},
+            }
+        }
+        if !requests.is_empty() {
+            horizon::change_installed(&self.data, &horizon.instance, requests, window, cx);
+        }
+        if !paths.is_empty() {
+            horizon::change_folder(&self.data, &horizon.home, files(paths), window, cx);
+        }
+    }
+
+    /// Whose label a change to these rows is for. Nothing keeps one for what isn't a file.
+    fn label_target(&self, summaries: &[&InstanceContentSummary]) -> Option<LabelTarget> {
+        let Some(horizon) = &self.horizon else {
+            return Some(LabelTarget::Content {
+                instance: self.id,
+                content_ids: summaries.iter().map(|summary| summary.id).collect(),
+            });
+        };
+        let paths: Vec<_> = summaries
+            .iter()
+            .filter_map(|summary| horizon.rows.get(&summary.filename_hash)?.path.clone())
+            .collect();
+        (!paths.is_empty()).then(|| LabelTarget::Horizon {
+            state: self.data.horizon.clone(),
+            home: horizon.home.clone(),
+            folder: self.content_folder,
+            paths,
+        })
     }
 
     pub fn set_sort_options(&mut self, sort_key: InstanceContentSortKey, enabled_first: bool) {
@@ -243,6 +393,9 @@ impl ContentListDelegate {
     /// The files "Set project" links, which is the whole selection when the row is part of it, and
     /// the name to title the dialog with.
     fn set_project_targets(&self, element_id: u64) -> Option<(Arc<[[u8; 20]]>, SharedString)> {
+        if self.horizon.is_some() {
+            return None;
+        }
         let clicked = self.content.iter().find(|summary| summary.filename_hash == element_id)?;
         let hashes: Arc<[[u8; 20]]> = if self.is_selected(element_id) {
             self.content
@@ -262,23 +415,17 @@ impl ContentListDelegate {
 
     fn open_project_page(&self, element_id: u64, window: &mut Window, cx: &mut App) {
         if let Some((source, title)) = self.project_page_for(element_id) {
-            defer_open_project_page(source, title, self.id, self.data.clone(), window, cx);
+            let instance = self.horizon.is_none().then_some(self.id);
+            defer_open_project_page(source, title, instance, self.data.clone(), window, cx);
         }
     }
 
     fn label_menu_for(&self, element_id: u64) -> Option<LabelMenu> {
         let clicked = self.content.iter().find(|summary| summary.filename_hash == element_id)?;
-        let targets: Vec<&InstanceContentSummary> = if self.is_selected(element_id) {
-            self.content.iter().filter(|summary| self.is_selected(summary.filename_hash)).collect()
-        } else {
-            vec![clicked]
-        };
+        let targets = self.acted_on(element_id);
 
         Some(LabelMenu {
-            target: LabelTarget::Content {
-                instance: self.id,
-                content_ids: targets.iter().map(|summary| summary.id).collect(),
-            },
+            target: self.label_target(&targets)?,
             labels: targets.iter().map(|summary| summary.label.clone()).collect(),
             automatic_category: None,
             preview_name: SharedString::from(display_filename(&clicked.filename).to_string()),
@@ -310,53 +457,25 @@ impl ContentListDelegate {
         let element_id = summary.filename_hash;
 
         let delete_button = if self.confirming_delete.lock().contains(&element_id) {
-            Button::new(("delete", element_id)).danger().icon(PandoraIcon::Check).on_click({
-                let backend_handle = self.backend_handle.clone();
-                cx.listener(move |this, _, _, cx| {
+            Button::new(("delete", element_id))
+                .danger()
+                .icon(PandoraIcon::Check)
+                .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    let delegate = this.delegate();
-                    if delegate.is_selected(element_id) {
-                        let content_ids = delegate
-                            .content
-                            .iter()
-                            .filter_map(|summary| delegate.is_selected(summary.filename_hash).then(|| summary.id))
-                            .collect();
-
-                        backend_handle.send(MessageToBackend::DeleteContent { id, content_ids });
-                    } else {
-                        backend_handle.send(MessageToBackend::DeleteContent {
-                            id,
-                            content_ids: vec![content_id],
-                        });
-                    }
-                })
-            })
+                    this.delegate().delete(element_id, window, cx);
+                }))
         } else {
             let confirming_delete = self.confirming_delete.clone();
-            let backend_handle = self.backend_handle.clone();
             Button::new(("delete", element_id))
                 .danger()
                 .icon(PandoraIcon::Trash2)
-                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                .on_click(cx.listener(move |this, click: &ClickEvent, window, cx| {
                     cx.stop_propagation();
                     let delegate = this.delegate();
 
                     // If quick_delete_mods is enabled and shift clicking, delete instantly
                     if InterfaceConfig::get(cx).quick_delete_mods && click.modifiers().shift {
-                        if delegate.is_selected(element_id) {
-                            let content_ids = delegate
-                                .content
-                                .iter()
-                                .filter_map(|summary| delegate.is_selected(summary.filename_hash).then(|| summary.id))
-                                .collect();
-
-                            backend_handle.send(MessageToBackend::DeleteContent { id, content_ids });
-                        } else {
-                            backend_handle.send(MessageToBackend::DeleteContent {
-                                id,
-                                content_ids: vec![content_id],
-                            });
-                        }
+                        delegate.delete(element_id, window, cx);
                         return;
                     }
 
@@ -389,6 +508,7 @@ impl ContentListDelegate {
             _ => t::common::unknown(),
         };
         let update_button = match status {
+            _ if self.horizon.is_some() => None,
             bridge::instance::ContentUpdateStatus::Unknown | bridge::instance::ContentUpdateStatus::ManualInstall => {
                 if summary.content_source == ContentSource::Manual {
                     Some(
@@ -528,8 +648,6 @@ impl ContentListDelegate {
             None
         };
 
-        let backend_handle = self.backend_handle.clone();
-
         let toggle_control = Switch::new(("toggle", element_id))
             .checked(summary.enabled)
             .disabled(!summary.can_toggle)
@@ -539,32 +657,7 @@ impl ContentListDelegate {
                     cx.stop_propagation();
                     window.prevent_default();
 
-                    let delegate = this.delegate();
-                    if delegate.is_selected(element_id) {
-                        let content_ids = delegate
-                            .content
-                            .iter()
-                            .filter_map(|summary| {
-                                if delegate.is_selected(summary.filename_hash) {
-                                    Some(summary.id)
-                                } else {
-                                    None
-                                }
-                            })
-                            .collect();
-
-                        backend_handle.send(MessageToBackend::SetContentEnabled {
-                            id,
-                            content_ids,
-                            enabled: *checked,
-                        });
-                    } else {
-                        backend_handle.send(MessageToBackend::SetContentEnabled {
-                            id,
-                            content_ids: vec![content_id],
-                            enabled: *checked,
-                        });
-                    }
+                    this.delegate().set_enabled(element_id, *checked, window, cx);
                 }))
             })
             .px_2();
@@ -612,11 +705,9 @@ impl ContentListDelegate {
         };
 
         let mut right_buttons = Vec::new();
-        if let Some(category) = summary.label.category.as_deref().filter(|_| display.show_label_names) {
-            let target = LabelTarget::Content {
-                instance: self.id,
-                content_ids: Arc::from([summary.id]),
-            };
+        if let Some(category) = summary.label.category.as_deref().filter(|_| display.show_label_names)
+            && let Some(target) = self.label_target(&[summary])
+        {
             let backend_handle = self.backend_handle.clone();
             right_buttons.push(
                 content_label::removable_category_chip(
@@ -711,7 +802,7 @@ impl ContentListDelegate {
                     let delegate = list.read(cx).delegate();
                     if let Some((source, title)) = delegate.project_page_for(element_id) {
                         let data = delegate.data.clone();
-                        let instance = delegate.id;
+                        let instance = delegate.horizon.is_none().then_some(delegate.id);
                         menu = menu
                             .item(
                                 PopupMenuItem::new(t::instance::content::open_page())
@@ -1661,13 +1752,26 @@ impl ListDelegate for ContentListDelegate {
 fn defer_open_project_page(
     source: ContentSource,
     title: SharedString,
-    instance: InstanceID,
+    // Horizon's instances aren't among those a project page installs into, so theirs is on the web
+    instance: Option<InstanceID>,
     data: DataEntities,
     window: &mut Window,
     cx: &mut App,
 ) {
+    if instance.is_none() {
+        match source {
+            ContentSource::ModrinthProject { project_id } => {
+                cx.open_url(&format!("https://modrinth.com/project/{project_id}"));
+            },
+            ContentSource::CurseforgeProject { project_id } => {
+                cx.open_url(&format!("https://www.curseforge.com/projects/{project_id}"));
+            },
+            _ => {},
+        }
+        return;
+    }
     window.defer(cx, move |window, cx| {
-        crate::pages::open_project_page(&source, title, Some(instance), &data, window, cx);
+        crate::pages::open_project_page(&source, title, instance, &data, window, cx);
     });
 }
 

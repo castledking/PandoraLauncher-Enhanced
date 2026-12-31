@@ -7573,6 +7573,12 @@ en = "Restrict file access to this instance and its runtimes. Network access sta
 en = "The main folder contains other instances. Create a separate instance to use the sandbox."
 [horizon.play_unavailable]
 en = "Sandboxing needs bubblewrap and xdg-dbus-proxy, or Landlock in Flatpak."
+[horizon.content.add_from]
+en = "Add from ${source: &str}"
+[horizon.content.close_first]
+en = "Close the game before changing its files."
+[horizon.content.wrong_files]
+en = "Only .${extension: &str} files can be added here."
 [horizon.sign_in]
 en = "Sign in with Microsoft"
 [horizon.signed_in]

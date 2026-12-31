@@ -342,9 +342,17 @@ fn collect_files(
 ) -> Result<Vec<ExportFile>, ExportError> {
     let mut files = Vec::new();
     let sync_target_paths = SyncTargetPaths::new(sync_targets);
-    let walker = WalkDir::new(root).follow_links(true);
+    let is_horizon = root == dot_minecraft_path;
+    // Horizon's main folder also holds other instances. Don't descend into them
+    // or follow links out of the selected folder when building a shareable zip.
+    let walker = WalkDir::new(root).follow_links(!is_horizon).into_iter().filter_entry(|entry| {
+        !is_horizon
+            || entry.depth() == 0
+            || (!entry.file_type().is_symlink()
+                && !(entry.depth() == 1 && HORIZON_PRIVATE.iter().any(|name| entry.file_name() == *name)))
+    });
 
-    for entry in walker.into_iter() {
+    for entry in walker {
         check_cancel(modal_action)?;
         let entry = entry.map_err(|e| e.to_string())?;
         if entry.file_type().is_dir() {
@@ -380,7 +388,7 @@ fn collect_files(
             continue;
         }
 
-        if should_skip(&rel, rel_to_dot_minecraft.as_ref(), options, root == dot_minecraft_path) {
+        if should_skip(&rel, rel_to_dot_minecraft.as_ref(), options, is_horizon) {
             continue;
         }
 
@@ -506,12 +514,19 @@ fn should_skip(
         "cache" => is_horizon && !options.include_cache,
         // Skyline sorts Java mods into folders such as `mods-java-fabric-1.21.1`
         name if is_horizon && (name == "horizon-mods" || name.starts_with("mods-")) => !options.include_mods,
-        name => is_horizon && HORIZON_PRIVATE.contains(&name),
+        _ => false,
     }
 }
 
-/// What Horizon keeps about the player and the computer, which isn't the instance's to give away.
-const HORIZON_PRIVATE: [&str; 7] = [
+/// Other installations, shared launcher state and player-specific files.
+const HORIZON_PRIVATE: &[&str] = &[
+    "instances",
+    "ports",
+    "horizon-packs",
+    "sessions",
+    "mod-browser",
+    ".horizon-instance-id",
+    "server-terrain",
     "telemetry",
     "horizon-player.txt",
     "cosmetics-owned.txt",
@@ -1014,4 +1029,60 @@ fn is_shaderpack_file(path: &SafePath) -> bool {
     };
 
     filename.ends_with(".zip") || filename.ends_with(".zip.disabled")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bridge::message::{ExportCurseforgeOptions, ExportModrinthOptions};
+
+    #[test]
+    fn horizon_export_stays_in_the_selected_instance() {
+        let root = std::env::temp_dir().join(format!("pandora-export-{}", uuid::Uuid::new_v4()));
+        scopeguard::defer! { let _ = fs::remove_dir_all(&root); }
+        for file in [
+            "saves/world/level.dat",
+            "resourcepacks/pack.zip",
+            "instances/other/saves/world/level.dat",
+            "ports/other/home/options.txt",
+            "horizon-packs/other/home/horizon-player.txt",
+            "sessions/session.txt",
+            ".horizon-instance-id",
+            "telemetry/entry.txt",
+            "horizon-player.txt",
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "fixture").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join("instances/other"), root.join("linked")).unwrap();
+        let options = ExportOptions {
+            include_saves: false,
+            include_mods: true,
+            include_resourcepacks: true,
+            include_shaders: true,
+            include_configs: true,
+            include_screenshots: true,
+            include_backups: true,
+            include_logs: true,
+            include_cache: true,
+            include_synced: true,
+            modrinth: ExportModrinthOptions {
+                name: "".into(),
+                version: "".into(),
+                summary: None,
+            },
+            curseforge: ExportCurseforgeOptions {
+                name: "".into(),
+                version: "".into(),
+                author: None,
+                recommended_ram: None,
+            },
+        };
+        let files =
+            collect_files(&root, &root, &options, &SyncTargets::default(), &root, &ModalAction::default()).unwrap();
+        let paths: Vec<_> = files.iter().map(|file| file.rel.as_str()).collect();
+        assert_eq!(paths, ["resourcepacks/pack.zip"]);
+    }
 }

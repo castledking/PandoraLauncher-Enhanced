@@ -26,17 +26,17 @@ pub fn environment(
 ) -> String {
     let memory = memory.filter(|memory| memory.enabled && memory.max > 0);
     let flags = jvm_flags.filter(|flags| flags.enabled).map_or("", |flags| flags.flags.trim());
-    // They're in one variable, so all on one line
-    let mut flags: Vec<String> = flags.split_whitespace().map(str::to_owned).collect();
+    // Preserve spaces inside quoted values. Only line breaks need to be flattened.
+    let mut flags = flags.lines().map(str::trim).collect::<Vec<_>>().join(" ");
     let mut lines: Vec<String> = typed.lines().map(str::to_owned).collect();
     if let Some(memory) = memory {
         lines.push(format!("{MAX_MEMORY}={}M", memory.max));
         if memory.min > 0 {
-            flags.insert(0, format!("-Xms{}M", memory.min.min(memory.max)));
+            flags = format!("-Xms{}M {flags}", memory.min.min(memory.max));
         }
     }
     if !flags.is_empty() {
-        lines.push(format!("{JVM_FLAGS}={}", flags.join(" ")));
+        lines.push(format!("{JVM_FLAGS}={}", flags.trim_end()));
     }
     lines.retain(|line| !line.trim().is_empty());
     lines.join("\n")
@@ -44,19 +44,36 @@ pub fn environment(
 
 /// The other way around, for what was set somewhere else: the variables that aren't one of those,
 /// and the memory and flags in them.
-fn split(environment: &str) -> (String, Option<u32>, Option<String>) {
+fn split(environment: &str) -> (String, Option<InstanceMemoryConfiguration>, Option<String>) {
     let (mut rest, mut max, mut flags) = (Vec::new(), None, None);
     for line in environment.lines() {
         match line.split_once('=') {
-            Some((MAX_MEMORY, value)) if mebibytes(value).is_some() => max = mebibytes(value),
-            Some((JVM_FLAGS, value)) => {
-                let own = value.split_whitespace().filter(|flag| !flag.starts_with("-Xms"));
-                flags = Some(own.collect::<Vec<_>>().join(" ")).filter(|flags| !flags.is_empty());
-            },
+            Some((MAX_MEMORY, value)) if mebibytes(value).is_some_and(|n| n > 0) => max = mebibytes(value),
+            Some((JVM_FLAGS, value)) if !value.trim().is_empty() => flags = Some(value),
             _ => rest.push(line),
         }
     }
-    (rest.join("\n"), max, flags)
+    // Only a leading minimum alongside Skyline's heap belongs to the memory controls.
+    // Other -Xms values are ordinary JVM flags and must survive unrelated edits.
+    let memory = max.map(|max| {
+        let mut min = 0;
+        if let Some(value) = flags
+            && let Some(first) = value.split_whitespace().next()
+            && let Some(size) = first.strip_prefix("-Xms").and_then(mebibytes)
+            && size > 0
+            && size <= max
+        {
+            min = size;
+            let other = value.trim_start()[first.len()..].trim_start();
+            flags = (!other.is_empty()).then_some(other);
+        }
+        InstanceMemoryConfiguration {
+            enabled: true,
+            min,
+            max,
+        }
+    });
+    (rest.join("\n"), memory, flags.map(str::to_owned))
 }
 
 /// `6G` or `6144M` as a number of MiB.
@@ -100,16 +117,18 @@ impl RuntimeSettings {
     ) -> Self {
         // Another version may not have Java
         cx.observe(&data.horizon, |_, _, cx| cx.notify()).detach();
-        let (typed, max, flags) = split(environment);
+        // Keep environment overrides visible as typed when there are no Java controls.
+        let (typed, heap, flags) = if data.horizon.read(cx).runs_java_mods(of, cx) {
+            split(environment)
+        } else {
+            (environment.to_owned(), None, None)
+        };
         let mut memory = memory.unwrap_or_default();
-        // It may have been set in Horizon's launcher since, or before Pandora had this
-        memory.enabled = max.is_some();
-        memory.max = max.unwrap_or(memory.max);
+        memory.enabled = false;
+        let memory = heap.unwrap_or(memory);
         let mut jvm_flags = jvm_flags.unwrap_or_default();
         jvm_flags.enabled = flags.is_some();
-        if let Some(flags) = flags
-            && flags.split_whitespace().ne(jvm_flags.flags.split_whitespace())
-        {
+        if let Some(flags) = flags {
             jvm_flags.flags = flags.into();
         }
 
@@ -289,5 +308,34 @@ impl Render for RuntimeSettings {
                 crate::labelled(t::horizon::play_env(), Textarea::new(&self.environment))
                     .children(hint(t::horizon::play_env_hint(), cx)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{environment, split};
+    use schema::instance::InstanceJvmFlagsConfiguration;
+
+    #[test]
+    fn horizon_external_flags_survive_without_a_managed_heap() {
+        let (_, heap, flags) = split("JAVA_TOOL_OPTIONS=-Xms2G -Dname=\"a  b\"");
+        assert_eq!(heap, None);
+        assert_eq!(flags.as_deref(), Some("-Xms2G -Dname=\"a  b\""));
+    }
+
+    #[test]
+    fn skyline_heap_and_quoted_flags_round_trip() {
+        for text in [
+            "A=1\nHORIZON_RUNTIME_HEAP=4096M",
+            "A=1\nHORIZON_RUNTIME_HEAP=4096M\nJAVA_TOOL_OPTIONS=-Xms768M -Dname=\"a  b\"",
+            "A=1\nHORIZON_RUNTIME_HEAP=4096M\nJAVA_TOOL_OPTIONS=-Xms768M",
+        ] {
+            let (typed, heap, flags) = split(text);
+            let flags = flags.map(|flags| InstanceJvmFlagsConfiguration {
+                enabled: true,
+                flags: flags.into(),
+            });
+            assert_eq!(environment(&typed, heap, flags.as_ref()), text);
+        }
     }
 }

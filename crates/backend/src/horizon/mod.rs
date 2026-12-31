@@ -306,7 +306,8 @@ async fn respond(
             options,
             hooks,
         } => {
-            horizon.save_launch_settings(id, home, previous, environment, options, hooks).await?;
+            let saved = horizon.save_launch_settings(id, home, previous, environment, options, hooks).await?;
+            return Ok(Response::LaunchSettings(saved));
         },
         Request::Play {
             instance,
@@ -315,7 +316,7 @@ async fn respond(
             account,
             ..
         } => {
-            let guard = options.sandbox.then_some((instance.as_str(), home.as_path()));
+            let guard = options.sandbox.then_some((instance.as_str(), home.as_path(), options.no_network));
             horizon.play(&arguments, *account, &context, guard).await?;
         },
         Request::Instances => {

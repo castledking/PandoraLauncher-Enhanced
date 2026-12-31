@@ -265,15 +265,15 @@ impl Horizon {
         args: &[String],
         account: Option<Uuid>,
         context: &Context,
-        guard: Option<(&str, &std::path::Path)>,
+        guard: Option<(&str, &std::path::Path, bool)>,
     ) -> Result<(), String> {
         self.ready_account(account).await?;
         let mut met = Vec::new();
         let mut game = loop {
             // Sign-in and preparation can take minutes. Recheck the wrapper
             // immediately before each attempt, including a retry after setup.
-            if let Some((id, home)) = guard {
-                self.check_sandbox(id, home).await?;
+            if let Some((id, home, no_network)) = guard {
+                self.check_sandbox(id, home, no_network).await?;
             }
             match self.start_game(args, context).await {
                 Ok(game) => break game,
@@ -878,7 +878,9 @@ echo '{"imported":"local-skyline","prepared":false}'"#,
 case "$*" in
 "--json instance list") echo '[{"id":"a","name":"A","home":"/game/a"}]';;
 "--json instance launch -- a") echo '{"instance":"a","wrapper":"nice","env":{"A":"1"},"pre_launch":"","post_exit":""}';;
-*) test "$4" = '--env=A="one two" B="0"' && test "$5" = -- && test "$6" = a || exit 1
+*) test "$4" = '--env=A="one two" B="0"' || exit 1
+if test "$5" = --gamemode=on; then shift; fi
+test "$5" = -- && test "$6" = a || exit 1
 echo '{"instance":"a","wrapper":"nice","env":{"A":"one two","B":"0"},"pre_launch":"","post_exit":""}';;
 esac
 "#,
@@ -888,7 +890,7 @@ esac
         let settings = horizon.launch_settings("a", home).await.unwrap();
         assert_eq!(settings.environment, "A=1");
         assert!(!settings.sandbox);
-        assert!(horizon.check_sandbox("a", home).await.is_err());
+        assert!(horizon.check_sandbox("a", home, false).await.is_err());
         let options = PlayOptions::default();
         let mut stale = settings.clone();
         stale.environment.clear();
@@ -898,13 +900,24 @@ esac
                 .await
                 .is_err()
         );
-        horizon
+        let saved = horizon
             .save_launch_settings("a", home, &settings, "A=one two\nB=0", &options, &settings.hooks)
             .await
             .unwrap();
         let calls = std::fs::read_to_string(dir.join("calls")).unwrap();
+        assert_eq!(saved.environment, "A=one two\nB=0");
+        assert_eq!(saved.hooks, settings.hooks);
         assert_eq!(calls.matches("--env=").count(), 1);
         assert!(!calls.contains("--wrapper="));
+        // The stub accepts the command but reports the old hooks. Never treat that as saved.
+        let mut hooks = settings.hooks.clone();
+        hooks.gamemode = true;
+        assert!(
+            horizon
+                .save_launch_settings("a", home, &settings, "A=one two\nB=0", &options, &hooks)
+                .await
+                .is_err()
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

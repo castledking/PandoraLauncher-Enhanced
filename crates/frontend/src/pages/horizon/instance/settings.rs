@@ -1,6 +1,8 @@
 //! An instance's settings, laid out as a Minecraft instance's are. Horizon keeps all of them, so a
 //! change is handed to its launcher, a moment after the last one.
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
+
+use tokio::sync::Mutex;
 
 use bridge::{
     horizon::{Instance, LaunchHooks, LaunchSettings, PlayOptions, Request, Response},
@@ -80,6 +82,8 @@ struct Hooks {
     gamemode: bool,
     mangohud: bool,
     dedicated_gpu: bool,
+    has_gamemode: bool,
+    has_mangohud: bool,
 }
 
 impl Hooks {
@@ -105,13 +109,10 @@ pub struct HorizonSettingsSubpage {
     runtime: Option<Entity<RuntimeSettings>>,
     hooks: Option<Hooks>,
     /// What Horizon last said, to tell when something else has changed them.
-    saved: Option<LaunchSettings>,
+    saved: Option<Arc<Mutex<LaunchSettings>>>,
     sandbox: bool,
     no_network: bool,
     sandbox_available: bool,
-    saving: bool,
-    /// Something was changed while the last change was being saved.
-    save_again: bool,
     /// Something was changed that isn't on its way yet.
     unsaved: bool,
     _save_task: Task<()>,
@@ -120,14 +121,17 @@ pub struct HorizonSettingsSubpage {
 impl HorizonSettingsSubpage {
     pub fn new(instance: &Instance, data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&data.horizon, |page: &mut Self, state, cx| {
-            if let Some(instance) = state.read(cx).instance(&page.instance.id) {
+            if let Some(instance) = state.read(cx).instance(&page.instance.id)
+                && instance.home == page.instance.home
+            {
                 page.instance = instance.clone();
             }
             cx.notify();
         })
         .detach();
         // Leaving the page right after a change mustn't lose it
-        cx.on_release(Self::save_on_leaving).detach();
+        let handle = window.window_handle();
+        cx.on_release(move |page, cx| page.save(handle, cx)).detach();
         let name = cx.new(|cx| InputState::new(window, cx).default_value(instance.name.clone()));
         cx.subscribe(&name, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         let versions = instance.takes_content() && !data.horizon.read(cx).versions.is_empty();
@@ -151,8 +155,6 @@ impl HorizonSettingsSubpage {
             sandbox: false,
             no_network: false,
             sandbox_available: cfg!(target_os = "linux") && !shared && command::linux_sandbox_available(),
-            saving: false,
-            save_again: false,
             unsaved: false,
             _save_task: Task::ready(()),
         }
@@ -197,43 +199,38 @@ impl HorizonSettingsSubpage {
     }
 
     fn loaded(&mut self, settings: LaunchSettings, window: &mut Window, cx: &mut Context<Self>) {
-        // After saving there's only what it's now to compare to
-        if self.runtime.is_none() {
-            let options = InterfaceConfig::get(cx).workspace.horizon_play.get(&self.instance.home).cloned();
-            let options = options.unwrap_or_default();
-            self.sandbox = settings.sandbox || options.sandbox;
-            self.no_network = settings.no_network || options.no_network;
-            let runtime = cx.new(|cx| {
-                let environment = &settings.environment;
-                RuntimeSettings::new(
-                    options.arguments,
-                    environment,
-                    options.memory,
-                    options.jvm_flags,
-                    &self.instance.id,
-                    &self.data,
-                    window,
-                    cx,
-                )
-            });
-            cx.subscribe_in(&runtime, window, |page, _, RuntimeChanged, window, cx| page.save_soon(window, cx))
-                .detach();
-            self.runtime = Some(runtime);
-            let hooks = &settings.hooks;
-            self.hooks = Some(Hooks {
-                wrapper: Hook::new(hooks.wrapper.clone(), window, cx),
-                pre_launch: Hook::new(hooks.pre_launch.clone(), window, cx),
-                post_exit: Hook::new(hooks.post_exit.clone(), window, cx),
-                gamemode: hooks.gamemode,
-                mangohud: hooks.mangohud,
-                dedicated_gpu: hooks.dedicated_gpu,
-            });
-        }
-        self.saved = Some(settings);
-        self.saving = false;
-        if std::mem::take(&mut self.save_again) {
-            self.save(window, cx);
-        }
+        let options = InterfaceConfig::get(cx).workspace.horizon_play.get(&self.instance.home).cloned();
+        let options = options.unwrap_or_default();
+        self.sandbox = settings.sandbox || options.sandbox;
+        self.no_network = settings.no_network || options.no_network;
+        let runtime = cx.new(|cx| {
+            let environment = &settings.environment;
+            RuntimeSettings::new(
+                options.arguments,
+                environment,
+                options.memory,
+                options.jvm_flags,
+                &self.instance.id,
+                &self.data,
+                window,
+                cx,
+            )
+        });
+        cx.subscribe_in(&runtime, window, |page, _, RuntimeChanged, window, cx| page.save_soon(window, cx))
+            .detach();
+        self.runtime = Some(runtime);
+        let hooks = &settings.hooks;
+        self.hooks = Some(Hooks {
+            wrapper: Hook::new(hooks.wrapper.clone(), window, cx),
+            pre_launch: Hook::new(hooks.pre_launch.clone(), window, cx),
+            post_exit: Hook::new(hooks.post_exit.clone(), window, cx),
+            gamemode: hooks.gamemode,
+            mangohud: hooks.mangohud,
+            dedicated_gpu: hooks.dedicated_gpu,
+            has_gamemode: settings.has_gamemode,
+            has_mangohud: settings.has_mangohud,
+        });
+        self.saved = Some(Arc::new(Mutex::new(settings)));
         cx.notify();
     }
 
@@ -241,75 +238,49 @@ impl HorizonSettingsSubpage {
         self.unsaved = true;
         self._save_task = cx.spawn_in(window, async |page, cx| {
             cx.background_executor().timer(SAVE_AFTER).await;
-            _ = page.update_in(cx, |page, window, cx| page.save(window, cx));
+            _ = page.update_in(cx, |page, window, cx| page.save(window.window_handle(), cx));
         });
     }
 
-    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.saving {
-            self.save_again = true;
+    fn save(&mut self, window: AnyWindowHandle, cx: &mut App) {
+        if !std::mem::take(&mut self.unsaved) {
             return;
         }
-        let Some((request, options)) = self.saved.clone().and_then(|previous| self.request(previous, cx)) else {
+        let (Some(runtime), Some(hooks), Some(saved)) = (&self.runtime, &self.hooks, self.saved.clone()) else {
             return;
         };
-        self.unsaved = false;
-        self.saving = true;
-        let home = self.instance.home.clone();
-        let page = cx.weak_entity();
-        let answer = horizon::send(&self.data, request, cx);
-        cx.spawn_in(window, async move |_, cx| {
-            let answer = answer.await;
-            _ = cx.update(|window, cx| {
-                match answer {
-                    Ok(_) => keep(&home, options, cx),
-                    Err(error) => horizon::show_error(&error, window, cx),
-                }
-                // Horizon may write it another way than it was typed
-                _ = page.update(cx, |page, cx| {
-                    page.saving = false;
-                    page.load(window, cx);
-                });
-            });
-        })
-        .detach();
-    }
-
-    fn request(&self, previous: LaunchSettings, cx: &App) -> Option<(Request, PlayOptions)> {
-        let runtime = self.runtime.as_ref()?.read(cx);
+        let runtime = runtime.read(cx);
         let options = runtime.play_options(self.sandbox, self.no_network, cx);
-        let request = Request::SaveLaunchSettings {
-            id: self.instance.id.clone(),
-            home: self.instance.home.clone(),
-            previous,
-            environment: runtime.whole_environment(cx),
-            options: options.clone(),
-            hooks: self.hooks.as_ref()?.read(cx),
-        };
-        Some((request, options))
-    }
-
-    fn save_on_leaving(&mut self, cx: &mut App) {
-        if !self.unsaved && !self.save_again {
-            return;
-        }
-        let Some(previous) = self.saved.clone() else { return };
-        let Some((mut request, options)) = self.request(previous, cx) else {
-            return;
-        };
+        let environment = runtime.whole_environment(cx);
+        let hooks = hooks.read(cx);
         let (data, id, home) = (self.data.clone(), self.instance.id.clone(), self.instance.home.clone());
+        let launcher = InterfaceConfig::get(cx).workspace.horizon_launcher.clone();
         cx.spawn(async move |cx| {
-            // A change before this one may have been saved meanwhile
-            let now = Request::LaunchSettings { id, home: home.clone() };
-            let now = cx.update(|cx| horizon::send(&data, now, cx)).await;
-            if let (Ok(Response::LaunchSettings(now)), Request::SaveLaunchSettings { previous, .. }) =
-                (now, &mut request)
-            {
-                *previous = now;
-            }
-            match cx.update(|cx| horizon::send(&data, request, cx)).await {
-                Ok(_) => cx.update(|cx| keep(&home, options, cx)),
-                Err(error) => log::error!("Unable to save the settings of a Horizon instance: {error}"),
+            // Serialize the final edit on leaving with any in-flight save. Only our own
+            // successful writes may advance the snapshot used to detect external edits.
+            let mut previous = saved.lock().await;
+            let request = Request::SaveLaunchSettings {
+                id,
+                home: home.clone(),
+                previous: previous.clone(),
+                environment,
+                options: options.clone(),
+                hooks,
+            };
+            let answer = cx.update(|cx| {
+                (InterfaceConfig::get(cx).workspace.horizon_launcher == launcher)
+                    .then(|| horizon::send(&data, request, cx))
+            });
+            let Some(answer) = answer else { return };
+            match answer.await {
+                Ok(Response::LaunchSettings(settings)) => {
+                    *previous = settings;
+                    cx.update(|cx| keep(&home, options, cx));
+                },
+                Err(error) => {
+                    _ = cx.update_window(window, |_, window, cx| horizon::show_error(&error, window, cx));
+                },
+                _ => {},
             }
         })
         .detach();
@@ -348,10 +319,7 @@ impl HorizonSettingsSubpage {
 
     fn render_hooks(&self, cx: &Context<Self>) -> Option<Div> {
         let hooks = self.hooks.as_ref()?;
-        let (has_gamemode, has_mangohud) = self
-            .saved
-            .as_ref()
-            .map_or((false, false), |saved| (saved.has_gamemode, saved.has_mangohud));
+        let (has_gamemode, has_mangohud) = (hooks.has_gamemode, hooks.has_mangohud);
         let toggle = |id: &'static str, label, on: bool, possible: bool, option: fn(&mut Hooks) -> &mut bool| {
             Checkbox::new(id)
                 .label(label)

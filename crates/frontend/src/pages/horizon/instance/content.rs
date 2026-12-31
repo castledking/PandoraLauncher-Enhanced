@@ -8,7 +8,7 @@ use std::{
 };
 
 use bridge::{
-    horizon::{Content, FolderRequest, FolderResponse, Installed, Instance, Kind},
+    horizon::{Content, FolderRequest, FolderResponse, Installed, Instance, Kind, Request, Response},
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
     instance::{
         ContentFolder, ContentSummary, ContentUpdateContext, ContentUpdateStatus, InstanceContentID,
@@ -50,6 +50,7 @@ use crate::{
 };
 
 /// Everything there is to list: what a row shows, and what's behind it.
+#[derive(Default)]
 struct Entries {
     summaries: Vec<InstanceContentSummary>,
     rows: FxHashMap<u64, HorizonRow>,
@@ -78,7 +79,11 @@ fn registry_summary(
     } else {
         installed.title.as_str().into()
     };
-    let filename: Arc<str> = installed.file.as_str().into();
+    let filename: Arc<str> = if installed.file.is_empty() {
+        installed.project.as_str().into()
+    } else {
+        installed.file.as_str().into()
+    };
     let summary = ContentSummary {
         name: Some(title.clone()),
         version_str: installed.number.as_str().into(),
@@ -92,7 +97,7 @@ fn registry_summary(
         filename_hash: hasher.finish(),
         modified_unix_ms: 0,
         content_folder: folder,
-        relative_path: SafePath::new(&installed.file)?,
+        relative_path: SafePath::new(&filename.replace('\\', "/"))?,
         filename,
         can_toggle,
         enabled: !can_toggle || mods_on.contains(&installed.project),
@@ -115,12 +120,26 @@ fn entries(
         summaries: Vec::with_capacity(files.len()),
         rows: Default::default(),
     };
-    let mut installed: Vec<&Installed> =
-        installed.iter().filter(|installed| registry_folder(&installed.file) == folder).collect();
+    let mut installed: FxHashMap<PathBuf, _> = installed
+        .iter()
+        .filter(|item| registry_folder(&item.file) == folder)
+        .map(|item| {
+            let file = if item.file.is_empty() {
+                &item.project
+            } else {
+                &item.file
+            };
+            (instance.home.join(file.replace('\\', "/")), item)
+        })
+        .collect();
     for file in files {
-        let known = installed.iter().position(|installed| instance.home.join(&installed.file) == *file.path);
-        let registry = known.map(|index| installed.swap_remove(index).project.clone());
+        let registry = installed.remove(file.path.as_ref()).map(|item| item.project.clone());
         let mut summary = file.summary.clone();
+        // The shared summary strips .disabled from its hash. Both files can exist,
+        // and Horizon routes actions by this key rather than by an instance content ID.
+        let mut hasher = DefaultHasher::new();
+        ("file", &file.path).hash(&mut hasher);
+        summary.filename_hash = hasher.finish();
         // Its launcher would lose track of a pack it installed if that got another name
         summary.can_toggle &= registry.is_none();
         let row = HorizonRow {
@@ -130,7 +149,7 @@ fn entries(
         entries.rows.insert(summary.filename_hash, row);
         entries.summaries.push(summary);
     }
-    for installed in installed {
+    for installed in installed.into_values() {
         let Some(summary) = registry_summary(folder, installed, instance.java.is_none(), mods_on) else {
             continue;
         };
@@ -148,9 +167,7 @@ pub struct HorizonContentSubpage {
     data: DataEntities,
     instance: Instance,
     content_type: ContentType,
-    /// What's in the folders, once they've been read.
-    files: Option<Arc<[Content]>>,
-    mods_on: Arc<[String]>,
+    loaded: bool,
     error: Option<SharedString>,
     entries: Entries,
     list: Entity<ListState<ContentListDelegate>>,
@@ -191,8 +208,7 @@ impl HorizonContentSubpage {
                     }
                 },
             ),
-            // What the registry has put here is known a little later
-            cx.observe(&data.horizon, |page, _, cx| page.update_rows(cx)),
+            cx.observe(&data.horizon, |page, _, cx| page.update_list(cx)),
             cx.subscribe(&data.horizon, move |page, _, FolderChanged(changed), cx| {
                 if *changed == home {
                     page.load(cx);
@@ -205,15 +221,13 @@ impl HorizonContentSubpage {
                 }
             }),
         ];
-        data.horizon.update(cx, |state, cx| state.load_installed(&instance.id, cx));
         let mut page = Self {
             data: data.clone(),
             instance: instance.clone(),
             content_type,
-            files: None,
-            mods_on: Arc::from([]),
+            loaded: false,
             error: None,
-            entries: entries(instance, content_type.content_folder(), &[], &[], &[]),
+            entries: Entries::default(),
             list,
             sort_dropdown,
             file_drag_over: false,
@@ -227,19 +241,26 @@ impl HorizonContentSubpage {
     fn load(&mut self, cx: &mut Context<Self>) {
         let request = FolderRequest::Content(self.folder());
         let answer = ask_folder(&self.data.backend_handle, self.instance.home.as_path().into(), request);
+        // A registry pack must never briefly look like a manually installed file.
+        // Refresh both sources together, including after edits in the other launcher.
+        let installed = horizon::send(&self.data, Request::Installed(self.instance.id.clone()), cx);
+        if self.loaded {
+            self.entries = Entries::default();
+            self.update_list(cx);
+        }
         self._load_task = cx.spawn(async move |page, cx| {
-            let answer = answer.await;
+            let result = (answer.await, installed.await);
             _ = page.update(cx, |page, cx| {
+                page.loaded = true;
                 page.error = None;
-                match answer {
-                    Ok(FolderResponse::Content { files, mods_on }) => {
-                        page.files = Some(files);
-                        page.mods_on = mods_on;
+                match result {
+                    (Ok(FolderResponse::Content { files, mods_on }), Ok(Response::Installed(installed))) => {
+                        page.entries = entries(&page.instance, page.folder(), &files, &mods_on, &installed);
                     },
-                    Ok(_) => {},
-                    Err(error) => page.error = Some(error.into()),
+                    (Err(error), _) | (_, Err(error)) => page.error = Some(error.into()),
+                    _ => page.error = Some(t::horizon::interrupted().into()),
                 }
-                page.update_rows(cx);
+                page.update_list(cx);
             });
         });
     }
@@ -248,16 +269,8 @@ impl HorizonContentSubpage {
         self.content_type.content_folder()
     }
 
-    fn update_rows(&mut self, cx: &mut Context<Self>) {
-        // Shown as loading until then
-        let Some(files) = &self.files else { return };
-        let installed = self.data.horizon.read(cx).installed(&self.instance.id);
-        self.entries = entries(&self.instance, self.folder(), files, &self.mods_on, installed);
-        self.update_list(cx);
-    }
-
     fn update_list(&mut self, cx: &mut Context<Self>) {
-        if self.files.is_none() {
+        if !self.loaded {
             return;
         }
         let config = InterfaceConfig::get(cx);
@@ -296,6 +309,11 @@ impl HorizonContentSubpage {
     }
 
     fn add(&mut self, paths: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if self.running(cx) {
+            let message = SharedString::from(t::horizon::content::close_first());
+            window.push_notification((NotificationType::Warning, message), cx);
+            return;
+        }
         let fits =
             |path: &&PathBuf| path.is_file() && path.extension().is_some_and(|found| found.eq_ignore_ascii_case("zip"));
         let files: Vec<_> = paths
@@ -489,5 +507,36 @@ impl Render for HorizonContentSubpage {
                     .map(|error| div().ml_1().mb_2().text_sm().text_color(theme.danger).child(error)),
             )
             .child(area)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Content, ContentFolder, Installed, Instance, entries, registry_summary};
+
+    #[test]
+    fn horizon_pack_actions_distinguish_disabled_files_and_registry_ownership() {
+        let instance: Instance = serde_json::from_str(r#"{"id":"a","home":"game","name":"A"}"#).unwrap();
+        let folder = ContentFolder::ResourcePacks;
+        let pack = Installed {
+            project: "my-pack".into(),
+            file: r"resourcepacks\pack.zip".into(),
+            ..Default::default()
+        };
+        let mut summary = registry_summary(folder, &pack, false, &[]).unwrap();
+        summary.can_toggle = true;
+        let files = ["pack.zip", "pack.zip.disabled"].map(|name| Content {
+            path: instance.home.join("resourcepacks").join(name).into(),
+            summary: summary.clone(),
+        });
+        let list = entries(&instance, folder, &files, &[], &[pack]);
+        assert_eq!(list.rows.len(), 2);
+        assert_eq!(list.summaries.len(), 2);
+        for (index, summary) in list.summaries.iter().enumerate() {
+            let row = &list.rows[&summary.filename_hash];
+            assert_eq!(row.path.as_ref(), Some(&files[index].path));
+            assert_eq!(row.registry.as_deref(), (index == 0).then_some("my-pack"));
+            assert_eq!(summary.can_toggle, index == 1);
+        }
     }
 }

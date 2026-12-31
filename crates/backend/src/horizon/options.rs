@@ -162,7 +162,7 @@ impl Horizon {
         environment: &str,
         options: &PlayOptions,
         hooks: &LaunchHooks,
-    ) -> Result<(), String> {
+    ) -> Result<LaunchSettings, String> {
         game_args(&options.arguments)?;
         let vars = variables(environment)?;
         let profile = self.profile(id, home).await?;
@@ -207,18 +207,21 @@ impl Horizon {
         if args.len() > 3 {
             args.extend(["--".into(), id.into()]);
             let saved: Profile = parse(&self.query(&args).await?)?;
-            if saved.instance != id || saved.env != vars || saved.wrapper != wrapper {
+            if saved.instance != id || saved.env != vars || saved.wrapper != wrapper || saved.hooks() != *hooks {
                 return Err(
                     "Horizon did not save the requested launch settings. Reopen the settings to check them.".into()
                 );
             }
+            return saved.settings();
         }
-        Ok(())
+        Ok(previous.clone())
     }
 
-    pub(super) async fn check_sandbox(&self, id: &str, home: &Path) -> Result<(), String> {
+    pub(super) async fn check_sandbox(&self, id: &str, home: &Path, no_network: bool) -> Result<(), String> {
         let profile = self.profile(id, home).await?;
-        if id == "horizon" || profile.wrapper != Profile::wrapped(&profile.env, profile.no_network(), &profile.hooks())?
+        if id == "horizon"
+            || (no_network && !profile.no_network())
+            || profile.wrapper != Profile::wrapped(&profile.env, profile.no_network(), &profile.hooks())?
         {
             return Err("The sandbox wrapper changed. Save the instance’s settings again before playing.".into());
         }
@@ -274,6 +277,10 @@ mod tests {
             found: Default::default(),
         };
         assert_eq!(profile.original_wrapper(), Some("nice -n 5"));
+        assert!(!profile.no_network());
+        profile.wrapper = "'/my files/pandora' --horizon-sandbox vars:A,!network nice -n 5".into();
+        assert!(profile.settings().unwrap().no_network);
+        assert_eq!(profile.hooks().wrapper, "nice -n 5");
         profile.wrapper = "'/app/bin/pandora_launcher' --horizon-sandbox vars:".into();
         assert_eq!(profile.original_wrapper(), Some(""));
         profile.wrapper = "nice -n 5".into();

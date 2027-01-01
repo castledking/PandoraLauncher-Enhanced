@@ -240,11 +240,27 @@ struct CreatedServer {
 }
 
 /// It's been made whether or not the launcher says what it's called.
-fn created(output: &[u8]) -> Response {
-    match parse::<Created>(output) {
-        Ok(Created { id, home }) => Response::Created { id, home },
-        Err(_) => Response::Done,
+async fn created(horizon: &Horizon, output: &[u8]) -> Response {
+    let Ok(Created { id, mut home }) = parse(output) else {
+        return Response::Done;
+    };
+    if id.is_empty() {
+        return Response::Done;
     }
+    // Older launchers only return the new ID. Never store settings under an empty path.
+    if home.as_os_str().is_empty() {
+        let Some(instance) = horizon
+            .query(&["--json", "instance", "list"])
+            .await
+            .ok()
+            .and_then(|list| instances(&list).ok())
+            .and_then(|list| list.into_iter().find(|item| item.id == id && !item.home.as_os_str().is_empty()))
+        else {
+            return Response::Done;
+        };
+        home = instance.home;
+    }
+    Response::Created { id, home }
 }
 
 async fn respond(
@@ -298,7 +314,7 @@ async fn respond(
                      Change its version from the instance menu. {error}"
                 )
             })?;
-            return Ok(created(&made));
+            return Ok(created(&horizon, &made).await);
         },
         Request::ImportBuild { .. } => {
             #[derive(Deserialize)]
@@ -309,7 +325,7 @@ async fn respond(
             return Ok(Response::Imported(imported.imported));
         },
         Request::CreateInstance { version: None, .. } | Request::CopyInstance { .. } => {
-            return Ok(created(&horizon.query(&arguments).await?));
+            return Ok(created(&horizon, &horizon.query(&arguments).await?).await);
         },
         Request::LaunchSettings { id, home } => {
             return Ok(Response::LaunchSettings(horizon.launch_settings(id, home).await?));
@@ -364,14 +380,21 @@ async fn respond(
         },
         Request::CreateServer { .. } => {
             let said = horizon.with_setup("Creating the server", &arguments).await?;
-            // After what it said about getting there
-            let answer = said.find('{').map_or("", |start| &said[start..]);
-            return Ok(match serde_json::from_str::<CreatedServer>(answer) {
-                Ok(CreatedServer { dir }) => Response::Created {
+            // The progress stream combines stdout and stderr. Read the JSON object
+            // even if the launcher also printed notes before or after it.
+            let answer = said.rmatch_indices('{').find_map(|(start, _)| {
+                serde_json::Deserializer::from_str(&said[start..])
+                    .into_iter::<CreatedServer>()
+                    .next()?
+                    .ok()
+                    .filter(|server| !server.dir.as_os_str().is_empty())
+            });
+            return Ok(match answer {
+                Some(CreatedServer { dir }) => Response::Created {
                     id: dir.to_string_lossy().into_owned(),
                     home: dir,
                 },
-                Err(_) => Response::Done,
+                None => Response::Done,
             });
         },
         Request::Manage { action, .. } => {

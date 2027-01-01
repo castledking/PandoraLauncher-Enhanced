@@ -71,6 +71,14 @@ pub struct HorizonState {
 
 pub type Answer = Result<Response, String>;
 
+/// IDs are local to each launcher. A display name can change without moving the folder.
+pub fn customization_key(kind: InstanceKind, id: &str, home: &Path) -> String {
+    match kind {
+        InstanceKind::Client => format!("instance:{}:{id}:{}", id.len(), home.display()),
+        InstanceKind::DedicatedServer => format!("server:{}", home.display()),
+    }
+}
+
 impl HorizonState {
     pub fn new(backend: BackendHandle) -> Self {
         Self {
@@ -283,11 +291,24 @@ impl HorizonState {
     /// What the instances, or the servers, go by.
     pub fn keys(&self, kind: InstanceKind) -> Vec<String> {
         match kind {
-            InstanceKind::Client => self.instances.iter().map(|instance| instance.id.clone()).collect(),
+            InstanceKind::Client => self
+                .instances
+                .iter()
+                .map(|instance| customization_key(kind, &instance.id, &instance.home))
+                .collect(),
             InstanceKind::DedicatedServer => {
-                self.servers.iter().map(|server| server.dir.to_string_lossy().into_owned()).collect()
+                self.servers.iter().map(|server| customization_key(kind, "", &server.dir)).collect()
             },
         }
+    }
+
+    /// A group dialog may outlive a refresh, a launch or a switch to another installation.
+    pub fn deletable_member(&self, key: &str) -> Option<&Instance> {
+        self.instances.iter().find(|instance| {
+            customization_key(InstanceKind::Client, &instance.id, &instance.home) == key
+                && instance.can_delete()
+                && self.status(&instance.id) == InstanceStatus::NotRunning
+        })
     }
 
     pub fn stop_game(&mut self, instance: &str, cx: &mut Context<Self>) {
@@ -650,6 +671,26 @@ mod tests {
         let mut state = HorizonState::new(bridge::handle::create_pair().1);
         state.instances = serde_json::from_value::<Vec<Instance>>(instances).unwrap();
         state
+    }
+
+    #[test]
+    fn group_keys_follow_renames_but_do_not_cross_installations() {
+        use schema::game::InstanceKind::Client;
+        let mut launcher = state(serde_json::json!([
+            {"id":"world", "name":"One", "home":"horizon/instances/world"}
+        ]));
+        let keys = launcher.keys(Client);
+        launcher.instances[0].name = "Renamed".into();
+        assert_eq!(keys, launcher.keys(Client));
+        assert!(launcher.deletable_member(&keys[0]).is_some());
+        launcher.games.insert("world".into(), ModalAction::default());
+        assert!(launcher.deletable_member(&keys[0]).is_none());
+        launcher.games.clear();
+        launcher.instances[0].home = "skyline/instances/world".into();
+        assert_ne!(keys, launcher.keys(Client));
+        assert!(launcher.deletable_member(&keys[0]).is_none());
+        launcher.instances[0].kind = "default".into();
+        assert!(launcher.deletable_member(&launcher.keys(Client)[0]).is_none());
     }
 
     #[test]

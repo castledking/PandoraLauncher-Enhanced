@@ -22,15 +22,20 @@ pub enum HorizonIcon {
     Picture(String),
 }
 
-fn picture(home: &Path, name: &str) -> PathBuf {
-    home.join(".pandora").join("icons").join(name)
+fn picture(home: &Path, name: &str) -> Option<PathBuf> {
+    // Only manage files named by save_picture, including when restoring older settings.
+    let (hash, extension) = name.split_once('.')?;
+    if hash.len() != 16 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) || !matches!(extension, "png" | "gif") {
+        return None;
+    }
+    Some(home.join(".pandora").join("icons").join(name))
 }
 
 /// The icon someone gave an instance or server, by its key.
 pub fn own_icon(key: &str, home: &Path, size: Pixels, cx: &App) -> Option<AnyElement> {
     let icon = match InterfaceConfig::get(cx).horizon_icons.get(key)? {
         HorizonIcon::Embedded(path) => Icon::default().path(path.to_string()).size(size).into_any_element(),
-        HorizonIcon::Picture(name) => gpui::img(picture(home, name))
+        HorizonIcon::Picture(name) => gpui::img(picture(home, name).filter(|path| path.is_file())?)
             .rounded(cx.theme().radius)
             .size(size)
             .object_fit(ObjectFit::Contain)
@@ -53,8 +58,10 @@ pub fn select(key: String, home: PathBuf, window: &mut Window, cx: &mut App) {
             },
         };
         let before = InterfaceConfig::get_mut(cx).horizon_icons.insert(key.clone(), icon.clone());
-        if let Some(HorizonIcon::Picture(name)) = before.filter(|before| *before != icon) {
-            _ = std::fs::remove_file(picture(&home, &name));
+        if let Some(HorizonIcon::Picture(name)) = before.filter(|before| *before != icon)
+            && let Some(path) = picture(&home, &name)
+        {
+            _ = std::fs::remove_file(path);
         }
         cx.refresh_windows();
     });
@@ -70,10 +77,30 @@ fn save_picture(home: &Path, bytes: &[u8]) -> std::io::Result<String> {
         _ => "png",
     };
     let name = format!("{:016x}.{extension}", hasher.finish());
-    let path = picture(home, &name);
-    if let Some(folder) = path.parent() {
-        std::fs::create_dir_all(folder)?;
+    if !home.is_dir() {
+        return Err(std::io::ErrorKind::NotFound.into());
     }
+    let path = picture(home, &name).ok_or(std::io::ErrorKind::InvalidInput)?;
     write_safe(&path, bytes)?;
     Ok(name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{picture, save_picture};
+    use std::fs;
+
+    #[test]
+    fn custom_icon_is_saved_under_its_home_without_recreating_a_removed_instance() {
+        let home = std::env::temp_dir().join(format!("horizon-icon-{}", uuid::Uuid::new_v4()));
+        let bytes = b"GIF89a";
+        assert!(save_picture(&home, bytes).is_err());
+        assert!(!home.exists());
+        fs::create_dir(&home).unwrap();
+        let name = save_picture(&home, bytes).unwrap();
+        assert!(name.ends_with(".gif"));
+        assert_eq!(fs::read(picture(&home, &name).unwrap()).unwrap(), bytes);
+        assert!(picture(&home, "options.txt").is_none());
+        fs::remove_dir_all(home).unwrap();
+    }
 }

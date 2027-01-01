@@ -210,7 +210,7 @@ pub struct InterfaceConfig {
     horizon_instance_groups: HorizonGroups,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     horizon_server_groups: HorizonGroups,
-    /// The icons of Horizon's instances and servers, by ID and by folder.
+    /// The icons of Horizon's instances and servers, scoped to their installation.
     #[serde(
         default,
         skip_serializing_if = "std::collections::BTreeMap::is_empty",
@@ -1067,7 +1067,7 @@ pub enum GroupsOf {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default)]
 pub struct HorizonGroups {
-    /// By ID, or a server's folder.
+    /// By instance ID and home, or a server folder.
     pub members: std::collections::BTreeMap<String, Arc<str>>,
     saved: Vec<Arc<str>>,
     order: Vec<Arc<str>>,
@@ -1382,6 +1382,36 @@ mod tests {
         assert!(restored.instance_groups_closed.is_empty());
         assert_eq!(restored.saved_groups(DedicatedServer), &[Arc::<str>::from("Friends")]);
         assert_eq!(restored.server_group_order, restored.saved_groups(DedicatedServer));
+    }
+
+    #[test]
+    fn horizon_groups_and_icons_survive_restart_without_mixing_lists() {
+        use crate::{entity::horizon::customization_key, pages::horizon::icon::HorizonIcon};
+        use InstanceKind::*;
+        let mut config: InterfaceConfig = serde_json::from_str("{}").unwrap();
+        let home = Path::new("Games/World");
+        let client = customization_key(Client, "world", home);
+        let server = customization_key(DedicatedServer, "", home);
+        for (kind, key, name, icon) in [
+            (Client, client.clone(), "Personal", HorizonIcon::Embedded("box.svg".into())),
+            (
+                DedicatedServer,
+                server.clone(),
+                "Public",
+                HorizonIcon::Picture("0123456789abcdef.png".into()),
+            ),
+        ] {
+            config.save_group(GroupsOf::Horizon(kind), name.into());
+            config.horizon_groups_mut(kind).members.insert(key.clone(), name.into());
+            config.horizon_icons.insert(key, icon);
+        }
+        let restored: InterfaceConfig = serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
+        assert_eq!(restored.horizon_icons.len(), 2);
+        assert_eq!(restored.horizon_icons, config.horizon_icons);
+        assert_eq!(restored.horizon_groups(Client).members[&client].as_ref(), "Personal");
+        assert_eq!(restored.horizon_groups(DedicatedServer).members[&server].as_ref(), "Public");
+        assert!(restored.saved_groups(Client).is_empty());
+        assert!(restored.saved_groups(DedicatedServer).is_empty());
     }
 
     #[test]

@@ -5,6 +5,7 @@ use gpui_component::{
     dialog::Dialog,
     h_flex,
     input::{Input, InputState},
+    notification::NotificationType,
     v_flex,
 };
 
@@ -48,7 +49,12 @@ impl MoveToGroupState {
                 Button::new("create-new").label("Add to New Group").success().on_click(cx.listener(
                     |this, _, window, cx| {
                         let name = this.new_group.read(cx).value();
-                        this.put(Some(&name), window, cx);
+                        match super::create_group::validate(&name, &this.existing_groups) {
+                            Ok(name) => this.put(Some(name), window, cx),
+                            Err(message) => {
+                                window.push_notification((NotificationType::Error, message), cx);
+                            },
+                        }
                     },
                 )),
             ));

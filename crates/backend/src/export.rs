@@ -520,6 +520,7 @@ fn should_skip(
 
 /// Other installations, shared launcher state and player-specific files.
 const HORIZON_PRIVATE: &[&str] = &[
+    ".pandora",
     "instances",
     "ports",
     "horizon-packs",
@@ -1047,6 +1048,7 @@ mod tests {
             "ports/other/home/options.txt",
             "horizon-packs/other/home/horizon-player.txt",
             "sessions/session.txt",
+            ".pandora/icons/custom.png",
             ".horizon-instance-id",
             "telemetry/entry.txt",
             "horizon-player.txt",

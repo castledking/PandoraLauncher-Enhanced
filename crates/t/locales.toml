@@ -7667,6 +7667,8 @@ en = "Managed by the game launcher. This installation can’t be deleted here."
 en = "Instance actions"
 [horizon.server_actions]
 en = "Server actions"
+[horizon.instances.group_changed]
+en = "Check the group before deleting it. Stop running instances and move protected instances out of the group first."
 [horizon.instances.delete_group_desc]
 en = "This deletes every instance in the group. Their worlds, mods and settings go to the trash with them."
 [horizon.instances.delete_desc]

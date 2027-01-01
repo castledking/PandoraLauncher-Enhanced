@@ -816,6 +816,7 @@ esac"#,
 case "$*" in
 "--json instance create -- My world") echo '{"id":"my-world-2"}';;
 "instance version -- my-world-2 0.2.98") touch pinned;;
+"--json instance list") echo '[{"id":"my-world-2","home":"/games/my-world-2","name":"My world"}]';;
 *) exit 1;;
 esac"#,
         );
@@ -824,9 +825,31 @@ esac"#,
             version: Some("0.2.98".into()),
         };
         let result = crate::horizon::run(Some(horizon.path), request, context, horizon.action).await;
-        assert!(matches!(result, Ok(Response::Created { id, .. }) if id == "my-world-2"));
+        assert!(matches!(
+            result, Ok(Response::Created { id, home }) if id == "my-world-2" && home == PathBuf::from("/games/my-world-2")
+        ));
         assert!(dir.join("pinned").exists());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn server_group_gets_the_created_directory_amid_progress_and_notes() {
+        use bridge::horizon::{Request, Response};
+        let (dir, horizon, context) = fake(
+            r#"
+echo 'Preparing {world}'
+echo '{"name":"Friends","dir":"/games/Friends 2"}'
+echo 'Finished'"#,
+        );
+        let request = Request::CreateServer {
+            name: "Friends".into(),
+            operator: "Player".into(),
+            accept_eula: true,
+        };
+        let result = crate::horizon::run(Some(horizon.path), request, context, horizon.action).await;
+        std::fs::remove_dir_all(dir).unwrap();
+        assert!(matches!(result, Ok(Response::Created { home, .. }) if home == PathBuf::from("/games/Friends 2")));
     }
 
     #[cfg(unix)]

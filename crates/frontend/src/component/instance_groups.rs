@@ -100,7 +100,7 @@ fn label(group: Option<&Arc<str>>) -> SharedString {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Member {
     Minecraft(InstanceID),
-    /// By ID, or a server's folder.
+    /// By the instance's ID and home, or a server's folder.
     Horizon(InstanceKind, String),
 }
 

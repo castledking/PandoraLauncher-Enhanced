@@ -280,20 +280,27 @@ pub(super) enum Item {
 }
 
 impl Item {
-    fn member(&self) -> Member {
-        let kind = match self {
+    fn kind(&self) -> InstanceKind {
+        match self {
             Self::Instance(_) => InstanceKind::Client,
             Self::Server(_) => InstanceKind::DedicatedServer,
-        };
-        Member::Horizon(kind, self.key().to_owned())
+        }
+    }
+
+    fn customization_key(&self) -> String {
+        horizon::customization_key(self.kind(), self.key(), self.folder())
+    }
+
+    fn member(&self) -> Member {
+        Member::Horizon(self.kind(), self.customization_key())
     }
 
     fn group(&self, cx: &App) -> Option<Arc<str>> {
-        let kind = match self {
-            Self::Instance(_) => InstanceKind::Client,
-            Self::Server(_) => InstanceKind::DedicatedServer,
-        };
-        InterfaceConfig::get(cx).horizon_groups(kind).members.get(self.key()).cloned()
+        InterfaceConfig::get(cx)
+            .horizon_groups(self.kind())
+            .members
+            .get(&self.customization_key())
+            .cloned()
     }
 
     /// What it's known by in the saved order, which a rename doesn't change.
@@ -370,8 +377,8 @@ fn item_icon(index: usize, item: &Item, view: ViewMode, cx: &App) -> AnyElement 
             .child(picture)
             .into_any_element()
     };
-    let shown = icon::own_icon(item.key(), item.folder(), size, cx).unwrap_or_else(plain);
-    let (key, folder) = (item.key().to_owned(), item.folder().to_path_buf());
+    let (key, folder) = (item.customization_key(), item.folder().to_path_buf());
+    let shown = icon::own_icon(&key, &folder, size, cx).unwrap_or_else(plain);
     icon_button(index, size, shown, cx, move |window, cx| {
         icon::select(key.clone(), folder.clone(), window, cx)
     })
@@ -442,6 +449,8 @@ pub(super) fn duplicate(instance: &Instance, data: &DataEntities, window: &mut W
                 home: copy_home,
             } = answer
             {
+                let original = horizon::customization_key(InstanceKind::Client, &original, &home);
+                let copy = horizon::customization_key(InstanceKind::Client, &copy, &copy_home);
                 let config = InterfaceConfig::get_mut(cx);
                 if let Some(icon) = config.horizon_icons.get(&original).cloned() {
                     config.horizon_icons.insert(copy.clone(), icon);
@@ -591,7 +600,7 @@ fn menu_items(menu: PopupMenu, item: &Item, data: &DataEntities, cx: &App) -> Po
     .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx));
     let menu = menu.item(open_folder);
     let select_icon = {
-        let (key, folder) = (item.key().to_owned(), item.folder().to_path_buf());
+        let (key, folder) = (item.customization_key(), item.folder().to_path_buf());
         PopupMenuItem::new(t::instance::select_icon())
             .icon(PandoraIcon::Image)
             .on_click(move |_, window, cx| icon::select(key.clone(), folder.clone(), window, cx))
@@ -676,20 +685,35 @@ fn remove_item(label: &'static str, possible: bool, item: &Item, data: &DataEnti
     })
 }
 
-/// Deletes instances one after another, as Horizon's launcher keeps a single list of them. One
-/// that's running or that Horizon keeps stays.
-pub(crate) fn delete_all(mut ids: Vec<String>, data: &DataEntities, window: &mut Window, cx: &mut App) {
-    let Some(id) = ids.pop() else {
+/// Delete only the exact members confirmed in the dialog, one at a time. Keep the
+/// group if a request fails or an instance becomes unavailable during the operation.
+pub(crate) fn delete_all(
+    mut keys: Vec<String>,
+    group: SharedString,
+    data: &DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(key) = keys.pop() else {
+        InterfaceConfig::get_mut(cx).forget_group(ListKind::Instances.groups(), &group);
+        window.refresh();
         return;
     };
-    let state = data.horizon.read(cx);
-    let instance = state.instance(&id).filter(|instance| instance.can_delete());
-    let Some(instance) = instance.filter(|_| state.status(&id) == InstanceStatus::NotRunning).cloned() else {
-        return delete_all(ids, data, window, cx);
+    let instance = data.horizon.read(cx).deletable_member(&key);
+    let members = &InterfaceConfig::get(cx).horizon_groups(InstanceKind::Client).members;
+    let Some(instance) = instance.filter(|_| members.get(&key).map(AsRef::as_ref) == Some(group.as_str())) else {
+        window.push_notification(
+            (
+                gpui_component::notification::NotificationType::Warning,
+                t::horizon::instances::group_changed(),
+            ),
+            cx,
+        );
+        return;
     };
     let rest = data.clone();
-    remove_then(&Item::Instance(instance), data, window, cx, move |window, cx| {
-        delete_all(ids, &rest, window, cx)
+    remove_then(&Item::Instance(instance.clone()), data, window, cx, move |window, cx| {
+        delete_all(keys, group, &rest, window, cx)
     });
 }
 
@@ -716,11 +740,8 @@ fn remove_then(
         },
         Item::Server(server) => Request::ForgetServer(server.dir.clone()),
     };
-    let key = item.key().to_owned();
-    let kind = match item {
-        Item::Instance(_) => InstanceKind::Client,
-        Item::Server(_) => InstanceKind::DedicatedServer,
-    };
+    let key = item.customization_key();
+    let kind = item.kind();
     let home = match &request {
         Request::DeleteInstance { home, .. } => Some(home.clone()),
         _ => None,
@@ -1012,7 +1033,11 @@ impl HorizonList {
         columns.extend([
             list_order::controls_column(cx),
             // Keep actions visible while scrolling through the metadata.
-            column("menu", "", layout.menu_width()).fixed_left().resizable(false).selectable(false).p_0(),
+            column("menu", "", layout.menu_width())
+                .fixed_left()
+                .resizable(false)
+                .selectable(false)
+                .p_0(),
             column("name", t::instance::name(), 220.).sortable(),
         ]);
         match kind {
@@ -1174,20 +1199,21 @@ impl HorizonList {
     /// Moves an item to where another one is, and into its group.
     fn move_item(table: &mut TableState<Self>, source: &str, target: &str, cx: &mut Context<TableState<Self>>) {
         let list = table.delegate_mut();
-        let find = |key: &str| list.items.iter().find(|item| item.key() == key);
+        // Capture the visible order before changing membership. Otherwise converting
+        // groups can reverse the direction of a drop when the saved order is interleaved.
+        let shown = list.sections_of(0..list.items.len(), cx).into_iter().flat_map(|section| section.items);
+        let mut items: Vec<_> = shown.map(|index| list.items[index].clone()).collect();
+        if !list_order::move_item(&mut items, source, target, Item::key) {
+            return;
+        }
+        let find = |key: &str| items.iter().find(|item| item.key() == key);
         if let (Some(source), Some(target)) = (find(source), find(target)) {
             let group = target.group(cx);
             if source.group(cx) != group {
-                let member = source.member();
-                put_in_group(&member, group.as_deref(), &list.data, cx);
+                put_in_group(&source.member(), group.as_deref(), &list.data, cx);
             }
         }
-        // Where the two are compared to each other should be as it looks, across groups as well
-        let shown = list.sections_of(0..list.items.len(), cx).into_iter().flat_map(|section| section.items);
-        list.items = shown.map(|index| list.items[index].clone()).collect();
-        if !list_order::move_item(&mut list.items, source, target, Item::key) {
-            return;
-        }
+        list.items = items;
         // A card drag can replace a sort that was active in the list view.
         let sorted = !list.order.manual();
         list.order.clear();
@@ -1440,8 +1466,9 @@ pub(crate) fn open_create(
                             let group = group.clone();
                             let put_in = data.clone();
                             horizon::change(&data, request, error, server, window, cx, move |answer, _, cx| {
-                                if let (Some(group), Response::Created { id, .. }) = (group, answer) {
-                                    put_in_group(&Member::Horizon(kind.instances(), id), Some(&group), &put_in, cx);
+                                if let (Some(group), Response::Created { id, home }) = (group, answer) {
+                                    let key = horizon::customization_key(kind.instances(), &id, &home);
+                                    put_in_group(&Member::Horizon(kind.instances(), key), Some(&group), &put_in, cx);
                                 }
                             });
                         }),

@@ -223,6 +223,8 @@ pub enum Request {
     },
     OpenLauncher,
     Instances,
+    /// The installed versions. Horizon goes online for them, so the instances don't wait for this.
+    Versions,
     SignIn(Option<Uuid>),
     CreateInstance {
         name: String,
@@ -305,11 +307,11 @@ pub enum Response {
     LaunchSettings(LaunchSettings),
     Instances {
         entries: Vec<Instance>,
-        // Older launchers may not report installed versions.
-        versions: Option<Vec<String>>,
         /// Whether the launcher that was found is Skyline's.
         skyline: bool,
     },
+    /// Older launchers may not report installed versions.
+    Versions(Option<Vec<String>>),
     Imported(String),
     /// What an instance or server that was made goes by: an ID, or a server's folder.
     Created {

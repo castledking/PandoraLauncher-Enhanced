@@ -46,6 +46,7 @@ fn args(request: &Request) -> Result<Vec<String>, String> {
         | Request::LaunchSettings { .. }
         | Request::SaveLaunchSettings { .. } => Vec::new(),
         Request::Instances => owned(&["--json", "instance", "list"]),
+        Request::Versions => owned(&["--json", "versions", "--installed"]),
         Request::CreateInstance { name, .. } => owned(&["--json", "instance", "create", "--", name]),
         Request::SetVersion { id, version } => owned(&["instance", "version", "--", id, version]),
         Request::ImportBuild {
@@ -194,8 +195,8 @@ struct Versions {
     installed: Vec<String>,
 }
 
-async fn versions(horizon: &Horizon) -> Option<Vec<String>> {
-    let output = horizon.query(&["--json", "versions", "--installed"]).await.ok()?;
+async fn versions(horizon: &Horizon, arguments: &[String]) -> Option<Vec<String>> {
+    let output = horizon.query(arguments).await.ok()?;
     Some(parse::<Versions>(&output).ok()?.installed)
 }
 
@@ -354,10 +355,10 @@ async fn respond(
         Request::Instances => {
             return Ok(Response::Instances {
                 entries: instances(&horizon.query(&arguments).await?)?,
-                versions: versions(&horizon).await,
                 skyline: skyline::is_skyline(&horizon.path),
             });
         },
+        Request::Versions => return Ok(Response::Versions(versions(&horizon, &arguments).await)),
         Request::Servers => return Ok(Response::Servers(parse(&horizon.query(&arguments).await?)?)),
         Request::Installed(_) => {
             let mut list: Vec<Installed> = parse(&horizon.query(&arguments).await?)?;

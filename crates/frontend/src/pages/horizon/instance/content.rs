@@ -239,38 +239,69 @@ impl HorizonContentSubpage {
         page
     }
 
+    /// What's on screen stays there meanwhile.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let request = FolderRequest::Content(self.folder());
-        let look_up = FolderRequest::Identify(self.folder());
+        let folder = self.folder();
         let home: Arc<Path> = self.instance.home.as_path().into();
         let backend = self.data.backend_handle.clone();
-        let answer = ask_folder(&backend, home.clone(), request);
-        // A registry pack must never briefly look like a manually installed file.
-        // Refresh both sources together, including after edits in the other launcher.
+        let files = ask_folder(&backend, home.clone(), FolderRequest::Content(folder));
+        // Horizon goes online for this, which takes a second or more
         let installed = horizon::send(&self.data, Request::Installed(self.instance.id.clone()), cx);
-        if self.loaded {
-            self.entries = Entries::default();
-            self.update_list(cx);
-        }
+        let generation = self.data.horizon.read(cx).generation();
         self._load_task = cx.spawn(async move |page, cx| {
-            let result = (answer.await, installed.await);
-            _ = page.update(cx, |page, cx| {
-                page.loaded = true;
-                page.error = None;
-                match result {
-                    (Ok(FolderResponse::Content { files, mods_on }), Ok(Response::Installed(installed))) => {
-                        page.entries = entries(&page.instance, page.folder(), &files, &mods_on, &installed);
-                    },
-                    (Err(error), _) | (_, Err(error)) => page.error = Some(error.into()),
-                    _ => page.error = Some(t::horizon::interrupted().into()),
-                }
-                page.update_list(cx);
-            });
-            // Shown as they are meanwhile. What's been asked about isn't asked about again
-            if let Ok(FolderResponse::Identified(true)) = ask_folder(&backend, home, look_up).await {
-                _ = page.update(cx, |page, cx| page.load(cx));
+            let files = files.await;
+            _ = page.update(cx, |page, cx| page.show_known(&files, cx));
+            let installed = installed.await;
+            _ = page.update(cx, |page, cx| page.show(&files, installed, generation, cx));
+            // What's been asked about isn't asked about again
+            if let Ok(FolderResponse::Identified(true)) =
+                ask_folder(&backend, home.clone(), FolderRequest::Identify(folder)).await
+            {
+                let files = ask_folder(&backend, home, FolderRequest::Content(folder)).await;
+                _ = page.update(cx, |page, cx| page.show_known(&files, cx));
             }
         });
+    }
+
+    /// Shows the folder without waiting for Horizon, when it's known which files are Horizon's.
+    fn show_known(&mut self, files: &Result<FolderResponse, String>, cx: &mut Context<Self>) {
+        let Ok(FolderResponse::Content { files, mods_on }) = files else { return };
+        let folder = self.folder();
+        let Some(known) = self.data.horizon.read(cx).known_content(&self.instance.id, folder, files) else {
+            return;
+        };
+        self.entries = entries(&self.instance, folder, files, mods_on, known);
+        self.loaded = true;
+        self.error = None;
+        self.update_list(cx);
+    }
+
+    fn show(
+        &mut self,
+        files: &Result<FolderResponse, String>,
+        installed: Result<Response, String>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self.folder();
+        match (files, installed) {
+            (Ok(FolderResponse::Content { files, mods_on }), Ok(Response::Installed(installed))) => {
+                self.entries = entries(&self.instance, folder, files, mods_on, &installed);
+                self.error = None;
+                self.data.horizon.update(cx, |state, _| {
+                    if state.generation() == generation {
+                        state.keep_content(&self.instance.id, folder, files, installed);
+                    }
+                });
+            },
+            // Without a connection, what's known is still right
+            (Ok(_), Err(_)) if self.loaded && self.error.is_none() => {},
+            (Err(error), _) => self.error = Some(error.clone().into()),
+            (_, Err(error)) => self.error = Some(error.into()),
+            _ => self.error = Some(t::horizon::interrupted().into()),
+        }
+        self.loaded = true;
+        self.update_list(cx);
     }
 
     fn folder(&self) -> ContentFolder {

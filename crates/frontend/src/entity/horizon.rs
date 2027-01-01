@@ -3,22 +3,23 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use bridge::{
     handle::BackendHandle,
     horizon::{
-        FolderRequest, FolderResponse, Installed, Instance, Kind, Project, Request, Response, Server, ServerAction,
+        Content, FolderRequest, FolderResponse, Installed, Instance, Kind, Project, Request, Response, Server,
+        ServerAction,
     },
     install::ContentInstall,
-    instance::InstanceStatus,
+    instance::{ContentFolder, InstanceStatus},
     message::{MessageToBackend, QuickPlayLaunch},
     modal_action::ModalAction,
 };
 use gpui::{App, Context, Entity, EventEmitter, SharedString, Window};
 use gpui_component::{WindowExt, notification::NotificationType};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use schema::game::InstanceKind;
 
 use crate::{entity::DataEntities, interface_config::InterfaceConfig, modals::generic};
@@ -63,6 +64,10 @@ pub struct HorizonState {
     working: FxHashMap<PathBuf, ServerAction>,
     /// The registry projects in the instances that have been looked at.
     installed: FxHashMap<String, Vec<Installed>>,
+    /// When that was last asked, by instance.
+    installed_at: FxHashMap<String, Instant>,
+    /// The files that were in an instance's content folder the last time it was looked at in full.
+    seen: FxHashMap<(String, ContentFolder), FxHashSet<Arc<Path>>>,
     /// The registry project being installed.
     pub installing: Option<String>,
     /// What Discover starts out looking for.
@@ -96,6 +101,8 @@ impl HorizonState {
             games: Default::default(),
             working: Default::default(),
             installed: Default::default(),
+            installed_at: Default::default(),
+            seen: Default::default(),
             installing: None,
             discover_kind: Kind::Mod,
         }
@@ -143,19 +150,19 @@ impl HorizonState {
         self.ask(Request::Instances, cx, |this, answer, cx| {
             this.refreshing = false;
             match answer {
-                Ok(Response::Instances {
-                    entries,
-                    versions,
-                    skyline,
-                }) => {
+                Ok(Response::Instances { entries, skyline }) => {
                     let workspace = &InterfaceConfig::get(cx).workspace;
                     if workspace.found_skyline != skyline {
                         InterfaceConfig::get_mut(cx).workspace.found_skyline = skyline;
                     }
-                    this.versions = versions.unwrap_or_default();
                     this.connection = Connection::Ready;
                     this.instances = entries;
                     this.refresh_servers(cx);
+                    this.ask(Request::Versions, cx, |this, answer, _| {
+                        if let Ok(Response::Versions(versions)) = answer {
+                            this.versions = versions.unwrap_or_default();
+                        }
+                    });
                 },
                 Ok(_) => {},
                 Err(error) => this.connection = Connection::Missing(error.into()),
@@ -213,9 +220,36 @@ impl HorizonState {
         let instance = instance.to_owned();
         self.ask(Request::Installed(instance.clone()), cx, move |this, answer, _| {
             if let Ok(Response::Installed(list)) = answer {
-                this.installed.insert(instance, list);
+                this.keep_installed(instance, list);
             }
         });
+    }
+
+    fn keep_installed(&mut self, instance: String, list: Vec<Installed>) {
+        self.installed_at.insert(instance.clone(), Instant::now());
+        self.installed.insert(instance, list);
+    }
+
+    /// Which launcher answers now. Answers for another one are out of date.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Remembers what a folder holds and what Horizon installed, so that it's shown at once next time.
+    pub fn keep_content(&mut self, instance: &str, folder: ContentFolder, files: &[Content], list: Vec<Installed>) {
+        let files = files.iter().map(|file| file.path.clone()).collect();
+        self.seen.insert((instance.to_owned(), folder), files);
+        self.keep_installed(instance.to_owned(), list);
+    }
+
+    /// What Horizon installed, if that's enough to tell whose each of these files is. Something else
+    /// may have put a new one there since, which must not look like it was added by hand.
+    pub fn known_content(&self, instance: &str, folder: ContentFolder, files: &[Content]) -> Option<&[Installed]> {
+        let installed = self.installed.get(instance)?;
+        let recent = self.installed_at.get(instance).is_some_and(|at| at.elapsed() < Duration::from_secs(10));
+        let seen = self.seen.get(&(instance.to_owned(), folder));
+        let known = |file: &Content| seen.is_some_and(|seen| seen.contains(&file.path));
+        (recent || files.iter().all(known)).then_some(installed)
     }
 
     /// What Horizon's browser has put in an instance, as far as it's been looked at.
@@ -342,6 +376,8 @@ impl HorizonState {
         self.instances.clear();
         self.servers.clear();
         self.installed.clear();
+        self.installed_at.clear();
+        self.seen.clear();
         self.refreshing = false;
         self.refresh(cx);
         cx.notify();

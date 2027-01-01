@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{
     instance::{
-        ContentFolder, ContentSummary, InstanceContentSummary, InstancePath, InstanceScreenshotSummary,
+        ContentFolder, ContentSummary, ContentType, InstanceContentSummary, InstancePath, InstanceScreenshotSummary,
         InstanceServerSummary, InstanceStatus, InstanceWorldSummary,
     },
     message::QuickPlayLaunch,
@@ -450,6 +450,23 @@ impl SkylineMods {
         format!("{} {}", self.loader().pretty_name(), self.version())
     }
 
+    /// Only offer updates before the first launch if the jar identifies a single target.
+    /// Fabric is used for two versions, so its metadata format alone isn't enough.
+    pub fn pending(kind: &ContentType, filename: &str) -> Option<Self> {
+        let target = match kind {
+            ContentType::LegacyForge => Self::Forge1710,
+            ContentType::Forge => Self::Forge120,
+            ContentType::NeoForge => Self::NeoForge121,
+            ContentType::Fabric => match (names_release(filename, "1.20"), names_release(filename, "1.21")) {
+                (true, false) => Self::Fabric120,
+                (false, true) => Self::Fabric121,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        (!names_another_version(filename, target.version())).then_some(target)
+    }
+
     /// Where Skyline keeps the mods of this kind.
     pub fn folder(self) -> &'static str {
         match self {
@@ -491,20 +508,34 @@ impl Content {
         if let Some(sorted) = self.sorted {
             return sorted.loader() == loader && sorted.version() == version;
         }
-        let made_for = self.summary.content_summary.extra.mod_loader();
+        let kind = &self.summary.content_summary.extra;
+        if let Some(target) = SkylineMods::pending(kind, &self.summary.filename) {
+            return target.loader() == loader && target.version() == version;
+        }
+        let made_for = kind.mod_loader();
         made_for.is_none_or(|made_for| made_for == loader) && !names_another_version(&self.summary.filename, version)
     }
 }
 
+fn names_release(filename: &str, release: &str) -> bool {
+    filename.match_indices(release).any(|(start, _)| {
+        !filename[..start].ends_with(|c: char| c.is_ascii_digit())
+            && !filename[start + release.len()..].starts_with(|c: char| c.is_ascii_digit())
+    })
+}
+
 /// Whether a file name such as `create-1.20.1-6.0.jar` has a version Skyline runs, but not this one.
 fn names_another_version(filename: &str, version: &str) -> bool {
-    let release = |version: &'static str| version.rsplit_once('.').map_or(version, |(release, _)| release);
-    let named: Vec<_> = SkylineMods::ALL
-        .into_iter()
-        .map(|mods| mods.version())
-        .filter(|version| filename.contains(release(version)))
-        .collect();
-    !named.is_empty() && !named.contains(&version)
+    let mut named = false;
+    for (marker, target) in [("1.20", "1.20.1"), ("1.21", "1.21.1"), ("1.7.10", "1.7.10")] {
+        if names_release(filename, marker) {
+            if target == version {
+                return false;
+            }
+            named = true;
+        }
+    }
+    named
 }
 
 /// What Pandora reads and changes in an instance's folder itself.
@@ -576,4 +607,26 @@ pub enum FolderResponse {
     Eula(bool),
     SyncPlan(Arc<[SyncableMod]>),
     Done,
+}
+
+#[cfg(test)]
+mod skyline_tests {
+    use super::{ContentType, SkylineMods};
+
+    #[test]
+    fn ambiguous_fabric_jars_wait_for_skyline_to_choose_the_game_version() {
+        let pending = |name| SkylineMods::pending(&ContentType::Fabric, name);
+        assert_eq!(pending("mod-1.7.2.jar"), None);
+        assert_eq!(pending("mod-11.20-1.210.jar"), None);
+        assert_eq!(pending("mod-1.20-1.21.jar"), None);
+        assert_eq!(pending("mod-mc1.20.1-1.7.2.jar.disabled"), Some(SkylineMods::Fabric120));
+        assert_eq!(pending("mod+1.21.1.jar"), Some(SkylineMods::Fabric121));
+    }
+
+    #[test]
+    fn legacy_and_modern_forge_jars_use_different_targets() {
+        assert_eq!(SkylineMods::pending(&ContentType::LegacyForge, "mod.jar"), Some(SkylineMods::Forge1710));
+        assert_eq!(SkylineMods::pending(&ContentType::Forge, "mod.jar"), Some(SkylineMods::Forge120));
+        assert_eq!(SkylineMods::pending(&ContentType::NeoForge, "mod-1.20.1.jar"), None);
+    }
 }

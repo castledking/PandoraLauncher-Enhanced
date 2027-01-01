@@ -27,7 +27,7 @@ impl ServerSyncSide {
 }
 
 /// One mod in a sync plan.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncableMod {
     pub filename: Arc<str>,
     /// The folder it's in, and the one it's in or goes to on the server. Only Horizon's mods are in

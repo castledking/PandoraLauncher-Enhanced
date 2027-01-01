@@ -230,10 +230,7 @@ impl BackendState {
 
         drop(state);
 
-        let client_mods = read_mod_dir(&client_mods_dir);
-        let server_mods = read_mod_dir(&server_mods_dir);
-
-        let mods = compare_mods(&in_folder("", client_mods), &in_folder("", server_mods));
+        let mods = ModFolders::Minecraft.plan(&client_mods_dir, &server_mods_dir).ok()?.into();
 
         Some(ServerSyncPlan {
             server_id,
@@ -273,9 +270,14 @@ impl BackendState {
         let client_mods_dir = client.content_state[ContentFolder::Mods].path.to_path_buf();
         drop(state);
 
-        _ = std::fs::create_dir_all(&server_mods_dir);
-
-        let (copied, removed) = sync_mods(&client_mods_dir, &server_mods_dir, &plan.mods, &modal_action);
+        let (copied, removed) =
+            match ModFolders::Minecraft.apply(&client_mods_dir, &server_mods_dir, &plan.mods, &modal_action) {
+                Ok(counts) => counts,
+                Err(error) => {
+                    modal_action.set_finished_with_error(error.into());
+                    return;
+                },
+            };
 
         // Record the pairing so the server page can offer to sync again later
         if let Some(instance) = self.instance_state.write().instances.get_mut(plan.server_id) {
@@ -297,91 +299,134 @@ impl BackendState {
     }
 }
 
-/// A mod by the folder it's in and its name.
-pub(crate) type ModFile = (&'static str, Arc<str>, PathBuf);
-
-fn in_folder(folder: &'static str, mods: BTreeMap<Arc<str>, PathBuf>) -> Vec<ModFile> {
-    mods.into_iter().map(|(filename, path)| (folder, filename, path)).collect()
+/// Minecraft supplies the mods directory directly. Skyline supplies the home containing all
+/// loader-specific directories and the two staging directories.
+#[derive(Clone, Copy)]
+pub(crate) enum ModFolders {
+    Minecraft,
+    Skyline,
 }
 
-/// The mods in each of the folders a Horizon instance or server has them in.
-pub(crate) fn horizon_mods(home: &Path) -> Vec<ModFile> {
-    let folders = UNSORTED_MODS.into_iter().chain(SkylineMods::ALL.map(SkylineMods::folder));
-    folders.flat_map(|folder| in_folder(folder, read_mod_dir(&home.join(folder)))).collect()
-}
+type ModFiles = BTreeMap<Arc<str>, BTreeMap<&'static str, PathBuf>>;
 
-/// What a server's mods need in order to match a client's.
-pub(crate) fn compare_mods(client: &[ModFile], server: &[ModFile]) -> Arc<[SyncableMod]> {
-    // One that's still to be sorted can be any of those of that name
-    let same = |a: &ModFile, b: &ModFile| {
-        a.1 == b.1 && (a.0 == b.0 || UNSORTED_MODS.contains(&a.0) || UNSORTED_MODS.contains(&b.0))
-    };
-    let mut mods = Vec::new();
-    for entry in client {
-        let (folder, filename, path) = entry;
-        let side = detect_mod_side(path);
-        let there = server.iter().find(|other| same(entry, other));
-        mods.push(SyncableMod {
-            filename: filename.clone(),
-            folder,
-            server_folder: there.map_or(folder, |there| there.0),
-            side,
-            // Client-only mods start unticked; the user can override
-            selected: side != ServerSyncSide::ClientOnly,
-            already_on_server: there.is_some(),
-            only_on_server: false,
-        });
-    }
-    // Mods the server has that the client doesn't, which syncing would remove
-    for entry in server.iter().filter(|entry| !client.iter().any(|other| same(entry, other))) {
-        mods.push(SyncableMod {
-            filename: entry.1.clone(),
-            folder: entry.0,
-            server_folder: entry.0,
-            side: ServerSyncSide::Unknown,
-            selected: true,
-            already_on_server: true,
-            only_on_server: true,
-        });
-    }
-    mods.sort_by(|a, b| a.filename.cmp(&b.filename));
-    mods.into()
-}
-
-/// Copies and removes the selected mods, and says how many of each.
-pub(crate) fn sync_mods(client: &Path, server: &Path, mods: &[SyncableMod], modal: &ModalAction) -> (usize, usize) {
-    let tracker = modal.push_tracker("Syncing mods".into());
-    tracker.set_total(mods.len());
-    let (mut copied, mut removed) = (0, 0);
-    for entry in mods {
-        tracker.add_count(1);
-        if !entry.selected {
-            continue;
-        }
-        let folder = server.join(entry.server_folder);
-        let target = folder.join(&*entry.filename);
-        if entry.only_on_server {
-            if std::fs::remove_file(&target).is_ok() {
-                removed += 1;
+impl ModFolders {
+    fn scan(self, home: &Path) -> std::io::Result<ModFiles> {
+        let mut files = ModFiles::new();
+        let mut add = |folder: &'static str| -> std::io::Result<()> {
+            for (name, path) in try_read_mod_dir(&home.join(folder))? {
+                files.entry(name).or_default().insert(folder, path);
             }
-            continue;
+            Ok(())
+        };
+        match self {
+            Self::Minecraft => add("")?,
+            Self::Skyline => {
+                // An individual loader folder can be absent. A missing instance isn't an empty one.
+                std::fs::read_dir(home)?;
+                for folder in UNSORTED_MODS.into_iter().chain(SkylineMods::ALL.map(SkylineMods::folder)) {
+                    add(folder)?;
+                }
+            },
         }
-        let source = client.join(entry.folder).join(&*entry.filename);
-        if !source.is_file() {
-            continue;
-        }
-        _ = std::fs::create_dir_all(&folder);
-        match crate::fs::fastcopy(&source, &target, true, true) {
-            Ok(()) => copied += 1,
-            Err(err) => log::error!("Unable to sync {:?}: {err}", entry.filename),
-        }
+        Ok(files)
     }
-    tracker.set_finished(ProgressTrackerFinishType::Normal);
-    (copied, removed)
+
+    pub(crate) fn plan(self, client: &Path, server: &Path) -> Result<Vec<SyncableMod>, String> {
+        let scan = |home: &Path| self.scan(home).map_err(|err| format!("Unable to scan {}: {err}", home.display()));
+        let mut server_files = scan(server)?;
+        let mut mods = Vec::new();
+        for (filename, builds) in scan(client)? {
+            let mut existing = server_files.remove(&filename).unwrap_or_default();
+            // A pending jar can match an already sorted one only when the name identifies
+            // a single build on both sides. Never send two builds to the same destination.
+            let unique = builds.len() == 1 && existing.len() == 1;
+            for (folder, path) in builds {
+                let side = detect_mod_side(&path);
+                let server_folder = existing.keys().copied().find(|other| {
+                    folder == *other || (unique && (UNSORTED_MODS.contains(&folder) || UNSORTED_MODS.contains(other)))
+                });
+                if let Some(target) = server_folder {
+                    existing.remove(target);
+                }
+                mods.push(SyncableMod {
+                    filename: filename.clone(),
+                    folder,
+                    server_folder: server_folder.unwrap_or(folder),
+                    side,
+                    selected: side != ServerSyncSide::ClientOnly,
+                    already_on_server: server_folder.is_some(),
+                    only_on_server: false,
+                });
+            }
+            // A different build with the same filename needs an explicit choice to remove it.
+            for folder in existing.into_keys() {
+                mods.push(removal(filename.clone(), folder, false));
+            }
+        }
+        for (filename, builds) in server_files {
+            for folder in builds.into_keys() {
+                mods.push(removal(filename.clone(), folder, true));
+            }
+        }
+        mods.sort_by(|a, b| a.filename.cmp(&b.filename));
+        Ok(mods)
+    }
+
+    pub(crate) fn apply(
+        self,
+        client: &Path,
+        server: &Path,
+        mods: &[SyncableMod],
+        modal: &ModalAction,
+    ) -> Result<(usize, usize), String> {
+        // Skyline can sort files while the preview is open. Only selections can change.
+        let mut current = self.plan(client, server)?;
+        for (entry, reviewed) in current.iter_mut().zip(mods) {
+            entry.selected = reviewed.selected;
+        }
+        if current != mods {
+            return Err("The mods changed. Reopen Sync to review the new list.".into());
+        }
+
+        let tracker = modal.push_tracker("Syncing mods".into());
+        tracker.set_total(mods.iter().filter(|entry| entry.selected).count());
+        let mut copied = 0;
+        let mut removed = 0;
+        // Only remove old versions after all copies succeeded.
+        current.retain(|entry| entry.selected);
+        current.sort_by_key(|entry| entry.only_on_server);
+        for entry in current {
+            let folder = server.join(entry.server_folder);
+            let target = folder.join(&*entry.filename);
+            let result = if entry.only_on_server {
+                std::fs::remove_file(&target).map(|()| removed += 1)
+            } else {
+                let source = client.join(entry.folder).join(&*entry.filename);
+                std::fs::create_dir_all(&folder)
+                    .and_then(|()| crate::fs::copy_replace(&source, &target, true))
+                    .map(|()| copied += 1)
+            };
+            if let Err(err) = result {
+                tracker.set_finished(ProgressTrackerFinishType::Error);
+                return Err(format!("Unable to sync {}: {err}", target.display()));
+            }
+            tracker.add_count(1);
+        }
+        tracker.set_finished(ProgressTrackerFinishType::Normal);
+        Ok((copied, removed))
+    }
 }
 
-fn read_mod_dir(dir: &Path) -> BTreeMap<Arc<str>, PathBuf> {
-    try_read_mod_dir(dir).unwrap_or_default()
+fn removal(filename: Arc<str>, folder: &'static str, selected: bool) -> SyncableMod {
+    SyncableMod {
+        filename,
+        folder,
+        server_folder: folder,
+        side: ServerSyncSide::Unknown,
+        selected,
+        already_on_server: true,
+        only_on_server: true,
+    }
 }
 
 fn try_read_mod_dir(dir: &Path) -> std::io::Result<BTreeMap<Arc<str>, PathBuf>> {
@@ -471,7 +516,7 @@ mod tests {
 
     use bridge::server_sync::ServerSyncSide;
 
-    use super::{detect_mod_side, read_mod_dir};
+    use super::{ModFolders, detect_mod_side, try_read_mod_dir};
 
     struct TempDir(PathBuf);
 
@@ -542,7 +587,88 @@ mod tests {
         dir.jar("switched-off.jar.disabled", None);
         std::fs::write(dir.0.join("notes.txt"), b"not a mod").unwrap();
 
-        let mods = read_mod_dir(&dir.0);
+        let mods = try_read_mod_dir(&dir.0).unwrap();
         assert_eq!(mods.keys().map(|name| &**name).collect::<Vec<_>>(), vec!["enabled.jar"]);
+    }
+
+    fn put_mod(dir: &TempDir, folder: &str, name: &str, contents: &str) -> PathBuf {
+        let folder = dir.0.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(name);
+        std::fs::write(&path, contents).unwrap();
+        path
+    }
+
+    #[test]
+    fn same_name_builds_never_overwrite_one_another_or_an_ambiguous_pending_jar() {
+        use bridge::horizon::SkylineMods::{Fabric121, NeoForge121};
+        let client = TempDir::new("multi_build_client");
+        let server = TempDir::new("multi_build_server");
+        put_mod(&client, Fabric121.folder(), "a.jar", "fabric");
+        put_mod(&client, NeoForge121.folder(), "a.jar", "neo");
+        let pending = put_mod(&server, "mods", "a.jar", "unsorted");
+        let fabric = put_mod(&server, Fabric121.folder(), "a.jar", "old fabric");
+        let plan = ModFolders::Skyline.plan(&client.0, &server.0).unwrap();
+        assert_eq!(plan.len(), 3);
+        assert!(plan.iter().any(|entry| entry.only_on_server && entry.folder == "mods" && !entry.selected));
+        assert_eq!(
+            ModFolders::Skyline.apply(&client.0, &server.0, &plan, &Default::default()).unwrap(),
+            (2, 0)
+        );
+        assert_eq!(std::fs::read_to_string(pending).unwrap(), "unsorted");
+        assert_eq!(std::fs::read_to_string(fabric).unwrap(), "fabric");
+        assert_eq!(std::fs::read_to_string(server.0.join(NeoForge121.folder()).join("a.jar")).unwrap(), "neo");
+    }
+
+    #[test]
+    fn a_single_pending_jar_updates_its_sorted_copy_and_respects_deselections() {
+        let client = TempDir::new("pending_client");
+        let server = TempDir::new("pending_server");
+        put_mod(&client, "mods-unsorted", "a.jar", "update");
+        let sorted = put_mod(&server, bridge::horizon::SkylineMods::Forge120.folder(), "a.jar", "original");
+        let keep = put_mod(&server, "mods", "keep.jar", "keep");
+        let mut plan = ModFolders::Skyline.plan(&client.0, &server.0).unwrap();
+        assert_eq!(plan.len(), 2);
+        assert!(plan[0].already_on_server);
+        plan[1].selected = false;
+        assert_eq!(
+            ModFolders::Skyline.apply(&client.0, &server.0, &plan, &Default::default()).unwrap(),
+            (1, 0)
+        );
+        assert!(keep.exists());
+        assert_eq!(std::fs::read_to_string(sorted).unwrap(), "update");
+        assert!(!server.0.join("mods-unsorted/a.jar").exists());
+    }
+
+    #[test]
+    fn broken_scans_and_stale_plans_do_not_remove_server_mods() {
+        let client = TempDir::new("bad_scan_client");
+        let server = TempDir::new("bad_scan_server");
+        let existing = put_mod(&server, "mods", "old.jar", "keep");
+        let plan = ModFolders::Skyline.plan(&client.0, &server.0).unwrap();
+        assert!(plan[0].only_on_server && plan[0].selected);
+        let bad = client.0.join("mods");
+        std::fs::write(&bad, "not a folder").unwrap();
+        assert!(ModFolders::Skyline.plan(&client.0, &server.0).is_err());
+        std::fs::remove_file(&bad).unwrap();
+        put_mod(&client, "mods", "old.jar", "new");
+        assert!(ModFolders::Skyline.apply(&client.0, &server.0, &plan, &Default::default()).is_err());
+        assert!(ModFolders::Skyline.plan(&client.0.join("missing"), &server.0).is_err());
+        assert_eq!(std::fs::read_to_string(existing).unwrap(), "keep");
+    }
+
+    #[test]
+    fn failed_copy_keeps_the_previous_jar_and_skips_removals() {
+        let client = TempDir::new("failed_copy_client");
+        let server = TempDir::new("failed_copy_server");
+        let old = put_mod(&server, "", "a.jar", "keep");
+        assert!(crate::fs::copy_replace(&client.0.join("missing.jar"), &old, true).is_err());
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "keep");
+        put_mod(&client, "", "z.jar", "new");
+        std::fs::create_dir(server.0.join("z.jar")).unwrap();
+        let plan = ModFolders::Minecraft.plan(&client.0, &server.0).unwrap();
+        assert!(ModFolders::Minecraft.apply(&client.0, &server.0, &plan, &Default::default()).is_err());
+        assert!(old.exists());
+        assert_eq!(std::fs::read_dir(&server.0).unwrap().count(), 2);
     }
 }

@@ -10,8 +10,8 @@ use std::{
 
 use bridge::{
     horizon::{
-        Content, FolderRequest, FolderResponse, GAME_VERSION, Installed, Instance, Kind, Request, Response, SkylineMods,
-        is_server,
+        Content, FolderRequest, FolderResponse, GAME_VERSION, Installed, Instance, Kind, Request, Response,
+        SkylineMods, is_server,
     },
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
     instance::{
@@ -67,7 +67,9 @@ struct Entries {
 
 impl Entries {
     fn packs(&self) -> impl Iterator<Item = (&InstanceContentSummary, &Arc<Path>)> {
-        self.local().map(|(summary, _, path)| (summary, path))
+        self.local()
+            .filter(|(summary, row, _)| row.knows_version(summary))
+            .map(|(summary, _, path)| (summary, path))
     }
 
     /// The archives Pandora may replace, with the rows that have their loader and version.
@@ -167,7 +169,9 @@ fn entries(
         summary.can_toggle &= registry.is_none();
         let section = match (&registry, folder) {
             (Some(_), _) => HORIZON.into(),
-            (None, ContentFolder::Mods) if file.loader == Loader::Vanilla => t::instance::content::label::other().into(),
+            (None, ContentFolder::Mods) if file.loader == Loader::Vanilla => {
+                t::instance::content::label::other().into()
+            },
             (None, _) => format!("{} {}", file.loader.pretty_name(), file.version).into(),
         };
         let row = HorizonRow {
@@ -595,7 +599,7 @@ impl HorizonContentSubpage {
 
     fn check_updates(&self, window: &mut Window, cx: &mut App) {
         let modal_action = ModalAction::default();
-        let content = self.entries.local();
+        let content = self.entries.local().filter(|(summary, row, _)| row.knows_version(summary));
         let content = content.map(|(item, row, _)| (item.content_summary.clone(), row.loader, row.version));
         let request = FolderRequest::CheckUpdates(content.collect());
         horizon::work_in_folder(&self.data, &self.instance.home, request, modal_action.clone(), cx);

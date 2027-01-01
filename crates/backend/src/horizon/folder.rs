@@ -24,7 +24,7 @@ use crate::{
     BackendState,
     instance::Instance,
     mod_metadata::{ContentUpdateAction, ContentUpdateKey, ModMetadataManager},
-    server::sync,
+    server::sync::ModFolders,
 };
 
 /// The folders a kind of content can be in, with what Skyline sorts into each.
@@ -99,10 +99,8 @@ pub fn content(home: &Path, kind: ContentFolder, metadata: &Arc<ModMetadataManag
             // Not sorted yet, but it can say which of them it'll be
             if kind == ContentFolder::Mods
                 && sorted.is_none()
-                && let made_for = content.summary.content_summary.extra.mod_loader()
-                && let Some(mods) = SkylineMods::ALL
-                    .into_iter()
-                    .find(|mods| made_for == Some(mods.loader()) && content.is_for(mods.loader(), mods.version()))
+                && let Some(mods) =
+                    SkylineMods::pending(&content.summary.content_summary.extra, &content.summary.filename)
             {
                 (content.loader, content.version) = (mods.loader(), mods.version().into());
             }
@@ -156,9 +154,8 @@ fn kind_of(home: &Path, path: &Path) -> Option<ContentFolder> {
         ContentFolder::Shaders,
         ContentFolder::Datapacks,
     ];
-    let inside = |kind: &ContentFolder| {
-        folders(home, *kind).iter().any(|(folder, _)| path.parent() == Some(folder.as_path()))
-    };
+    let inside =
+        |kind: &ContentFolder| folders(home, *kind).iter().any(|(folder, _)| path.parent() == Some(folder.as_path()));
     kinds.into_iter().find(inside)
 }
 
@@ -322,10 +319,10 @@ fn respond(
             FolderResponse::Done
         },
         FolderRequest::PlanSync { instance } => {
-            FolderResponse::SyncPlan(sync::compare_mods(&sync::horizon_mods(&instance), &sync::horizon_mods(home)))
+            FolderResponse::SyncPlan(ModFolders::Skyline.plan(&instance, home)?.into())
         },
         FolderRequest::Sync { instance, mods } => {
-            let (copied, removed) = sync::sync_mods(&instance, home, &mods, modal_action);
+            let (copied, removed) = ModFolders::Skyline.apply(&instance, home, &mods, modal_action)?;
             backend.send.send_success(format!("Synced mods: {copied} copied, {removed} removed"));
             FolderResponse::Done
         },
@@ -417,6 +414,19 @@ mod tests {
     use super::*;
     use bridge::instance::UNKNOWN_CONTENT_SUMMARY;
     use std::fs;
+
+    #[test]
+    fn server_datapacks_follow_the_configured_world_while_instance_packs_stay_in_the_library() {
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir(&home).unwrap();
+        let folder = || folder_of(&home, ContentFolder::Datapacks);
+        assert_eq!(folder(), home.join("datapacks"));
+        fs::write(home.join("server.toml"), "[world]\nname = 'My World'").unwrap();
+        assert_eq!(folder(), home.join("My World/datapacks"));
+        fs::write(home.join("server.toml"), "[world]\nname = '../Other'").unwrap();
+        assert_eq!(folder(), home.join("world/datapacks"));
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn eula_changes_require_an_existing_folder_and_report_write_errors() {

@@ -197,14 +197,15 @@ impl ServerSyncModalState {
                         this.toggle(index, *value, cx);
                     },
                 )))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .child(SharedString::from(entry.filename.to_string())),
-                )
+                .child(div().flex_1().min_w_0().truncate().text_sm().child(SharedString::from(
+                    if entry.folder.is_empty() {
+                        entry.filename.to_string()
+                    } else if entry.folder == entry.server_folder {
+                        format!("{}/{}", entry.folder, entry.filename)
+                    } else {
+                        format!("{} → {}/{}", entry.folder, entry.server_folder, entry.filename)
+                    },
+                )))
                 .when(!entry.only_on_server, |this| this.child(badge(entry.side.label(), side_color)))
                 .child(badge(state_label, state_color))
         });

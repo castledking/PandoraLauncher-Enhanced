@@ -45,13 +45,16 @@ pub fn copy_to_world(
     };
     // A datapack switched off in the library still goes in switched on
     let target_name = file_name.strip_suffix(".disabled").unwrap_or(file_name);
+    if matches!(target_name, "" | "." | "..") {
+        return Err("Invalid datapack name.".into());
+    }
     let target = world.join("datapacks").join(target_name);
     let result = std::fs::create_dir_all(world.join("datapacks")).and_then(|_| {
         if datapack.is_dir() {
             copy_dir(datapack, &target)
         } else {
             // A copy of its own, so the world keeps working if the library's is updated or removed
-            crate::fs::fastcopy(datapack, &target, true, false)
+            crate::fs::copy_replace(datapack, &target, false)
         }
     });
     match result {
@@ -73,8 +76,36 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
         if entry.file_type().is_dir() {
             std::fs::create_dir_all(&target)?;
         } else if entry.file_type().is_file() {
-            std::fs::copy(entry.path(), &target)?;
+            crate::fs::copy_replace(entry.path(), &target, false)?;
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_world_keeps_its_own_enabled_copy_if_the_library_pack_disappears() {
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let library = home.join("datapacks");
+        let saves = home.join("saves");
+        let world = saves.join("Test");
+        fs::create_dir_all(&world).unwrap();
+        fs::create_dir(&library).unwrap();
+        let pack = library.join("test.zip.disabled");
+        let installed = world.join("datapacks/test.zip");
+        fs::write(&pack, "existing").unwrap();
+        assert!(copy_to_world(&pack, &library, &home, &saves).is_err());
+        copy_to_world(&pack, &library, &world, &saves).unwrap();
+        fs::write(&pack, "different").unwrap();
+        assert_eq!(fs::read_to_string(&installed).unwrap(), "existing");
+        fs::remove_file(&pack).unwrap();
+        assert!(copy_to_world(&pack, &library, &world, &saves).is_err());
+        assert_eq!(fs::read_to_string(&installed).unwrap(), "existing");
+        assert_eq!(fs::read_dir(world.join("datapacks")).unwrap().count(), 1);
+        fs::remove_dir_all(home).unwrap();
+    }
 }

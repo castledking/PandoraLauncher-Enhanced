@@ -523,6 +523,15 @@ pub fn symlink_dir_or_file(original: &Path, link: &Path) -> std::io::Result<()> 
     compile_error!("Unsupported platform: can't symlink");
 }
 
+/// Stage beside the destination so a failed copy never unlinks the previous file.
+pub(crate) fn copy_replace(source: &Path, target: &Path, hard_link: bool) -> std::io::Result<()> {
+    let staged = target.with_file_name(format!(".pandora-{}.tmp", uuid::Uuid::new_v4()));
+    let result = fastcopy(source, &staged, true, hard_link).and_then(|()| std::fs::rename(&staged, target));
+    // Renaming two hard links to the same file can succeed without moving either name.
+    _ = std::fs::remove_file(staged);
+    result
+}
+
 pub fn fastcopy(from: &Path, to: &Path, reflink: bool, mut hard_link: bool) -> std::io::Result<()> {
     match std::fs::remove_file(to) {
         Ok(()) => {},

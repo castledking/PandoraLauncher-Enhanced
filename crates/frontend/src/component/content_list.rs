@@ -123,6 +123,10 @@ pub struct HorizonRow {
 }
 
 impl HorizonRow {
+    pub(crate) fn knows_version(&self, summary: &InstanceContentSummary) -> bool {
+        summary.content_folder != ContentFolder::Mods || self.loader != Loader::Vanilla
+    }
+
     /// Registry entries, directories and unrecognised files have no replaceable archive.
     pub(crate) fn pack_path(&self, summary: &InstanceContentSummary) -> Option<&Arc<Path>> {
         if self.registry.is_some()
@@ -130,10 +134,7 @@ impl HorizonRow {
             || summary.content_summary.hash == [0; 20]
             || !matches!(
                 summary.content_folder,
-                ContentFolder::Mods
-                    | ContentFolder::ResourcePacks
-                    | ContentFolder::Shaders
-                    | ContentFolder::Datapacks
+                ContentFolder::Mods | ContentFolder::ResourcePacks | ContentFolder::Shaders | ContentFolder::Datapacks
             )
         {
             return None;
@@ -417,6 +418,9 @@ impl ContentListDelegate {
     /// The rows newer versions were found of. Horizon's launcher updates what it installed.
     pub fn updatable(&self) -> Vec<u64> {
         let newer = |summary: &&InstanceContentSummary| {
+            if self.horizon_row(summary.filename_hash).is_some_and(|row| !row.knows_version(summary)) {
+                return false;
+            }
             let (loader, version) = self.made_for(summary.filename_hash);
             summary.update.can_update(loader, version.as_str())
         };
@@ -740,6 +744,7 @@ impl ContentListDelegate {
         let update_button = match status {
             // Horizon's launcher keeps its own up to date
             _ if !self.version_target(summary) => None,
+            _ if horizon_row.is_some_and(|row| !row.knows_version(summary)) => None,
             bridge::instance::ContentUpdateStatus::Unknown | bridge::instance::ContentUpdateStatus::ManualInstall => {
                 if summary.content_source == ContentSource::Manual {
                     Some(

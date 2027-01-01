@@ -92,6 +92,8 @@ pub struct HorizonInstancePage {
 impl HorizonInstancePage {
     pub fn new(id: SharedString, data: &DataEntities, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = super::keep_fresh(data, window, cx);
+        // The content tabs need this, and it takes a while
+        data.horizon.update(cx, |state, cx| state.load_installed(&id, cx));
         // One that's deleted takes its page with it
         subscriptions.push(cx.observe_in(&data.horizon, window, |page, state, window, cx| {
             let state = state.read(cx);

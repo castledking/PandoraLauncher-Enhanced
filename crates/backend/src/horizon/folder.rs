@@ -7,7 +7,10 @@ use std::{
 
 use bridge::{
     horizon::{Content, FolderRequest, FolderResponse},
-    instance::{ContentFolder, InstanceContentSummary, InstanceID},
+    install::InstallTarget,
+    instance::{ContentFolder, InstanceContentSummary, InstanceID, InstancePath},
+    modal_action::ModalAction,
+    safe_path::SafePath,
 };
 use schema::{auxiliary::AuxiliaryContentMeta, content_label::ContentLabelEdit, loader::Loader};
 use ustr::Ustr;
@@ -147,6 +150,14 @@ fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> 
                 mods_on: mods_on(&mods).into(),
             }
         },
+        FolderRequest::Identify(_) | FolderRequest::CheckUpdates(_) | FolderRequest::Update { .. } => {
+            return Err("This isn’t done from here.".into());
+        },
+        FolderRequest::SetProject { hashes, source } => {
+            // By hash alone, so it needs none of Pandora's instances
+            backend.set_content_project(InstanceID::dangling(), ContentFolder::Mods, &hashes, source);
+            FolderResponse::Done
+        },
         FolderRequest::SetEnabled { paths, enabled } => {
             paths.iter().try_for_each(|path| check_content(home, path))?;
             paths.iter().try_for_each(|path| set_enabled(path, enabled))?;
@@ -164,13 +175,52 @@ fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> 
     })
 }
 
+async fn files(backend: &Arc<BackendState>, home: &Arc<Path>, kind: ContentFolder) -> Result<Vec<Content>, String> {
+    let (home, metadata) = (home.clone(), backend.mod_metadata_manager.clone());
+    let files = tokio::task::spawn_blocking(move || content(&home, kind, &metadata)).await;
+    files.map_err(|error| error.to_string())
+}
+
 pub async fn run(
     backend: Arc<BackendState>,
     home: Arc<Path>,
     request: FolderRequest,
+    modal_action: &ModalAction,
 ) -> Result<FolderResponse, String> {
     if !home.is_absolute() {
         return Err("Invalid Horizon instance folder".into());
+    }
+    let version = Ustr::from(GAME_VERSION);
+    match request {
+        FolderRequest::Identify(kind) => {
+            let files = files(&backend, &home, kind).await?;
+            let summaries: Vec<_> = files.iter().map(|file| file.summary.clone()).collect();
+            let found = crate::content_links::link_files(&backend, &files).await;
+            crate::content_tags::after_content_loaded(&backend, &summaries);
+            return Ok(FolderResponse::Identified(found));
+        },
+        FolderRequest::CheckUpdates(kind) => {
+            let files = files(&backend, &home, kind).await?;
+            let content = files.iter().map(|file| (file.summary.content_summary.clone(), Loader::Vanilla, version));
+            backend.check_updates(content.collect(), Default::default(), modal_action).await;
+            return Ok(FolderResponse::Done);
+        },
+        FolderRequest::Update { folder, paths } => {
+            let files: Vec<_> = files(&backend, &home, folder)
+                .await?
+                .into_iter()
+                .filter(|file| paths.contains(&file.path))
+                .filter_map(|file| {
+                    let path = SafePath::from_std_path(file.path.strip_prefix(&home).ok()?)?;
+                    Some((file.summary, InstancePath::InDotMinecraft(path), Loader::Vanilla, version))
+                })
+                .collect();
+            for install in backend.update_installs(InstallTarget::Folder(home.clone()), &files) {
+                backend.install_content(install, modal_action.clone()).await;
+            }
+            return Ok(FolderResponse::Done);
+        },
+        _ => {},
     }
     // Reading a server list starts asking the servers, which needs the runtime this is on
     tokio::task::spawn_blocking(move || respond(&backend, &home, request))

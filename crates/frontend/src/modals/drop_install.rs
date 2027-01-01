@@ -1144,15 +1144,14 @@ impl Render for ProjectPicker {
 /// Links content added by hand to the project it's a build of, so it gets that project's icon and
 /// update checks.
 pub fn open_set_project(
-    instance: InstanceID,
-    content_folder: ContentFolder,
-    hashes: Arc<[[u8; 20]]>,
     name: SharedString,
     backend_handle: BackendHandle,
+    save: impl Fn(ContentSource, &mut Window, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
 ) {
     let picker = cx.new(|cx| ProjectPicker::new(backend_handle.clone(), true, window, cx));
+    let save = std::rc::Rc::new(save);
     let focus_picker = picker.clone();
     window.open_dialog(cx, move |modal, _, cx| {
         let resolved = picker.read(cx).resolved.clone();
@@ -1189,18 +1188,12 @@ pub fn open_set_project(
                             .label(t::common::save())
                             .disabled(resolved.is_none())
                             .on_click({
-                                let backend_handle = backend_handle.clone();
-                                let hashes = hashes.clone();
+                                let save = save.clone();
                                 move |_, window, cx| {
                                     let Some(project) = resolved.clone() else {
                                         return;
                                     };
-                                    backend_handle.send(MessageToBackend::SetContentProject {
-                                        id: instance,
-                                        content_folder,
-                                        hashes: hashes.clone(),
-                                        source: project.source,
-                                    });
+                                    save(project.source, window, cx);
                                     window.close_dialog(cx);
                                 }
                             }),

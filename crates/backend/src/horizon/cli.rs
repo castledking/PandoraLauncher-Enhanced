@@ -793,10 +793,12 @@ esac"#,
             if supported {
                 std::fs::write(dir.join("supports-versions"), "").unwrap();
             }
-            let result = crate::horizon::run(Some(horizon.path), Request::Instances, context, horizon.action).await;
-            let Ok(Response::Instances { entries, versions, .. }) = result else {
-                panic!("expected instances")
+            let action = horizon.action.clone();
+            let result = crate::horizon::run(Some(horizon.path.clone()), Request::Versions, context, action).await;
+            let Ok(Response::Versions(versions)) = result else {
+                panic!("expected versions")
             };
+            let entries = crate::horizon::instances(&horizon.query(&["--json", "instance", "list"]).await.unwrap()).unwrap();
             assert_eq!(entries[0].id, "world");
             if supported {
                 assert_eq!(versions.unwrap(), ["new", "old", "imported-local"]);

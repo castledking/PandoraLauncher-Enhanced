@@ -2,7 +2,7 @@
 //! removed by its launcher, and packs put there by hand are files like a Minecraft instance's.
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
 };
@@ -14,6 +14,7 @@ use bridge::{
         ContentFolder, ContentSummary, ContentUpdateContext, ContentUpdateStatus, InstanceContentID,
         InstanceContentSummary, InstanceStatus, UNKNOWN_CONTENT_SUMMARY,
     },
+    modal_action::ModalAction,
     safe_path::SafePath,
 };
 use gpui::{prelude::*, *};
@@ -238,31 +239,69 @@ impl HorizonContentSubpage {
         page
     }
 
+    /// What's on screen stays there meanwhile.
     fn load(&mut self, cx: &mut Context<Self>) {
-        let request = FolderRequest::Content(self.folder());
-        let answer = ask_folder(&self.data.backend_handle, self.instance.home.as_path().into(), request);
-        // A registry pack must never briefly look like a manually installed file.
-        // Refresh both sources together, including after edits in the other launcher.
+        let folder = self.folder();
+        let home: Arc<Path> = self.instance.home.as_path().into();
+        let backend = self.data.backend_handle.clone();
+        let files = ask_folder(&backend, home.clone(), FolderRequest::Content(folder));
+        // Horizon goes online for this, which takes a second or more
         let installed = horizon::send(&self.data, Request::Installed(self.instance.id.clone()), cx);
-        if self.loaded {
-            self.entries = Entries::default();
-            self.update_list(cx);
-        }
+        let generation = self.data.horizon.read(cx).generation();
         self._load_task = cx.spawn(async move |page, cx| {
-            let result = (answer.await, installed.await);
-            _ = page.update(cx, |page, cx| {
-                page.loaded = true;
-                page.error = None;
-                match result {
-                    (Ok(FolderResponse::Content { files, mods_on }), Ok(Response::Installed(installed))) => {
-                        page.entries = entries(&page.instance, page.folder(), &files, &mods_on, &installed);
-                    },
-                    (Err(error), _) | (_, Err(error)) => page.error = Some(error.into()),
-                    _ => page.error = Some(t::horizon::interrupted().into()),
-                }
-                page.update_list(cx);
-            });
+            let files = files.await;
+            _ = page.update(cx, |page, cx| page.show_known(&files, cx));
+            let installed = installed.await;
+            _ = page.update(cx, |page, cx| page.show(&files, installed, generation, cx));
+            // What's been asked about isn't asked about again
+            if let Ok(FolderResponse::Identified(true)) =
+                ask_folder(&backend, home.clone(), FolderRequest::Identify(folder)).await
+            {
+                let files = ask_folder(&backend, home, FolderRequest::Content(folder)).await;
+                _ = page.update(cx, |page, cx| page.show_known(&files, cx));
+            }
         });
+    }
+
+    /// Shows the folder without waiting for Horizon, when it's known which files are Horizon's.
+    fn show_known(&mut self, files: &Result<FolderResponse, String>, cx: &mut Context<Self>) {
+        let Ok(FolderResponse::Content { files, mods_on }) = files else { return };
+        let folder = self.folder();
+        let Some(known) = self.data.horizon.read(cx).known_content(&self.instance.id, folder, files) else {
+            return;
+        };
+        self.entries = entries(&self.instance, folder, files, mods_on, known);
+        self.loaded = true;
+        self.error = None;
+        self.update_list(cx);
+    }
+
+    fn show(
+        &mut self,
+        files: &Result<FolderResponse, String>,
+        installed: Result<Response, String>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        let folder = self.folder();
+        match (files, installed) {
+            (Ok(FolderResponse::Content { files, mods_on }), Ok(Response::Installed(installed))) => {
+                self.entries = entries(&self.instance, folder, files, mods_on, &installed);
+                self.error = None;
+                self.data.horizon.update(cx, |state, _| {
+                    if state.generation() == generation {
+                        state.keep_content(&self.instance.id, folder, files, installed);
+                    }
+                });
+            },
+            // Without a connection, what's known is still right
+            (Ok(_), Err(_)) if self.loaded && self.error.is_none() => {},
+            (Err(error), _) => self.error = Some(error.clone().into()),
+            (_, Err(error)) => self.error = Some(error.into()),
+            _ => self.error = Some(t::horizon::interrupted().into()),
+        }
+        self.loaded = true;
+        self.update_list(cx);
     }
 
     fn folder(&self) -> ContentFolder {
@@ -393,6 +432,23 @@ impl HorizonContentSubpage {
         });
         Some(menu.into_any_element())
     }
+
+    fn check_updates(&self, window: &mut Window, cx: &mut App) {
+        let modal_action = ModalAction::default();
+        let request = FolderRequest::CheckUpdates(self.folder());
+        horizon::work_in_folder(&self.data, &self.instance.home, request, modal_action.clone(), cx);
+        let title = t::instance::content::update::check::title().into();
+        let error = t::instance::content::update::check::error().into();
+        crate::modals::generic::show_modal(window, cx, title, error, modal_action);
+    }
+
+    fn update_all_label(&self, count: usize) -> String {
+        match self.folder() {
+            ContentFolder::ResourcePacks => t::instance::content::update_all_resourcepacks(count),
+            ContentFolder::Shaders => t::instance::content::update_all_shaders(count),
+            _ => t::instance::content::update_all_mods(count),
+        }
+    }
 }
 
 impl Render for HorizonContentSubpage {
@@ -406,12 +462,41 @@ impl Render for HorizonContentSubpage {
             self.file_drag_over = false;
         }
 
+        // Horizon's launcher keeps the mods up to date
+        let packs = self.folder() != ContentFolder::Mods;
+        let updatable = self.list.read(cx).delegate().updatable();
         let header = h_flex()
             .gap_3()
             .mb_1()
             .ml_1()
             .child(div().text_lg().child(self.content_type.title()))
-            .children(self.add_button(cx));
+            .when(packs, |header| {
+                header.child(
+                    Button::new("update_check")
+                        .label(t::instance::content::update::check::label(false))
+                        .success()
+                        .compact()
+                        .small()
+                        .on_click(cx.listener(|page, _, window, cx| page.check_updates(window, cx))),
+                )
+            })
+            .children(self.add_button(cx))
+            .when(!updatable.is_empty(), |header| {
+                header.child(
+                    Button::new("update_all")
+                        .label(self.update_all_label(updatable.len()))
+                        .success()
+                        .compact()
+                        .small()
+                        .on_click(cx.listener(move |page, _, window, cx| {
+                            let updatable = updatable.clone();
+                            page.list.update(cx, |list, cx| {
+                                list.delegate().update_horizon(updatable, window, cx);
+                                cx.notify();
+                            });
+                        })),
+                )
+            });
         // The same choices a Minecraft instance's list has
         let changed: Changed = {
             let page = cx.weak_entity();

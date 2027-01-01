@@ -1438,9 +1438,18 @@ async fn import_custom_jar(server_dir: &Path, jar: &Path) -> Result<Arc<str>, St
     Ok(file_name)
 }
 
+pub(crate) fn eula_accepted(server_dir: &Path) -> bool {
+    std::fs::read_to_string(server_dir.join("eula.txt")).is_ok_and(|text| {
+        schema::server::parse_server_properties(&text)
+            .iter()
+            .rfind(|entry| &*entry.key == "eula")
+            .is_some_and(|entry| entry.value.eq_ignore_ascii_case("true"))
+    })
+}
+
 /// Mojang's EULA has to be accepted in `eula.txt` or the server refuses to start. Only written
 /// once the user has ticked the box in the UI, which is their acceptance.
-fn write_eula(server_dir: &Path) {
+pub(crate) fn write_eula(server_dir: &Path) {
     let path = server_dir.join("eula.txt");
     let contents = "# Accepted through Pandora Launcher\n# https://aka.ms/MinecraftEULA\neula=true\n";
     if let Err(err) = crate::fs::write_safe(&path, contents.as_bytes()) {

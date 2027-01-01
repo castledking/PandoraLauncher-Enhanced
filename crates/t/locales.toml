@@ -7706,6 +7706,12 @@ en = "Remove ${name: &str} from the list?"
 en = "Its folder and world stay where they are. Only the entry in Horizon’s list goes."
 [horizon.servers.name_example]
 en = "My Horizon server"
+[horizon.servers.java_desc]
+en = "The Java that runs mods."
+[horizon.servers.start_title]
+en = "Arguments"
+[horizon.servers.start_desc]
+en = "What the server is started with."
 [horizon.servers.operator]
 en = "Operator"
 [horizon.servers.operator_desc]

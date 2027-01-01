@@ -22,7 +22,7 @@ use gpui_component::{WindowExt, notification::NotificationType};
 use rustc_hash::FxHashMap;
 use schema::game::InstanceKind;
 
-use crate::{entity::DataEntities, interface_config::InterfaceConfig, modals::generic};
+use crate::{entity::DataEntities, interface_config::InterfaceConfig, modals::generic, pages::horizon::runtime};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Connection {
@@ -55,6 +55,8 @@ pub struct HorizonState {
     changes: usize,
     refresh_pending: bool,
     pub servers: Vec<Server>,
+    /// The servers in the form instances have, by which they can be looked up as well.
+    server_places: Vec<Instance>,
     pub registry: Registry,
     refreshing: bool,
     refreshing_servers: bool,
@@ -93,6 +95,7 @@ impl HorizonState {
             changes: 0,
             refresh_pending: false,
             servers: Vec::new(),
+            server_places: Vec::new(),
             registry: Registry::Unloaded,
             refreshing: false,
             refreshing_servers: false,
@@ -188,12 +191,27 @@ impl HorizonState {
                 if let Ok(Response::Servers(servers)) = answer
                     && this.servers != servers
                 {
+                    this.server_places = servers.iter().map(Server::place).collect();
                     this.servers = servers;
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    pub fn server_settings(
+        &self,
+        dir: PathBuf,
+        cx: &App,
+    ) -> impl Future<Output = Vec<schema::server::ServerProperty>> + use<> {
+        let answer = self.send(Request::ServerSettings(dir), ModalAction::default(), cx);
+        async move {
+            match answer.await {
+                Ok(Response::ServerSettings(settings)) => settings,
+                _ => Vec::new(),
+            }
+        }
     }
 
     pub fn load_registry(&mut self, cx: &mut Context<Self>) {
@@ -259,11 +277,12 @@ impl HorizonState {
         self.installed.get(instance).map_or(&[], Vec::as_slice)
     }
 
+    /// An instance, or a server by the ID it has as one.
     pub fn instance(&self, id: &str) -> Option<&Instance> {
-        self.instances.iter().find(|instance| instance.id == id)
+        self.instances.iter().chain(&self.server_places).find(|instance| instance.id == id)
     }
 
-    /// Whether an instance runs Java mods, which only Skyline does.
+    /// Whether an instance or a server runs Java mods, which only Skyline does.
     pub fn runs_java_mods(&self, id: &str, cx: &App) -> bool {
         InterfaceConfig::get(cx).workspace.skyline() && self.instance(id).is_some_and(Instance::plays_skyline)
     }
@@ -377,6 +396,7 @@ impl HorizonState {
         self.versions.clear();
         self.instances.clear();
         self.servers.clear();
+        self.server_places.clear();
         self.installed.clear();
         self.seen.clear();
         self.refreshing = false;
@@ -633,6 +653,17 @@ pub fn install_files(data: &DataEntities, home: &Path, content: ContentInstall, 
     .detach();
 }
 
+/// What has a server start, stop or back up, with what it's to be started with.
+pub fn manage_request(dir: &Path, action: ServerAction, cx: &App) -> Request {
+    let options = InterfaceConfig::get(cx).workspace.horizon_servers.get(dir).cloned().unwrap_or_default();
+    Request::Manage {
+        dir: dir.to_owned(),
+        action,
+        environment: runtime::environment(&options.environment, options.memory, options.jvm_flags.as_ref()),
+        arguments: options.arguments,
+    }
+}
+
 /// Changes something, then asks again how things stand. `progress` shows what's going on while it
 /// takes its time; without it only an error is shown.
 pub fn change(
@@ -647,7 +678,7 @@ pub fn change(
     let modal_action = ModalAction::default();
     let signing_in = matches!(request, Request::SignIn(_));
     let working = match &request {
-        Request::Manage { dir, action } => Some((dir.clone(), *action)),
+        Request::Manage { dir, action, .. } => Some((dir.clone(), *action)),
         _ => None,
     };
     let installing = match &request {

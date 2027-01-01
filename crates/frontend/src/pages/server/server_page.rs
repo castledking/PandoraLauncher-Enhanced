@@ -23,7 +23,7 @@ use crate::{
         },
         page::Page,
         server::{
-            console_subpage::ServerConsoleSubpage, properties_nav::ServerPropertiesNav,
+            console_subpage::ServerConsoleSubpage, properties_nav::ServerPropertiesNav, server_ref::ServerRef,
             settings_subpage::ServerSettingsSubpage,
         },
         servers_page::{platform_icon, power_button, server_details, status_pill},
@@ -170,7 +170,8 @@ impl ServerPage {
         let backend_handle = data.backend_handle.clone();
         match tab {
             ServerTab::Console => {
-                ServerSubpage::Console(cx.new(|cx| ServerConsoleSubpage::new(instance, backend_handle, window, cx)))
+                let server = ServerRef::minecraft(instance, backend_handle, cx);
+                ServerSubpage::Console(cx.new(|cx| ServerConsoleSubpage::new(server, window, cx)))
             },
             ServerTab::Logs => {
                 let source = LogSource::Instance(instance.read(cx).id);

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use bridge::modal_action::{ModalAction, ProgressTracker, ProgressTrackerFinishType};
 use schema::{
     instance::InstanceConfiguration,
-    server::{ServerConfiguration, ServerCustomJar, ServerPlatform, parse_server_properties},
+    server::{ServerConfiguration, ServerCustomJar, ServerPlatform},
 };
 use serde::Deserialize;
 
@@ -106,12 +106,7 @@ fn import_server(source: &Path, servers_dir: &Path, progress: &ProgressTracker, 
         .context("Copying server files")?;
 
         let server = config.server.as_mut().expect("server import configuration");
-        server.eula_accepted = fs::read_to_string(game_dir.join("eula.txt")).is_ok_and(|text| {
-            parse_server_properties(&text)
-                .iter()
-                .rfind(|entry| &*entry.key == "eula")
-                .is_some_and(|entry| entry.value.eq_ignore_ascii_case("true"))
-        });
+        server.eula_accepted = crate::server::eula_accepted(&game_dir);
         server.custom_jar =
             installed_jar(&game_dir, server.platform, &metadata.minecraft_version).map(|file| ServerCustomJar {
                 enabled: true,

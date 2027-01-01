@@ -10,7 +10,9 @@ use schema::server_list::ServerListFile;
 use crate::{
     entity::instance::InstanceEntry,
     icon::PandoraIcon,
-    pages::server::{list_subpage::ServerListSubpage, properties_subpage::ServerPropertiesSubpage},
+    pages::server::{
+        list_subpage::ServerListSubpage, properties_subpage::ServerPropertiesSubpage, server_ref::ServerRef,
+    },
 };
 
 /// The pages reachable from the Properties tab.
@@ -75,7 +77,9 @@ impl ServerPropertiesNav {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let properties = cx.new(|cx| ServerPropertiesSubpage::new(instance, backend_handle.clone(), window, cx));
+        let properties = cx.new(|cx| {
+            ServerPropertiesSubpage::new(ServerRef::minecraft(instance, backend_handle.clone(), cx), window, cx)
+        });
 
         Self {
             instance: instance.clone(),
@@ -94,9 +98,9 @@ impl ServerPropertiesNav {
         let backend_handle = &self.backend_handle;
 
         self.body = match tab {
-            PropertiesTab::Properties => PropertiesBody::Server(
-                cx.new(|cx| ServerPropertiesSubpage::new(instance, backend_handle.clone(), window, cx)),
-            ),
+            PropertiesTab::Properties => PropertiesBody::Server(cx.new(|cx| {
+                ServerPropertiesSubpage::new(ServerRef::minecraft(instance, backend_handle.clone(), cx), window, cx)
+            })),
             PropertiesTab::List(file) => PropertiesBody::List(
                 cx.new(|cx| ServerListSubpage::new(instance, backend_handle.clone(), file, window, cx)),
             ),

@@ -12,6 +12,22 @@ pub(super) fn game_args(text: &str) -> Result<Vec<String>, String> {
     Ok(words.into_iter().map(|word| format!("--arg={word}")).collect())
 }
 
+/// The variable Skyline's server program takes the game's extra arguments in, one to a line.
+const SERVER_ARGUMENTS: &str = "HORIZON_SERVER_ARGS";
+
+/// What a server is started with. Horizon has no settings for it, so it's in the environment.
+pub(super) fn server_environment(environment: &str, arguments: &str) -> Result<Vec<(String, String)>, String> {
+    let mut vars: Vec<_> = variables(environment)?.into_iter().collect();
+    let words = shell_words::split(arguments).map_err(|_| "Check the quotes in the game arguments.")?;
+    if words.iter().any(|word| word.contains('\n')) {
+        return Err("Game arguments can’t have line breaks in them.".into());
+    }
+    if !words.is_empty() {
+        vars.push((SERVER_ARGUMENTS.into(), words.join("\n")));
+    }
+    Ok(vars)
+}
+
 #[derive(Deserialize)]
 struct Profile {
     instance: String,

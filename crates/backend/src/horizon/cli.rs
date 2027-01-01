@@ -33,6 +33,8 @@ const CANCELLED: &str = "Cancelled";
 pub struct Horizon {
     pub path: PathBuf,
     pub java_home: Option<PathBuf>,
+    /// Set for what it starts.
+    pub env: Vec<(String, String)>,
     pub action: ModalAction,
 }
 
@@ -72,6 +74,7 @@ impl Horizon {
         if let Some(java) = &self.java_home {
             command.env("HORIZON_JAVA_HOME", java).env("HORIZON_1710_JAVA_HOME", java);
         }
+        command.envs(self.env.iter().map(|(name, value)| (name, value)));
         command.args(args.iter().map(AsRef::as_ref)).stdin(Stdio::null());
         // What it starts can be stopped along with it then
         #[cfg(unix)]
@@ -719,6 +722,7 @@ mod tests {
         let horizon = Horizon {
             path,
             java_home: None,
+            env: Vec::new(),
             action: ModalAction::default(),
         };
         (dir, horizon, context)
@@ -848,6 +852,7 @@ echo 'Finished'"#,
             name: "Friends".into(),
             operator: "Player".into(),
             accept_eula: true,
+            version: None,
         };
         let result = crate::horizon::run(Some(horizon.path), request, context, horizon.action).await;
         std::fs::remove_dir_all(dir).unwrap();

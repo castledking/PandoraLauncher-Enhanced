@@ -27,6 +27,13 @@ pub(super) fn is_skyline(launcher: &Path) -> bool {
             && std::fs::read_to_string(launcher).is_ok_and(|text| text.contains("# Starts the Skyline launcher"))
 }
 
+/// The version Skyline's launcher runs servers with, which is one for all of them.
+pub(super) fn server_version() -> Option<String> {
+    let runtime = bridge::horizon::skyline_home()?.join("launcher/server-runtime/current");
+    let version = std::fs::read_link(runtime).ok()?;
+    Some(version.file_name()?.to_str()?.to_owned())
+}
+
 fn is_system_shim(text: &str) -> bool {
     text.contains("# Starts the Skyline launcher") && text.contains("/opt/skyline/horizon-launcher")
 }

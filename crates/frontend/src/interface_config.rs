@@ -206,6 +206,17 @@ pub struct InterfaceConfig {
     pub horizon_instances_view_mode: ViewMode,
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub horizon_servers_view_mode: ViewMode,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    horizon_instance_groups: HorizonGroups,
+    #[serde(default, deserialize_with = "schema::try_deserialize")]
+    horizon_server_groups: HorizonGroups,
+    /// The icons of Horizon's instances and servers, by ID and by folder.
+    #[serde(
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty",
+        deserialize_with = "schema::try_deserialize"
+    )]
+    pub horizon_icons: std::collections::BTreeMap<String, crate::pages::horizon::icon::HorizonIcon>,
     /// What a Hytale server's Add button adds from: whichever was used last.
     #[serde(default, deserialize_with = "schema::try_deserialize")]
     pub hytale_add_source: HytaleAddSource,
@@ -919,6 +930,9 @@ impl Default for InterfaceConfig {
             hytale_servers_view_mode: Default::default(),
             horizon_instances_view_mode: Default::default(),
             horizon_servers_view_mode: Default::default(),
+            horizon_instance_groups: Default::default(),
+            horizon_server_groups: Default::default(),
+            horizon_icons: Default::default(),
             hytale_add_source: Default::default(),
             instance_group_order: Vec::new(),
             saved_instance_groups: Vec::new(),
@@ -1041,57 +1055,104 @@ impl ViewMode {
     }
 }
 
+/// Which groups are meant. Those of instances and servers are apart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GroupsOf {
+    Minecraft(InstanceKind),
+    Horizon(InstanceKind),
+}
+
+/// Groups of Horizon's instances or servers, with what's in them. Minecraft's instances say so
+/// themselves.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(default)]
+pub struct HorizonGroups {
+    /// By ID, or a server's folder.
+    pub members: std::collections::BTreeMap<String, Arc<str>>,
+    saved: Vec<Arc<str>>,
+    order: Vec<Arc<str>>,
+    closed: FxHashSet<SharedString>,
+}
+
+impl From<InstanceKind> for GroupsOf {
+    fn from(kind: InstanceKind) -> Self {
+        Self::Minecraft(kind)
+    }
+}
+
 impl InterfaceConfig {
-    pub fn saved_groups(&self, kind: InstanceKind) -> &[Arc<str>] {
+    pub fn horizon_groups(&self, kind: InstanceKind) -> &HorizonGroups {
         match kind {
-            InstanceKind::Client => &self.saved_instance_groups,
-            InstanceKind::DedicatedServer => &self.saved_server_groups,
+            InstanceKind::Client => &self.horizon_instance_groups,
+            InstanceKind::DedicatedServer => &self.horizon_server_groups,
         }
     }
 
-    pub fn save_group(&mut self, kind: InstanceKind, name: SharedString) {
-        self.forget_group(kind, &name);
-        let (groups, order) = match kind {
-            InstanceKind::Client => (&mut self.saved_instance_groups, &mut self.instance_group_order),
-            InstanceKind::DedicatedServer => (&mut self.saved_server_groups, &mut self.server_group_order),
-        };
+    pub fn horizon_groups_mut(&mut self, kind: InstanceKind) -> &mut HorizonGroups {
+        match kind {
+            InstanceKind::Client => &mut self.horizon_instance_groups,
+            InstanceKind::DedicatedServer => &mut self.horizon_server_groups,
+        }
+    }
+
+    /// The groups someone made, the order they're in, and those that are closed.
+    fn groups(&self, of: GroupsOf) -> (&Vec<Arc<str>>, &Vec<Arc<str>>, &FxHashSet<SharedString>) {
+        match of {
+            GroupsOf::Minecraft(InstanceKind::Client) => {
+                (&self.saved_instance_groups, &self.instance_group_order, &self.instance_groups_closed)
+            },
+            GroupsOf::Minecraft(InstanceKind::DedicatedServer) => {
+                (&self.saved_server_groups, &self.server_group_order, &self.server_groups_closed)
+            },
+            GroupsOf::Horizon(kind) => {
+                let groups = self.horizon_groups(kind);
+                (&groups.saved, &groups.order, &groups.closed)
+            },
+        }
+    }
+
+    fn groups_mut(&mut self, of: GroupsOf) -> (&mut Vec<Arc<str>>, &mut Vec<Arc<str>>, &mut FxHashSet<SharedString>) {
+        match of {
+            GroupsOf::Minecraft(InstanceKind::Client) => (
+                &mut self.saved_instance_groups,
+                &mut self.instance_group_order,
+                &mut self.instance_groups_closed,
+            ),
+            GroupsOf::Minecraft(InstanceKind::DedicatedServer) => (
+                &mut self.saved_server_groups,
+                &mut self.server_group_order,
+                &mut self.server_groups_closed,
+            ),
+            GroupsOf::Horizon(kind) => {
+                let groups = self.horizon_groups_mut(kind);
+                (&mut groups.saved, &mut groups.order, &mut groups.closed)
+            },
+        }
+    }
+
+    pub fn saved_groups(&self, of: impl Into<GroupsOf>) -> &[Arc<str>] {
+        self.groups(of.into()).0
+    }
+
+    pub fn save_group(&mut self, of: impl Into<GroupsOf>, name: SharedString) {
+        let of = of.into();
+        self.forget_group(of, &name);
+        let (groups, order, _) = self.groups_mut(of);
         let name: Arc<str> = name.into();
         groups.push(name.clone());
         order.push(name);
     }
 
-    pub fn forget_group(&mut self, kind: InstanceKind, name: &SharedString) {
-        let (groups, order, closed) = match kind {
-            InstanceKind::Client => (
-                &mut self.saved_instance_groups,
-                &mut self.instance_group_order,
-                &mut self.instance_groups_closed,
-            ),
-            InstanceKind::DedicatedServer => (
-                &mut self.saved_server_groups,
-                &mut self.server_group_order,
-                &mut self.server_groups_closed,
-            ),
-        };
+    pub fn forget_group(&mut self, of: impl Into<GroupsOf>, name: &SharedString) {
+        let (groups, order, closed) = self.groups_mut(of.into());
         groups.retain(|group| **group != **name);
         order.retain(|group| **group != **name);
         closed.remove(name);
     }
 
     /// Gives a group another name, in the same place among the others.
-    pub fn rename_group(&mut self, kind: InstanceKind, name: &SharedString, new: SharedString) {
-        let (groups, order, closed) = match kind {
-            InstanceKind::Client => (
-                &mut self.saved_instance_groups,
-                &mut self.instance_group_order,
-                &mut self.instance_groups_closed,
-            ),
-            InstanceKind::DedicatedServer => (
-                &mut self.saved_server_groups,
-                &mut self.server_group_order,
-                &mut self.server_groups_closed,
-            ),
-        };
+    pub fn rename_group(&mut self, of: impl Into<GroupsOf>, name: &SharedString, new: SharedString) {
+        let (groups, order, closed) = self.groups_mut(of.into());
         let new_name: Arc<str> = new.clone().into();
         // The new name may be that of a group there once was
         for names in [groups, order] {
@@ -1107,32 +1168,20 @@ impl InterfaceConfig {
         }
     }
 
-    pub fn group_order(&self, kind: InstanceKind) -> &[Arc<str>] {
-        match kind {
-            InstanceKind::Client => &self.instance_group_order,
-            InstanceKind::DedicatedServer => &self.server_group_order,
-        }
+    pub fn group_order(&self, of: impl Into<GroupsOf>) -> &[Arc<str>] {
+        self.groups(of.into()).1
     }
 
-    pub fn group_order_mut(&mut self, kind: InstanceKind) -> &mut Vec<Arc<str>> {
-        match kind {
-            InstanceKind::Client => &mut self.instance_group_order,
-            InstanceKind::DedicatedServer => &mut self.server_group_order,
-        }
+    pub fn group_order_mut(&mut self, of: impl Into<GroupsOf>) -> &mut Vec<Arc<str>> {
+        self.groups_mut(of.into()).1
     }
 
-    pub fn groups_closed(&self, kind: InstanceKind) -> &FxHashSet<SharedString> {
-        match kind {
-            InstanceKind::Client => &self.instance_groups_closed,
-            InstanceKind::DedicatedServer => &self.server_groups_closed,
-        }
+    pub fn groups_closed(&self, of: impl Into<GroupsOf>) -> &FxHashSet<SharedString> {
+        self.groups(of.into()).2
     }
 
-    pub fn groups_closed_mut(&mut self, kind: InstanceKind) -> &mut FxHashSet<SharedString> {
-        match kind {
-            InstanceKind::Client => &mut self.instance_groups_closed,
-            InstanceKind::DedicatedServer => &mut self.server_groups_closed,
-        }
+    pub fn groups_closed_mut(&mut self, of: impl Into<GroupsOf>) -> &mut FxHashSet<SharedString> {
+        self.groups_mut(of.into()).2
     }
 
     pub fn manual_order(&self, kind: InstanceKind) -> &[SharedString] {

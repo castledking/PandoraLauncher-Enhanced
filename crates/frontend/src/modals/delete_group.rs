@@ -1,4 +1,4 @@
-use bridge::{handle::BackendHandle, instance::InstanceID, message::MessageToBackend};
+use bridge::message::MessageToBackend;
 use gpui::{prelude::*, *};
 use gpui_component::{
     ActiveTheme, WindowExt,
@@ -6,17 +6,15 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::interface_config::InterfaceConfig;
+use crate::{
+    component::instance_groups::{Group, Member},
+    interface_config::{GroupsOf, InterfaceConfig},
+};
 
 /// Confirms deleting every instance in a group, naming each one so nothing goes by surprise.
-pub fn open_delete_group(
-    kind: schema::game::InstanceKind,
-    group_name: SharedString,
-    members: Vec<(InstanceID, SharedString)>,
-    backend_handle: BackendHandle,
-    window: &mut Window,
-    cx: &mut App,
-) {
+pub(crate) fn open_delete_group(group: Group, window: &mut Window, cx: &mut App) {
+    let group_name = group.label();
+    let Group { of, members, data, .. } = group;
     let title: SharedString = t::instance::group::delete_dialog::title(&group_name).into();
     let confirm: SharedString = t::instance::group::delete_dialog::confirm(members.len()).into();
 
@@ -29,21 +27,32 @@ pub fn open_delete_group(
 
         let delete = Button::new("delete-group").danger().label(confirm.clone()).on_click({
             let members = members.clone();
-            let backend_handle = backend_handle.clone();
+            let data = data.clone();
             let group_name = group_name.clone();
             move |_, window, cx| {
-                for (id, _) in &members {
-                    backend_handle.send(MessageToBackend::DeleteInstance { id: *id });
+                let mut horizon = Vec::new();
+                for (member, _) in &members {
+                    match member {
+                        Member::Minecraft(id) => {
+                            data.backend_handle.send(MessageToBackend::DeleteInstance { id: *id });
+                        },
+                        // Together, as its launcher does one at a time
+                        Member::Horizon(_, id) => horizon.push(id.clone()),
+                    }
                 }
-                InterfaceConfig::get_mut(cx).forget_group(kind, &group_name);
+                InterfaceConfig::get_mut(cx).forget_group(of, &group_name);
                 window.close_all_dialogs(cx);
+                crate::pages::horizon::list::delete_all(horizon, &data, window, cx);
             }
         });
 
         dialog.title(title.clone()).child(
             v_flex()
                 .gap_3()
-                .child(t::instance::group::delete_dialog::warning())
+                .child(match of {
+                    GroupsOf::Minecraft(_) => t::instance::group::delete_dialog::warning(),
+                    GroupsOf::Horizon(_) => t::horizon::instances::delete_group_desc(),
+                })
                 .child(names)
                 .child(delete),
         )

@@ -309,12 +309,12 @@ pub enum Response {
         /// Whether the launcher that was found is Skyline's.
         skyline: bool,
     },
-    /// What an instance that was made goes by.
+    Imported(String),
+    /// What an instance or server that was made goes by: an ID, or a server's folder.
     Created {
         id: String,
         home: PathBuf,
     },
-    Imported(String),
     Servers(Vec<Server>),
     Registry(Arc<[Project]>),
     Installed(Vec<Installed>),

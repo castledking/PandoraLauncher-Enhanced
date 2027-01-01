@@ -1,5 +1,5 @@
 //! Horizon's instances and its servers, as cards or a list the way Minecraft's are.
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 use bridge::{
     horizon::{Instance, Request, Response, Server, ServerAction},
@@ -18,30 +18,36 @@ use gpui_component::{
     table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
     v_flex,
 };
-use schema::game::GameId;
+use schema::game::{GameId, InstanceKind};
 use strum::IntoEnumIterator;
 
 use crate::{
     component::{
         error_alert::ErrorAlert,
         glass::glass_card,
-        instance_identity::{card_size, icon_size, managed_installation, name_button},
+        instance_groups::{
+            Group, Member, Row, Section, card_groups, creation_background, group_row, has_groups, put_in_group, rows,
+            sections,
+        },
+        instance_identity::{card_size, icon_button, icon_size, managed_installation, name_button},
         instance_list::{delete_menu_item, folder_button},
         list_order::{self, ListLayout, ListOrder},
         named_dropdown::{NamedDropdown, NamedDropdownItem},
-        reorderable::SimpleDragPreview,
+        reorderable::{CardDragInfo, ReorderableState, SimpleDragPreview},
         responsive_grid::ResponsiveGrid,
         welcome::Welcome,
     },
     entity::{DataEntities, horizon},
     icon::PandoraIcon,
-    interface_config::{InterfaceConfig, ViewMode},
-    modals::create_server::EULA_URL,
+    interface_config::{GroupsOf, InterfaceConfig, ViewMode},
+    modals::{self, create_server::EULA_URL},
     pages::{
         page::Page,
         servers_page::{list_controls, status_pill},
     },
 };
+
+use super::icon;
 
 /// How much further the icons in the list are from the edge than from what's after them.
 const ICON_INSET: Pixels = px(8.);
@@ -54,7 +60,27 @@ pub enum ListKind {
     Servers,
 }
 
+impl From<InstanceKind> for ListKind {
+    fn from(kind: InstanceKind) -> Self {
+        match kind {
+            InstanceKind::Client => Self::Instances,
+            InstanceKind::DedicatedServer => Self::Servers,
+        }
+    }
+}
+
 impl ListKind {
+    fn instances(self) -> InstanceKind {
+        match self {
+            Self::Instances => InstanceKind::Client,
+            Self::Servers => InstanceKind::DedicatedServer,
+        }
+    }
+
+    fn groups(self) -> GroupsOf {
+        GroupsOf::Horizon(self.instances())
+    }
+
     fn view(self, cx: &App) -> ViewMode {
         let config = InterfaceConfig::get(cx);
         match self {
@@ -209,7 +235,7 @@ impl Page for HorizonListPage {
     }
 
     fn scrollable(&self, cx: &App) -> bool {
-        self.kind.view(cx) == ViewMode::Cards || self.table.read(cx).delegate().items.is_empty()
+        self.kind.view(cx) == ViewMode::Cards || self.table.read(cx).delegate().is_empty(cx)
     }
 }
 
@@ -225,21 +251,20 @@ impl Render for HorizonListPage {
                 .child(welcome)
                 .into_any_element();
         }
-        if self.table.read(cx).delegate().items.is_empty() {
+        if self.table.read(cx).delegate().is_empty(cx) {
             return self.render_empty_state().into_any_element();
         }
         match self.kind.view(cx) {
             ViewMode::Cards => {
-                let items = self.table.read(cx).delegate().items.clone();
-                let cards: Vec<_> = items
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| render_card(index, self.kind, item, &self.data, &self.table, cx))
-                    .collect();
+                let cards = HorizonList::render_cards(&self.table, cx);
                 v_flex()
-                    .size_full()
+                    .relative()
+                    .w_full()
+                    .min_h_full()
+                    .flex_shrink_0()
                     .p_4()
-                    .child(ResponsiveGrid::new(card_size(cx)).size_full().gap_4().children(cards))
+                    .child(creation_background(self.kind.groups(), &self.data, &self.table, px(0.)))
+                    .child(cards)
                     .into_any_element()
             },
             // The table brings its own scrolling and header
@@ -255,6 +280,22 @@ pub(super) enum Item {
 }
 
 impl Item {
+    fn member(&self) -> Member {
+        let kind = match self {
+            Self::Instance(_) => InstanceKind::Client,
+            Self::Server(_) => InstanceKind::DedicatedServer,
+        };
+        Member::Horizon(kind, self.key().to_owned())
+    }
+
+    fn group(&self, cx: &App) -> Option<Arc<str>> {
+        let kind = match self {
+            Self::Instance(_) => InstanceKind::Client,
+            Self::Server(_) => InstanceKind::DedicatedServer,
+        };
+        InterfaceConfig::get(cx).horizon_groups(kind).members.get(self.key()).cloned()
+    }
+
     /// What it's known by in the saved order, which a rename doesn't change.
     fn key(&self) -> &str {
         match self {
@@ -302,27 +343,38 @@ fn playtime_label(instance: &Instance) -> SharedString {
     }
 }
 
-/// Horizon's mark on a tinted square, or a server's.
-fn item_icon(item: &Item, view: ViewMode, cx: &App) -> AnyElement {
+/// The icon it was given, or else Horizon's mark on a tinted square, or a server's. Clicking it
+/// gives it another.
+fn item_icon(index: usize, item: &Item, view: ViewMode, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let size = icon_size(view, cx);
-    let picture = match item {
-        Item::Instance(_) if view == ViewMode::Cards => crate::ui::game_icon_at(GameId::Horizon, size * 0.6),
-        Item::Instance(_) => return crate::ui::game_icon_at(GameId::Horizon, size),
-        Item::Server(_) if view == ViewMode::Cards => Icon::new(PandoraIcon::Server).size_6().into_any_element(),
-        Item::Server(_) => return Icon::new(PandoraIcon::Server).size(size).into_any_element(),
+    let cards = view == ViewMode::Cards;
+    let plain = || {
+        let picture = match item {
+            Item::Instance(_) => crate::ui::game_icon_at(GameId::Horizon, if cards { size * 0.6 } else { size }),
+            Item::Server(_) => {
+                Icon::new(PandoraIcon::Server).size(if cards { px(24.) } else { size }).into_any_element()
+            },
+        };
+        if !cards {
+            return picture;
+        }
+        div()
+            .size(size)
+            .rounded(theme.radius)
+            .bg(theme.primary.opacity(0.12))
+            .text_color(theme.primary)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(picture)
+            .into_any_element()
     };
-    div()
-        .size(size)
-        .flex_shrink_0()
-        .rounded(theme.radius)
-        .bg(theme.primary.opacity(0.12))
-        .text_color(theme.primary)
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(picture)
-        .into_any_element()
+    let shown = icon::own_icon(item.key(), item.folder(), size, cx).unwrap_or_else(plain);
+    let (key, folder) = (item.key().to_owned(), item.folder().to_path_buf());
+    icon_button(index, size, shown, cx, move |window, cx| {
+        icon::select(key.clone(), folder.clone(), window, cx)
+    })
 }
 
 /// The name, which renames an instance when it's clicked. Horizon has no way to rename a server.
@@ -381,14 +433,26 @@ pub(super) fn duplicate(instance: &Instance, data: &DataEntities, window: &mut W
             id: id.clone(),
             name: name.to_owned(),
         };
-        let home = home.clone();
+        let (original, home) = (id.clone(), home.clone());
         let error = t::instance::duplicate::error();
         horizon::change(&data, request, error, true, window, cx, move |answer, _, cx| {
             // What Pandora keeps of its settings goes along
-            if let Response::Created { home: copy, .. } = answer {
-                let saved = &mut InterfaceConfig::get_mut(cx).workspace.horizon_play;
+            if let Response::Created {
+                id: copy,
+                home: copy_home,
+            } = answer
+            {
+                let config = InterfaceConfig::get_mut(cx);
+                if let Some(icon) = config.horizon_icons.get(&original).cloned() {
+                    config.horizon_icons.insert(copy.clone(), icon);
+                }
+                let members = &mut config.horizon_groups_mut(InstanceKind::Client).members;
+                if let Some(group) = members.get(&original).cloned() {
+                    members.insert(copy, group);
+                }
+                let saved = &mut config.workspace.horizon_play;
                 if let Some(options) = saved.get(&home).cloned() {
-                    saved.insert(copy, options);
+                    saved.insert(copy_home, options);
                 }
             }
         });
@@ -526,6 +590,25 @@ fn menu_items(menu: PopupMenu, item: &Item, data: &DataEntities, cx: &App) -> Po
     .icon(PandoraIcon::FolderOpen)
     .on_click(move |_, window, cx| crate::open_folder(&folder, window, cx));
     let menu = menu.item(open_folder);
+    let select_icon = {
+        let (key, folder) = (item.key().to_owned(), item.folder().to_path_buf());
+        PopupMenuItem::new(t::instance::select_icon())
+            .icon(PandoraIcon::Image)
+            .on_click(move |_, window, cx| icon::select(key.clone(), folder.clone(), window, cx))
+    };
+    let move_to_group = {
+        let (member, name, data) = (item.member(), SharedString::from(item.name().to_owned()), data.clone());
+        let Member::Horizon(kind, _) = member else {
+            return menu;
+        };
+        PopupMenuItem::new("Move to Group")
+            .icon(PandoraIcon::Folder)
+            .on_click(move |_, window, cx| {
+                let of = GroupsOf::Horizon(kind);
+                modals::move_instance_to_group::open(member.clone(), of, name.clone(), data.clone(), window, cx);
+            })
+    };
+    let menu = menu.item(move_to_group);
     match item {
         Item::Instance(instance) => menu
             .item(PopupMenuItem::new(t::common::rename()).icon(PandoraIcon::Pencil).on_click({
@@ -537,6 +620,7 @@ fn menu_items(menu: PopupMenu, item: &Item, data: &DataEntities, cx: &App) -> Po
                 let id = instance.id.clone();
                 move |_, window, cx| super::instance::open_settings(&id, window, cx)
             }))
+            .item(select_icon)
             .when(instance.takes_content() && !data.horizon.read(cx).versions.is_empty(), |menu| {
                 let instance = instance.clone();
                 let data = data.clone();
@@ -559,7 +643,8 @@ fn menu_items(menu: PopupMenu, item: &Item, data: &DataEntities, cx: &App) -> Po
                 PopupMenuItem::new(label).on_click(move |_, window, cx| manage(&server, action, &data, window, cx))
             };
             let working = data.horizon.read(cx).working_on(server);
-            menu.item(action(t::horizon::servers::back_up(), ServerAction::Backup).disabled(working))
+            menu.item(select_icon)
+                .item(action(t::horizon::servers::back_up(), ServerAction::Backup).disabled(working))
                 .item(
                     action(t::server::action::restart(), ServerAction::Restart)
                         .disabled(status != InstanceStatus::Running),
@@ -591,7 +676,34 @@ fn remove_item(label: &'static str, possible: bool, item: &Item, data: &DataEnti
     })
 }
 
+/// Deletes instances one after another, as Horizon's launcher keeps a single list of them. One
+/// that's running or that Horizon keeps stays.
+pub(crate) fn delete_all(mut ids: Vec<String>, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    let Some(id) = ids.pop() else {
+        return;
+    };
+    let state = data.horizon.read(cx);
+    let instance = state.instance(&id).filter(|instance| instance.can_delete());
+    let Some(instance) = instance.filter(|_| state.status(&id) == InstanceStatus::NotRunning).cloned() else {
+        return delete_all(ids, data, window, cx);
+    };
+    let rest = data.clone();
+    remove_then(&Item::Instance(instance), data, window, cx, move |window, cx| {
+        delete_all(ids, &rest, window, cx)
+    });
+}
+
 fn remove(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    remove_then(item, data, window, cx, |_, _| {});
+}
+
+fn remove_then(
+    item: &Item,
+    data: &DataEntities,
+    window: &mut Window,
+    cx: &mut App,
+    then: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
     let request = match item {
         Item::Instance(instance) => {
             if !instance.can_delete() || item.status(data, cx) != InstanceStatus::NotRunning {
@@ -604,14 +716,23 @@ fn remove(item: &Item, data: &DataEntities, window: &mut Window, cx: &mut App) {
         },
         Item::Server(server) => Request::ForgetServer(server.dir.clone()),
     };
+    let key = item.key().to_owned();
+    let kind = match item {
+        Item::Instance(_) => InstanceKind::Client,
+        Item::Server(_) => InstanceKind::DedicatedServer,
+    };
     let home = match &request {
         Request::DeleteInstance { home, .. } => Some(home.clone()),
         _ => None,
     };
-    horizon::change(data, request, t::horizon::change_error(), false, window, cx, move |_, _, cx| {
+    horizon::change(data, request, t::horizon::change_error(), false, window, cx, move |_, window, cx| {
+        let config = InterfaceConfig::get_mut(cx);
+        config.horizon_icons.remove(&key);
+        config.horizon_groups_mut(kind).members.remove(&key);
         if let Some(home) = home {
-            InterfaceConfig::get_mut(cx).workspace.horizon_play.remove(&home);
+            config.workspace.horizon_play.remove(&home);
         }
+        then(window, cx);
     });
 }
 
@@ -715,14 +836,6 @@ pub(super) fn open_remove_dialog(item: &Item, data: &DataEntities, window: &mut 
     });
 }
 
-/// A card being dragged to where another one is.
-#[derive(Clone)]
-struct CardDrag {
-    kind: ListKind,
-    key: SharedString,
-    name: SharedString,
-}
-
 fn render_card(
     index: usize,
     kind: ListKind,
@@ -731,13 +844,16 @@ fn render_card(
     table: &Entity<TableState<HorizonList>>,
     cx: &mut App,
 ) -> AnyElement {
-    let drag = CardDrag {
-        kind,
+    let of = kind.groups();
+    let drag = CardDragInfo {
+        member: item.member(),
         key: item.key().to_owned().into(),
-        name: item.name().to_owned().into(),
+        of,
+        current_group: item.group(cx).map(SharedString::from),
     };
     let target = drag.key.clone();
     let over = target.clone();
+    let name = SharedString::from(item.name().to_owned());
     let table = table.clone();
     let status = item.status(data, cx);
     let theme = cx.theme();
@@ -778,7 +894,7 @@ fn render_card(
                 .child(folder_button(("horizon-card-folder", index), item.folder().to_path_buf())),
         )
         .child(
-            h_flex().w_full().gap_2().child(item_icon(item, ViewMode::Cards, cx)).child(
+            h_flex().w_full().gap_2().child(item_icon(index, item, ViewMode::Cards, cx)).child(
                 v_flex()
                     .truncate()
                     .w_full()
@@ -798,20 +914,17 @@ fn render_card(
                 .child(second.icon(second_icon).flex_1().small()),
         )
         .cursor_grab()
-        .on_drag(drag, |drag, _, _, cx| {
-            cx.new(|_| SimpleDragPreview {
-                name: drag.name.clone(),
-            })
-        })
-        .drag_over(move |style, drag: &CardDrag, _, cx| {
-            if drag.kind == kind && drag.key != over {
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .on_drag(drag, move |_, _, _, cx| cx.new(|_| SimpleDragPreview { name: name.clone() }))
+        .drag_over(move |style, drag: &CardDragInfo, _, cx| {
+            if drag.of == of && drag.key != over {
                 style.border_color(cx.theme().primary).bg(cx.theme().primary.opacity(0.06))
             } else {
                 style
             }
         })
-        .on_drop(move |drag: &CardDrag, window, cx| {
-            if drag.kind == kind {
+        .on_drop(move |drag: &CardDragInfo, window, cx| {
+            if drag.of == of && drag.key != target {
                 table.update(cx, |table, cx| HorizonList::move_item(table, &drag.key, &target, cx));
                 window.refresh();
             }
@@ -833,6 +946,10 @@ struct HorizonList {
     items: Vec<Item>,
     data: DataEntities,
     order: ListOrder,
+    sections: Vec<Section>,
+    /// What the list shows, which are its items under the headers of their groups.
+    rows: Vec<Row>,
+    reorderable_state: Entity<ReorderableState>,
     _observe: Subscription,
 }
 
@@ -858,6 +975,9 @@ impl HorizonList {
                 items: Vec::new(),
                 data: data.clone(),
                 order: Default::default(),
+                sections: Vec::new(),
+                rows: Vec::new(),
+                reorderable_state: ReorderableState::new(window, cx),
                 _observe,
             };
             list.update(cx);
@@ -911,8 +1031,11 @@ impl HorizonList {
 
     /// The list as one of its densities, which don't have the same columns.
     fn show(table: &Entity<TableState<Self>>, view: ViewMode, cx: &mut App) -> impl IntoElement {
-        table.update(cx, |table, cx| {
+        let (kind, data, rows) = table.update(cx, |table, cx| {
             let list = table.delegate_mut();
+            // Its groups are in the config, and change without the items
+            list.group_rows(cx);
+            let shown = (list.kind, list.data.clone(), list.rows.len());
             let layout = ListLayout::current(cx);
             if list.view != view || list.layout != layout {
                 list.view = view;
@@ -920,12 +1043,121 @@ impl HorizonList {
                 list.columns = Self::columns(list.kind, view, cx);
                 table.refresh(cx);
             }
+            shown
         });
-        let table = DataTable::new(table)
-            .with_size(view.row_height(cx))
-            .bordered(false)
-            .scrollbar_visible(true, true);
-        list_order::list_on_glass(table, cx)
+        let height = view.row_height(cx);
+        // Below the header and the rows
+        let background = creation_background(kind.groups(), &data, table, height * (rows + 1) as f32);
+        let table = DataTable::new(table).with_size(height).bordered(false).scrollbar_visible(true, true);
+        list_order::list_on_glass(background, cx).child(table)
+    }
+
+    fn render_cards(table: &Entity<TableState<Self>>, cx: &mut App) -> AnyElement {
+        let list = table.read(cx).delegate();
+        let (kind, data, items) = (list.kind, list.data.clone(), list.items.clone());
+        let reorder = list.reorderable_state.clone();
+        // The cards are always in manual order, however the list is sorted
+        let sections = list.sections_of(0..items.len(), cx);
+        let groups: Vec<_> = sections.iter().map(|section| list.group(section)).collect();
+        let grouped = has_groups(&sections);
+        let mut cards = |section: &Section| -> Vec<AnyElement> {
+            let card = |index: &usize| render_card(*index, kind, &items[*index], &data, table, cx);
+            section.items.iter().map(card).collect()
+        };
+        if !grouped {
+            let cards: Vec<_> = sections.iter().flat_map(&mut cards).collect();
+            return ResponsiveGrid::new(card_size(cx)).size_full().gap_4().children(cards).into_any_element();
+        }
+        let groups = groups
+            .into_iter()
+            .zip(&sections)
+            .map(|(group, section)| (group, cards(section)))
+            .collect();
+        card_groups(groups, &reorder, cx)
+    }
+
+    fn is_empty(&self, cx: &App) -> bool {
+        self.items.is_empty() && InterfaceConfig::get(cx).saved_groups(self.kind.groups()).is_empty()
+    }
+
+    fn sections_of(&self, order: impl Iterator<Item = usize>, cx: &App) -> Vec<Section> {
+        let config = InterfaceConfig::get(cx);
+        let of = self.kind.groups();
+        sections(
+            order.map(|index| (index, self.items[index].group(cx))),
+            config.saved_groups(of),
+            |group| config.group_order(of).iter().position(|name| **name == *group),
+        )
+    }
+
+    fn group_rows(&mut self, cx: &App) {
+        let order = (0..self.items.len()).map(|row| self.order.index(row));
+        self.sections = self.sections_of(order, cx);
+        self.rows = rows(&self.sections, InterfaceConfig::get(cx).groups_closed(self.kind.groups()));
+    }
+
+    fn group(&self, section: &Section) -> Group {
+        let members = section.items.iter().map(|index| &self.items[*index]);
+        Group {
+            of: self.kind.groups(),
+            name: section.group.clone(),
+            members: members.map(|item| (item.member(), item.name().to_owned().into())).collect(),
+            data: self.data.clone(),
+        }
+    }
+
+    /// The group whose header is in this row of the list.
+    fn group_at(&self, row: usize) -> Option<Group> {
+        match self.rows.get(row)? {
+            Row::Group(section) => self.sections.get(*section).map(|section| self.group(section)),
+            Row::Item(_) => None,
+        }
+    }
+
+    /// The item in this row of the list, and where it is among all of them.
+    fn item_at(&self, row: usize) -> Option<(usize, &Item)> {
+        match self.rows.get(row)? {
+            Row::Item(index) => self.items.get(*index).map(|item| (*index, item)),
+            Row::Group(_) => None,
+        }
+    }
+
+    fn render_group_row(&self, row: usize, group: Group, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
+        let table = cx.entity();
+        let on_row = {
+            let (group, table) = (group.clone(), table.clone());
+            move |source: &str, _: &mut Window, cx: &mut App| {
+                let source = table.read(cx).delegate().items.iter().find(|item| item.key() == source);
+                if let Some(member) = source.filter(|source| source.group(cx) != group.name).map(Item::member) {
+                    group.take(&member, cx);
+                }
+            }
+        };
+        let target = group.name.clone();
+        let on_group = move |source: &str, _: &mut Window, cx: &mut App| {
+            table.update(cx, |table, cx| Self::move_group(table, source, target.as_deref(), cx));
+        };
+        group_row(row, group, on_row, on_group, cx)
+    }
+
+    /// Moves a group to where another one is, or after all of them.
+    fn move_group(
+        table: &mut TableState<Self>,
+        source: &str,
+        target: Option<&str>,
+        cx: &mut Context<TableState<Self>>,
+    ) {
+        let list = table.delegate_mut();
+        let mut names: Vec<_> = list.sections.iter().filter_map(|section| section.group.clone()).collect();
+        let last = names.last().cloned();
+        let Some(target) = target.or(last.as_deref()) else {
+            return;
+        };
+        if list_order::move_item(&mut names, source, target, |name| name) {
+            *InterfaceConfig::get_mut(cx).group_order_mut(list.kind.groups()) = names;
+            list.group_rows(cx);
+            table.clear_selection(cx);
+        }
     }
 
     fn update(&mut self, cx: &App) {
@@ -936,18 +1168,30 @@ impl HorizonList {
         };
         // What hasn't been moved stays the way Horizon has it, after the rest
         list_order::sort_manual(&mut self.items, self.kind.order(cx), Item::key, |_| ());
-        self.apply_sort();
+        self.apply_sort(cx);
     }
 
-    /// Moves an item to where another one is.
+    /// Moves an item to where another one is, and into its group.
     fn move_item(table: &mut TableState<Self>, source: &str, target: &str, cx: &mut Context<TableState<Self>>) {
         let list = table.delegate_mut();
+        let find = |key: &str| list.items.iter().find(|item| item.key() == key);
+        if let (Some(source), Some(target)) = (find(source), find(target)) {
+            let group = target.group(cx);
+            if source.group(cx) != group {
+                let member = source.member();
+                put_in_group(&member, group.as_deref(), &list.data, cx);
+            }
+        }
+        // Where the two are compared to each other should be as it looks, across groups as well
+        let shown = list.sections_of(0..list.items.len(), cx).into_iter().flat_map(|section| section.items);
+        list.items = shown.map(|index| list.items[index].clone()).collect();
         if !list_order::move_item(&mut list.items, source, target, Item::key) {
             return;
         }
         // A card drag can replace a sort that was active in the list view.
         let sorted = !list.order.manual();
         list.order.clear();
+        list.group_rows(cx);
         list.save_order(cx);
         if sorted {
             table.refresh(cx);
@@ -960,12 +1204,13 @@ impl HorizonList {
         *self.kind.order_mut(cx) = self.order.names(&self.items, |item| item.key().to_owned().into());
     }
 
-    fn apply_sort(&mut self) {
+    fn apply_sort(&mut self, cx: &App) {
         self.order.refresh(&self.items, |item, key| match (key, item) {
             ("version", Item::Instance(instance)) => version_label(instance),
             ("folder", _) => item.folder().to_string_lossy().into_owned().into(),
             _ => item.name().to_owned().into(),
         });
+        self.group_rows(cx);
     }
 }
 
@@ -975,7 +1220,11 @@ impl TableDelegate for HorizonList {
     }
 
     fn rows_count(&self, _: &App) -> usize {
-        self.items.len()
+        self.rows.len()
+    }
+
+    fn has_columns(&self, row: usize, _: &App) -> bool {
+        !matches!(self.rows.get(row), Some(Row::Group(_)))
     }
 
     fn column(&self, index: usize, _: &App) -> Column {
@@ -1004,7 +1253,10 @@ impl TableDelegate for HorizonList {
     }
 
     fn render_tr(&mut self, row: usize, _: &mut Window, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
-        let Some(item) = self.items.get(row).filter(|_| self.order.manual()) else {
+        if let Some(group) = self.group_at(row) {
+            return self.render_group_row(row, group, cx);
+        }
+        let Some((_, item)) = self.item_at(row).filter(|_| self.order.manual()) else {
             return div().id(("row", row));
         };
         let table = cx.entity();
@@ -1021,15 +1273,18 @@ impl TableDelegate for HorizonList {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> PopupMenu {
-        match self.items.get(self.order.index(row)) {
-            Some(item) => menu_items(menu, item, &self.data, cx),
-            None => menu,
+        if let Some(group) = self.group_at(row) {
+            group.menu(menu)
+        } else if let Some((_, item)) = self.item_at(row) {
+            menu_items(menu, item, &self.data, cx)
+        } else {
+            menu
         }
     }
 
-    fn perform_sort(&mut self, index: usize, sort: ColumnSort, _: &mut Window, _: &mut Context<TableState<Self>>) {
+    fn perform_sort(&mut self, index: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
         self.order.sort_by(&self.columns[index], sort);
-        self.apply_sort();
+        self.apply_sort(cx);
     }
 
     fn render_td(
@@ -1039,8 +1294,7 @@ impl TableDelegate for HorizonList {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let row = self.order.index(row);
-        let (Some(item), Some(column)) = (self.items.get(row), self.columns.get(column)) else {
+        let (Some((index, item)), Some(column)) = (self.item_at(row), self.columns.get(column)) else {
             return div().into_any_element();
         };
         let view = self.view;
@@ -1059,10 +1313,10 @@ impl TableDelegate for HorizonList {
                 let folder = item.folder().to_path_buf();
                 cell()
                     .gap_1p5()
-                    .child(power_button(row, item, &self.data, cx).flex_1().with_size(size))
-                    .child(second_button(row, item, &self.data, cx).1.flex_1().with_size(size))
+                    .child(power_button(index, item, &self.data, cx).flex_1().with_size(size))
+                    .child(second_button(index, item, &self.data, cx).1.flex_1().with_size(size))
                     .child(
-                        Button::new(("horizon-folder", row))
+                        Button::new(("horizon-folder", index))
                             .compact()
                             .with_size(size)
                             .icon(PandoraIcon::FolderOpen)
@@ -1074,9 +1328,9 @@ impl TableDelegate for HorizonList {
             ("icon", _) => cell()
                 .when(!self.layout.edit, |cell| cell.pl(ICON_INSET))
                 .justify_center()
-                .child(item_icon(item, view, cx))
+                .child(item_icon(index, item, view, cx))
                 .into_any_element(),
-            ("name", _) => cell().gap_2().child(item_name(row, item, &self.data, cx)).into_any_element(),
+            ("name", _) => cell().gap_2().child(item_name(index, item, &self.data, cx)).into_any_element(),
             ("version", Item::Instance(instance)) => text(version_label(instance)),
             ("playtime", Item::Instance(instance)) => text(playtime_label(instance)),
             ("grip", _) if self.order.manual() => {
@@ -1087,8 +1341,8 @@ impl TableDelegate for HorizonList {
             ("folder", _) => text(item.folder().to_string_lossy().into_owned().into()),
             ("menu", _) => cell()
                 .justify_center()
-                .child(menu_button(row, item, &self.data, size))
-                .children(delete_button_for(row, item, &self.data, cx).map(|button| button.with_size(size)))
+                .child(menu_button(index, item, &self.data, size))
+                .children(delete_button_for(index, item, &self.data, cx).map(|button| button.with_size(size)))
                 .into_any_element(),
             _ => div().into_any_element(),
         }
@@ -1106,14 +1360,21 @@ struct CreateState {
 }
 
 fn open_create_instance(data: &DataEntities, window: &mut Window, cx: &mut App) {
-    open_create(ListKind::Instances, data, window, cx);
+    open_create(ListKind::Instances, data, None, window, cx);
 }
 
 fn open_create_server(data: &DataEntities, window: &mut Window, cx: &mut App) {
-    open_create(ListKind::Servers, data, window, cx);
+    open_create(ListKind::Servers, data, None, window, cx);
 }
 
-fn open_create(kind: ListKind, data: &DataEntities, window: &mut Window, cx: &mut App) {
+/// Asks for an instance or server to make, and puts it in a group.
+pub(crate) fn open_create(
+    kind: ListKind,
+    data: &DataEntities,
+    group: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     // Whoever is signed in is most likely who'll run it
     let account = data.accounts.read(cx).selected_account.clone();
     let hide_names = InterfaceConfig::get(cx).hide_usernames;
@@ -1145,6 +1406,7 @@ fn open_create(kind: ListKind, data: &DataEntities, window: &mut Window, cx: &mu
     let focus = state.read(cx).name.clone();
     window.open_dialog(cx, move |dialog, _, cx| {
         let page = state.clone();
+        let group = group.clone();
         let (title, label, ready, body) = state.update(cx, |state, cx| state.render_form(cx));
         dialog.title(title).child(body).footer(
             h_flex()
@@ -1175,7 +1437,13 @@ fn open_create(kind: ListKind, data: &DataEntities, window: &mut Window, cx: &mu
                                 },
                                 false => t::horizon::instances::create_error(),
                             };
-                            horizon::change(&data, request, error, server, window, cx, |_, _, _| {});
+                            let group = group.clone();
+                            let put_in = data.clone();
+                            horizon::change(&data, request, error, server, window, cx, move |answer, _, cx| {
+                                if let (Some(group), Response::Created { id, .. }) = (group, answer) {
+                                    put_in_group(&Member::Horizon(kind.instances(), id), Some(&group), &put_in, cx);
+                                }
+                            });
                         }),
                 ),
         )

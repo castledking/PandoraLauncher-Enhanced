@@ -92,7 +92,7 @@ impl Render for InstancesPage {
                     .min_h_full()
                     .flex_shrink_0()
                     .p_4()
-                    .child(InstanceList::creation_background(&self.instance_table, px(0.)))
+                    .child(InstanceList::creation_background(&self.instance_table, px(0.), cx))
                     .child(cards)
                     .into_any_element()
             },

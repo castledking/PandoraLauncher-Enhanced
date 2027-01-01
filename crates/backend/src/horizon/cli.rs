@@ -824,7 +824,7 @@ esac"#,
             version: Some("0.2.98".into()),
         };
         let result = crate::horizon::run(Some(horizon.path), request, context, horizon.action).await;
-        assert!(matches!(result, Ok(Response::Done)));
+        assert!(matches!(result, Ok(Response::Created { id, .. }) if id == "my-world-2"));
         assert!(dir.join("pinned").exists());
         std::fs::remove_dir_all(dir).unwrap();
     }

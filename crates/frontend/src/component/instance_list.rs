@@ -3,11 +3,10 @@ use std::{path::PathBuf, sync::Arc};
 use bridge::{instance::InstanceStatus, message::MessageToBackend};
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Icon, Sizable, StyledExt,
+    ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
     h_flex,
     menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
-    separator::Separator,
     table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
     v_flex,
 };
@@ -15,12 +14,14 @@ use schema::game::{GameId, InstanceKind};
 
 use crate::{
     component::{
-        clipped_element::AnimatedClippedElement,
         glass::glass_card,
-        instance_groups::{Group, Row, Section, has_groups, open_create, rows, sections},
+        instance_groups::{
+            Group, Member, Row, Section, card_groups, creation_background, group_row, has_groups, open_create, rows,
+            sections,
+        },
         instance_identity::{card_size, editable_icon, editable_name, select_icon},
         list_order::{self, ListLayout},
-        reorderable::{CardDragInfo, Reorderable, ReorderableDragInfo, ReorderableState, SimpleDragPreview},
+        reorderable::{CardDragInfo, ReorderableState, SimpleDragPreview},
         responsive_grid::ResponsiveGrid,
     },
     entity::{
@@ -28,7 +29,7 @@ use crate::{
         instance::{InstanceAddedEvent, InstanceEntry, InstanceModifiedEvent, InstanceRemovedEvent},
     },
     icon::PandoraIcon,
-    interface_config::{InterfaceConfig, ViewMode},
+    interface_config::{GroupsOf, InterfaceConfig, ViewMode},
     modals,
     pages::servers_page,
     root, ui,
@@ -241,9 +242,9 @@ impl InstanceList {
     fn group(&self, section: &Section) -> Group {
         let members = section.items.iter().map(|index| &self.items[*index]);
         Group {
-            kind: self.kind,
+            of: self.kind.into(),
             name: section.group.clone(),
-            members: members.map(|item| (item.id, item.name.clone())).collect(),
+            members: members.map(|item| (Member::Minecraft(item.id), item.name.clone())).collect(),
             data: self.data.clone(),
         }
     }
@@ -277,7 +278,7 @@ impl InstanceList {
         {
             let section = list.sections.iter().find(|section| section.group == target.configuration.group);
             if let Some(section) = section {
-                list.group(section).take(source.id);
+                list.group(section).take(&Member::Minecraft(source.id), cx);
             }
         }
 
@@ -331,39 +332,9 @@ impl InstanceList {
         open_create(kind, &data, None, window, cx);
     }
 
-    /// Paint this layer first so cards and group headers can consume right-clicks.
-    pub fn creation_background(table: &Entity<TableState<Self>>, top: Pixels) -> impl IntoElement + use<> {
-        let table = table.clone();
-        div()
-            .id(("creation-background", table.entity_id()))
-            .absolute()
-            .inset_0()
-            .top(top)
-            .on_mouse_down(MouseButton::Right, {
-                let table = table.clone();
-                // Or the menu of the row that had one last would open as well
-                move |_, _, cx| table.update(cx, |table, cx| table.set_right_clicked_row(None, cx))
-            })
-            .context_menu(move |menu, _, cx| {
-                let table = table.clone();
-                let list = table.read(cx).delegate();
-                let kind = list.kind;
-                let instances = list.data.instances.clone();
-                let label = match kind {
-                    InstanceKind::Client => t::instance::new(),
-                    InstanceKind::DedicatedServer => t::server::create::title(),
-                };
-                menu.item(PopupMenuItem::new(label).icon(PandoraIcon::Plus).on_click(move |_, window, cx| {
-                    Self::open_create(&table, window, cx);
-                }))
-                .item(
-                    PopupMenuItem::new(t::instance::group::new()).icon(PandoraIcon::Folder).on_click(
-                        move |_, window, cx| {
-                            modals::create_group::open(kind, instances.clone(), window, cx);
-                        },
-                    ),
-                )
-            })
+    pub fn creation_background(table: &Entity<TableState<Self>>, top: Pixels, cx: &App) -> impl IntoElement + use<> {
+        let list = table.read(cx).delegate();
+        creation_background(list.kind.into(), &list.data, table, top)
     }
 
     pub fn summary(&self) -> (usize, usize) {
@@ -390,7 +361,7 @@ impl InstanceList {
         let height = view.row_height(cx);
         // The table has one header row and fills the unused space with placeholder rows.
         let top = height * (rows + 1) as f32;
-        list_order::list_on_glass(Self::creation_background(table, top), cx)
+        list_order::list_on_glass(Self::creation_background(table, top, cx), cx)
             .child(DataTable::new(table).with_size(height).bordered(false).scrollbar_visible(true, true))
             .into_any_element()
     }
@@ -405,107 +376,15 @@ impl InstanceList {
             return ResponsiveGrid::new(size).size_full().gap_4().children(cards).into_any_element();
         }
 
-        let named = sections.iter().filter(|section| section.group.is_some()).count();
-        if named > 1 && !cx.has_active_drag() {
-            let moved = self.reorderable_state.update(cx, |state, _| state.take_reorder());
-            if let Some((from, to)) = moved.filter(|&(from, to)| from < named && to < named) {
-                let section = sections.remove(from);
-                sections.insert(to, section);
-                let order = sections.iter().filter_map(|section| section.group.clone()).collect();
-                *InterfaceConfig::get_mut(cx).group_order_mut(self.kind) = order;
-            }
-        }
-
-        let mut groups: Vec<_> = sections
+        let groups = sections
             .iter()
             .map(|section| (self.group(section), self.section_cards(section, cx)))
             .collect();
-        let ungrouped = groups.split_off(named);
-        let column = v_flex().w_full().gap_2();
-        let column = if named > 1 {
-            let reorderable = Reorderable::new(&self.reorderable_state, named, cx, move |index, info, _, cx| {
-                let Some((group, cards)) = groups.get_mut(index) else {
-                    return div().into_any_element();
-                };
-                Self::render_card_group(group, std::mem::take(cards), Some(info), cx)
-            });
-            column.child(reorderable.w_full().v_flex().gap_2())
-        } else {
-            column.children(groups.into_iter().map(|(group, cards)| Self::render_card_group(&group, cards, None, cx)))
-        };
-        column
-            .children(
-                ungrouped
-                    .into_iter()
-                    .map(|(group, cards)| Self::render_card_group(&group, cards, None, cx)),
-            )
-            .into_any_element()
+        card_groups(groups, &self.reorderable_state, cx)
     }
 
     fn section_cards(&self, section: &Section, cx: &mut Context<TableState<Self>>) -> Vec<AnyElement> {
         section.items.iter().map(|index| self.render_card(&self.items[*index], cx)).collect()
-    }
-
-    fn render_card_group(
-        group: &Group,
-        cards: Vec<AnyElement>,
-        drag_info: Option<ReorderableDragInfo>,
-        cx: &mut App,
-    ) -> AnyElement {
-        let is_server = group.kind == InstanceKind::DedicatedServer;
-        let size = card_size(cx);
-        let label = group.label();
-        let grip = drag_info.map(|info| {
-            let preview = label.clone();
-            info.create_grip(cx, move |_: &ReorderableDragInfo, _, _, cx| {
-                cx.new(|_| SimpleDragPreview { name: preview.clone() })
-            })
-            .into_any_element()
-        });
-        let header = group
-            .title(grip, cx)
-            .id((label.clone(), 0x23B40E1C))
-            .pb_1()
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .drag_over(move |style, drag: &CardDragInfo, _, cx| {
-                if drag.is_server == is_server {
-                    style.bg(cx.theme().primary.opacity(0.12)).rounded(cx.theme().radius)
-                } else {
-                    style
-                }
-            })
-            .on_drop({
-                let group = group.clone();
-                move |drag: &CardDragInfo, window, _| {
-                    let name = group.name.clone().map(SharedString::from);
-                    if drag.is_server == is_server && drag.current_group != name {
-                        group.take(drag.id);
-                        window.refresh();
-                    }
-                }
-            })
-            .context_menu({
-                let group = group.clone();
-                move |menu, _, _| group.menu(menu)
-            });
-
-        v_flex()
-            .child(header)
-            .child(Separator::horizontal().pb_2())
-            .child(AnimatedClippedElement::new(
-                (label, 0x23B40E17).into(),
-                group.is_open(cx),
-                move |amount| {
-                    ResponsiveGrid::new(size)
-                        .in_columns()
-                        .size_full()
-                        .gap_4()
-                        .children(cards)
-                        .opacity(amount)
-                        .into_any_element()
-                },
-            ))
-            .into_any_element()
     }
 
     fn render_card(&self, item: &InstanceEntry, cx: &mut Context<TableState<Self>>) -> AnyElement {
@@ -515,12 +394,12 @@ impl InstanceList {
         } else {
             self.render_instance_card(item, cx)
         };
-        let target_id = item.id;
-        let target_name = item.name.clone();
+        let of = GroupsOf::from(self.kind);
+        let (over, target_name) = (item.name.clone(), item.name.clone());
         let drag_info = CardDragInfo {
-            id: item.id,
-            name: item.name.clone(),
-            is_server,
+            member: Member::Minecraft(item.id),
+            key: item.name.clone(),
+            of: self.kind.into(),
             current_group: item.configuration.group.clone().map(SharedString::from),
         };
         let display_name = item.display_name();
@@ -532,15 +411,15 @@ impl InstanceList {
                 })
             })
             .drag_over(move |style, drag: &CardDragInfo, _, cx| {
-                if drag.is_server == is_server && drag.id != target_id {
+                if drag.of == of && drag.key != over {
                     style.border_color(cx.theme().primary).bg(cx.theme().primary.opacity(0.06))
                 } else {
                     style
                 }
             })
             .on_drop(cx.listener(move |table, drag: &CardDragInfo, window, cx| {
-                if drag.is_server == is_server && drag.id != target_id {
-                    Self::move_item(table, &drag.name, &target_name, cx);
+                if drag.of == of && drag.key != target_name {
+                    Self::move_item(table, &drag.key, &target_name, cx);
                     window.refresh();
                 }
             }))
@@ -609,43 +488,23 @@ impl InstanceList {
             )
     }
 
-    /// The header of a group, over all of its row. The cells of that are empty.
     fn render_group_row(&self, row: usize, group: Group, cx: &mut Context<TableState<Self>>) -> Stateful<Div> {
         let table = cx.entity();
-        let edit = ListLayout::current(cx).edit;
-        let grip = div().w(if edit { px(26.) } else { px(8.) }).h_full().flex_shrink_0().children(
-            (edit && group.name.is_some()).then(|| list_order::group_handle(cx.entity_id(), group.label(), cx)),
-        );
-        let title = group.title(Some(grip.into_any_element()), cx);
-        let header = div().id(("group", row)).relative().bg(cx.theme().foreground.opacity(0.04));
-        list_order::drop_on_group(
-            header,
-            cx.entity_id(),
-            {
-                let group = group.clone();
-                let table = table.clone();
-                move |source, _, cx| {
-                    let source = table.read(cx).delegate().items.iter().find(|item| item.name == source);
-                    if let Some(source) = source.filter(|source| source.configuration.group != group.name) {
-                        group.take(source.id);
-                    }
+        let on_row = {
+            let (group, table) = (group.clone(), table.clone());
+            move |source: &str, _: &mut Window, cx: &mut App| {
+                let source = table.read(cx).delegate().items.iter().find(|item| item.name == source);
+                let source = source.filter(|source| source.configuration.group != group.name);
+                if let Some(id) = source.map(|source| source.id) {
+                    group.take(&Member::Minecraft(id), cx);
                 }
-            },
-            {
-                let target = group.name.clone();
-                let table = table.clone();
-                move |source, _, cx| {
-                    table.update(cx, |table, cx| Self::move_group(table, source, target.as_deref(), cx));
-                }
-            },
-        )
-        .child(title.id(("group-title", row)).absolute().inset_0().gap_1p5().font_medium().on_click(
-            move |_, window, cx| {
-                cx.stop_propagation();
-                group.toggle(window, cx);
-                table.update(cx, |table, cx| table.clear_selection(cx));
-            },
-        ))
+            }
+        };
+        let target = group.name.clone();
+        let on_group = move |source: &str, _: &mut Window, cx: &mut App| {
+            table.update(cx, |table, cx| Self::move_group(table, source, target.as_deref(), cx));
+        };
+        group_row(row, group, on_row, on_group, cx)
     }
 }
 
@@ -839,6 +698,7 @@ pub(crate) fn item_folder(item: &InstanceEntry) -> PathBuf {
 /// What there is to do with an instance or server, wherever it's asked for.
 fn item_menu(menu: PopupMenu, item: &InstanceEntry, data: &DataEntities) -> PopupMenu {
     let id = item.id;
+    let kind = item.configuration.kind();
     let name = item.name.clone();
     let (open_folder, delete) = if item.configuration.server.is_some() {
         (t::server::action::open_folder(), t::server::action::delete())
@@ -853,14 +713,8 @@ fn item_menu(menu: PopupMenu, item: &InstanceEntry, data: &DataEntities) -> Popu
         let name = name.clone();
         let data = data.clone();
         move |_, window, cx| {
-            modals::move_instance_to_group::open_move_instance_to_group_modal(
-                id,
-                name.clone(),
-                data.instances.clone(),
-                data.backend_handle.clone(),
-                window,
-                cx,
-            );
+            let member = Member::Minecraft(id);
+            modals::move_instance_to_group::open(member, kind.into(), name.clone(), data.clone(), window, cx);
         }
     }))
     .item(PopupMenuItem::new(t::common::rename()).on_click({

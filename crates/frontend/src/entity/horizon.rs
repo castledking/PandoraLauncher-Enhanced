@@ -19,6 +19,7 @@ use bridge::{
 use gpui::{App, Context, Entity, EventEmitter, SharedString, Window};
 use gpui_component::{WindowExt, notification::NotificationType};
 use rustc_hash::FxHashMap;
+use schema::game::InstanceKind;
 
 use crate::{entity::DataEntities, interface_config::InterfaceConfig, modals::generic};
 
@@ -277,6 +278,16 @@ impl HorizonState {
             .find(|instance| Some(instance.id.as_str()) == picked)
             .or_else(|| choices().find(|instance| instance.selected))
             .or_else(|| choices().next())
+    }
+
+    /// What the instances, or the servers, go by.
+    pub fn keys(&self, kind: InstanceKind) -> Vec<String> {
+        match kind {
+            InstanceKind::Client => self.instances.iter().map(|instance| instance.id.clone()).collect(),
+            InstanceKind::DedicatedServer => {
+                self.servers.iter().map(|server| server.dir.to_string_lossy().into_owned()).collect()
+            },
+        }
     }
 
     pub fn stop_game(&mut self, instance: &str, cx: &mut Context<Self>) {

@@ -30,6 +30,10 @@ impl ServerSyncSide {
 #[derive(Debug, Clone)]
 pub struct SyncableMod {
     pub filename: Arc<str>,
+    /// The folder it's in, and the one it's in or goes to on the server. Only Horizon's mods are in
+    /// more than one.
+    pub folder: &'static str,
+    pub server_folder: &'static str,
     pub side: ServerSyncSide,
     /// Whether applying the plan should act on this mod. Pre-set from `side`, then up to the user.
     pub selected: bool,

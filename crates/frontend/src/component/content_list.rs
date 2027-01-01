@@ -11,7 +11,7 @@ use std::{
 use bridge::{
     content_label::{global_content_keys, modpack_file_source},
     handle::BackendHandle,
-    horizon::{FolderRequest, GAME_VERSION, Request},
+    horizon::{FolderRequest, Request},
     install::InstallTarget,
     instance::{
         ContentFolder, ContentSummary, ContentType, InstanceContentID, InstanceContentSummary, InstanceID,
@@ -23,7 +23,7 @@ use bridge::{
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Disableable, IndexPath, Sizable, Size, WindowExt,
+    ActiveTheme, Disableable, IndexPath, Sizable, Size, StyledExt, WindowExt,
     button::{Button, ButtonVariants},
     h_flex,
     list::{ListDelegate, ListItem, ListState},
@@ -111,10 +111,15 @@ enum SummaryOrChild {
 /// What there is to know about a row that's in one of Horizon's instances.
 #[derive(Clone)]
 pub struct HorizonRow {
-    /// The file, unless it's something Horizon's launcher keeps.
+    /// The file, unless it's something only Horizon's launcher knows about.
     pub path: Option<Arc<Path>>,
     /// What Horizon's browser knows it as, which then removes it.
     pub registry: Option<String>,
+    /// What its other versions are looked for.
+    pub loader: Loader,
+    pub version: Ustr,
+    /// The heading it's listed under.
+    pub section: SharedString,
 }
 
 impl HorizonRow {
@@ -123,7 +128,13 @@ impl HorizonRow {
         if self.registry.is_some()
             || !summary.can_toggle
             || summary.content_summary.hash == [0; 20]
-            || !matches!(summary.content_folder, ContentFolder::ResourcePacks | ContentFolder::Shaders)
+            || !matches!(
+                summary.content_folder,
+                ContentFolder::Mods
+                    | ContentFolder::ResourcePacks
+                    | ContentFolder::Shaders
+                    | ContentFolder::Datapacks
+            )
         {
             return None;
         }
@@ -138,8 +149,12 @@ pub struct HorizonFiles {
     pub home: Arc<Path>,
     /// By the `filename_hash` of the row's summary.
     pub rows: FxHashMap<u64, HorizonRow>,
+    /// The worlds its datapacks can be added to, by name.
+    pub worlds: Vec<(Arc<str>, Arc<Path>)>,
     /// The game is running, and has them open.
     pub locked: bool,
+    /// The headings there can be, in order.
+    pub sections: Vec<SharedString>,
 }
 
 impl HorizonFiles {
@@ -248,7 +263,7 @@ impl ContentListDelegate {
         sort_key: InstanceContentSortKey,
         enabled_first: bool,
     ) -> Self {
-        let (loader, version) = (Loader::Vanilla, Ustr::from(GAME_VERSION));
+        let (loader, version) = (Loader::Vanilla, Ustr::default());
         let updating = Default::default();
         let id = InstanceID::dangling();
         Self {
@@ -259,6 +274,34 @@ impl ContentListDelegate {
 
     pub fn horizon_mut(&mut self) -> Option<&mut HorizonFiles> {
         self.horizon.as_mut()
+    }
+
+    /// Where a row's heading is among them. Lists without any have everything under one.
+    fn section_of(&self, element_id: u64) -> usize {
+        let row = self.horizon_row(element_id);
+        let sections = self.horizon.as_ref().map_or(&[][..], |horizon| &horizon.sections);
+        row.and_then(|row| sections.iter().position(|section| *section == row.section))
+            .unwrap_or(0)
+    }
+
+    /// How many rows there are under each heading. The rows are sorted by them.
+    fn section_sizes(&self) -> Option<Vec<usize>> {
+        let mut sizes = vec![0; self.horizon.as_ref()?.sections.len()];
+        if sizes.is_empty() {
+            return None;
+        }
+        let mut count = |summary: &InstanceContentSummary| sizes[self.section_of(summary.filename_hash)] += 1;
+        match &self.searched {
+            Some(searched) => {
+                for entry in searched {
+                    if let SummaryOrChild::Summary(summary) = entry {
+                        count(summary);
+                    }
+                }
+            },
+            None => self.content.iter().for_each(count),
+        }
+        Some(sizes)
     }
 
     fn horizon_row(&self, element_id: u64) -> Option<&HorizonRow> {
@@ -292,6 +335,11 @@ impl ContentListDelegate {
                 }
             })
             .collect()
+    }
+
+    fn horizon_paths(&self, element_id: u64) -> Vec<Arc<Path>> {
+        let rows = self.acted_on(element_id).into_iter();
+        rows.filter_map(|summary| self.horizon_row(summary.filename_hash)?.path.clone()).collect()
     }
 
     fn delete(&self, element_id: u64, window: &mut Window, cx: &mut App) {
@@ -360,10 +408,18 @@ impl ContentListDelegate {
         }
     }
 
+    /// The loader and version a row's updates are for.
+    fn made_for(&self, element_id: u64) -> (Loader, Ustr) {
+        let row = self.horizon_row(element_id);
+        row.map_or((self.for_loader, self.for_version), |row| (row.loader, row.version))
+    }
+
     /// The rows newer versions were found of. Horizon's launcher updates what it installed.
     pub fn updatable(&self) -> Vec<u64> {
-        let newer =
-            |summary: &&InstanceContentSummary| summary.update.can_update(self.for_loader, self.for_version.as_str());
+        let newer = |summary: &&InstanceContentSummary| {
+            let (loader, version) = self.made_for(summary.filename_hash);
+            summary.update.can_update(loader, version.as_str())
+        };
         let rows = self.content.iter().filter(newer);
         let updating = self.updating.lock();
         rows.filter(|summary| self.version_target(summary) && !updating.contains(&summary.filename_hash))
@@ -497,6 +553,10 @@ impl ContentListDelegate {
         if self.content_folder != ContentFolder::Datapacks {
             return None;
         }
+        if let Some(horizon) = &self.horizon {
+            let library = !bridge::horizon::is_server(&horizon.instance);
+            return library.then(|| (self.horizon_paths(element_id), horizon.worlds.clone()));
+        }
         let entry = self.data.instances.read(cx).entries.get(&self.id)?.read(cx);
         if entry.configuration.server.is_some() {
             return None;
@@ -629,7 +689,7 @@ impl ContentListDelegate {
         };
 
         let horizon_row = self.horizon_row(element_id);
-        let (for_loader, for_version) = (self.for_loader, self.for_version);
+        let (for_loader, for_version) = self.made_for(element_id);
         let status = summary.update.status_if_matches(for_loader, for_version.as_str());
         let is_loading = self.updating.lock().contains(&element_id);
         let open_change_version = {
@@ -1020,6 +1080,8 @@ impl ContentListDelegate {
                     if let Some((datapacks, worlds)) = delegate.datapacks_for_world_menu(element_id, cx) {
                         let backend_handle = delegate.backend_handle.clone();
                         let instance = delegate.id;
+                        let horizon =
+                            delegate.horizon.as_ref().map(|horizon| (horizon.home.clone(), delegate.data.clone()));
                         menu = menu
                             .submenu_with_icon(
                                 Some(PandoraIcon::Globe.into()),
@@ -1037,9 +1099,18 @@ impl ContentListDelegate {
                                         let datapacks = datapacks.clone();
                                         let world_path = world_path.clone();
                                         let backend_handle = backend_handle.clone();
+                                        let horizon = horizon.clone();
                                         menu = menu.item(
                                             PopupMenuItem::new(SharedString::new(world_title.clone())).on_click(
-                                                move |_, _, _| {
+                                                move |_, window, cx| {
+                                                    if let Some((home, data)) = &horizon {
+                                                        let request = FolderRequest::AddToWorld {
+                                                            datapacks: datapacks.clone(),
+                                                            world: world_path.clone(),
+                                                        };
+                                                        horizon::change_folder(data, home, request, window, cx);
+                                                        return;
+                                                    }
                                                     for datapack in &datapacks {
                                                         backend_handle.send(MessageToBackend::AddDatapackToWorld {
                                                             id: instance,
@@ -1693,7 +1764,18 @@ impl ContentListDelegate {
         let enabled_first = self.enabled_first;
         let sort_key = self.sort_key;
 
+        // A Horizon instance has no modpacks to expand, and sections sizes count on that
+        if self.horizon.is_some() {
+            for item in &mut items {
+                item.children.clear();
+            }
+        }
+        let section = |item: &Item| self.section_of(item.modification.filename_hash);
         items.sort_by(|a, b| {
+            let ordering = section(a).cmp(&section(b));
+            if ordering != std::cmp::Ordering::Equal {
+                return ordering;
+            }
             let ordering = a.children.len().cmp(&b.children.len()).reverse();
             if ordering != std::cmp::Ordering::Equal {
                 return ordering;
@@ -1845,7 +1927,34 @@ impl ContentListDelegate {
 impl ListDelegate for ContentListDelegate {
     type Item = ListItem;
 
-    fn items_count(&self, _section: usize, _cx: &App) -> usize {
+    fn sections_count(&self, _cx: &App) -> usize {
+        self.horizon.as_ref().map_or(1, |horizon| horizon.sections.len().max(1))
+    }
+
+    fn render_section_header(
+        &mut self,
+        section: usize,
+        _window: &mut Window,
+        cx: &mut Context<ListState<Self>>,
+    ) -> Option<impl IntoElement> {
+        let name = self.horizon.as_ref()?.sections.get(section)?.clone();
+        let count = self.section_sizes()?.get(section).copied()?;
+        let theme = cx.theme();
+        Some(
+            h_flex()
+                .h_8()
+                .px_3()
+                .gap_2()
+                .bg(theme.foreground.opacity(0.04))
+                .child(div().text_sm().font_medium().child(name))
+                .child(div().text_sm().text_color(theme.muted_foreground).child(count.to_string())),
+        )
+    }
+
+    fn items_count(&self, section: usize, _cx: &App) -> usize {
+        if let Some(sizes) = self.section_sizes() {
+            return sizes.get(section).copied().unwrap_or(0);
+        }
         if let Some(searched) = &self.searched {
             return searched.len();
         }
@@ -1877,7 +1986,8 @@ impl ListDelegate for ContentListDelegate {
         _window: &mut Window,
         cx: &mut Context<ListState<Self>>,
     ) -> Option<Self::Item> {
-        let mut index = ix.row;
+        let before: usize = self.section_sizes().map_or(0, |sizes| sizes.iter().take(ix.section).sum());
+        let mut index = before + ix.row;
 
         if let Some(searched) = &self.searched {
             let item = searched.get(index)?;

@@ -246,6 +246,7 @@ impl RuntimeSettings {
             environment: self.environment.read(cx).value().to_string(),
             memory: options.memory,
             jvm_flags: options.jvm_flags,
+            linked_instance: None,
         }
     }
 

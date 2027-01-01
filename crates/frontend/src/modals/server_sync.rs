@@ -1,5 +1,8 @@
+use std::{path::Path, rc::Rc, sync::Arc};
+
 use bridge::{
     handle::BackendHandle,
+    horizon::{FolderRequest, FolderResponse, Instance, Server},
     instance::InstanceID,
     message::MessageToBackend,
     modal_action::ModalAction,
@@ -18,7 +21,14 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::icon::PandoraIcon;
+use crate::{
+    entity::{
+        DataEntities,
+        horizon::{ask_folder, work_in_folder},
+    },
+    icon::PandoraIcon,
+    interface_config::InterfaceConfig,
+};
 
 enum PlanState {
     Loading,
@@ -27,27 +37,19 @@ enum PlanState {
 }
 
 struct ServerSyncModalState {
-    backend_handle: BackendHandle,
+    apply: Rc<dyn Fn(ServerSyncPlan, ModalAction, &mut App)>,
     plan: PlanState,
     _load_task: Task<()>,
 }
 
 impl ServerSyncModalState {
     fn new(
-        server_id: InstanceID,
-        client_id: InstanceID,
-        backend_handle: BackendHandle,
+        plan: impl Future<Output = Option<ServerSyncPlan>> + 'static,
+        apply: impl Fn(ServerSyncPlan, ModalAction, &mut App) + 'static,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (send, recv) = tokio::sync::oneshot::channel();
-        backend_handle.send(MessageToBackend::PlanServerSync {
-            server_id,
-            client_id,
-            channel: send,
-        });
-
         let load_task = cx.spawn(async move |this, cx| {
-            let plan = recv.await.ok().flatten();
+            let plan = plan.await;
             _ = this.update(cx, |this, cx| {
                 this.plan = match plan {
                     Some(plan) => PlanState::Loaded(plan),
@@ -58,7 +60,7 @@ impl ServerSyncModalState {
         });
 
         Self {
-            backend_handle,
+            apply: Rc::new(apply),
             plan: PlanState::Loading,
             _load_task: load_task,
         }
@@ -220,7 +222,7 @@ impl ServerSyncModalState {
                 this.child(div().p_4().text_sm().text_color(theme.muted_foreground).child(t::server::sync::nothing()))
             });
 
-        let backend_handle = self.backend_handle.clone();
+        let apply = self.apply.clone();
         let apply_plan = plan.clone();
 
         dialog
@@ -255,10 +257,7 @@ impl ServerSyncModalState {
                             .disabled(to_copy == 0 && to_remove == 0)
                             .on_click(move |_, window, cx| {
                                 let modal_action = ModalAction::default();
-                                backend_handle.send(MessageToBackend::ApplyServerSync {
-                                    plan: apply_plan.clone(),
-                                    modal_action: modal_action.clone(),
-                                });
+                                apply(apply_plan.clone(), modal_action.clone(), cx);
                                 window.close_dialog(cx);
                                 crate::modals::generic::show_notification(
                                     window,
@@ -304,7 +303,66 @@ pub fn open_server_sync(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let state = cx.new(|cx| ServerSyncModalState::new(server_id, client_id, backend_handle, cx));
+    let (send, recv) = tokio::sync::oneshot::channel();
+    backend_handle.send(MessageToBackend::PlanServerSync {
+        server_id,
+        client_id,
+        channel: send,
+    });
+    let plan = async move { recv.await.ok().flatten() };
+    let apply = move |plan, modal_action, _: &mut App| {
+        backend_handle.send(MessageToBackend::ApplyServerSync { plan, modal_action });
+    };
+    open_review(plan, apply, window, cx);
+}
+
+/// The same for a Horizon server and instance, which are known by their folders.
+pub fn open_horizon_sync(server: &Server, client: &Instance, data: &DataEntities, window: &mut Window, cx: &mut App) {
+    let home: Arc<Path> = client.home.as_path().into();
+    let (server_name, client_name) = (server.name.as_str().into(), client.name.as_str().into());
+    let request = FolderRequest::PlanSync { instance: home.clone() };
+    let answer = ask_folder(&data.backend_handle, server.dir.as_path().into(), request);
+    let plan = async move {
+        let Ok(FolderResponse::SyncPlan(mods)) = answer.await else {
+            return None;
+        };
+        Some(ServerSyncPlan {
+            // Neither is one of Pandora's
+            server_id: InstanceID::dangling(),
+            client_id: InstanceID::dangling(),
+            server_name,
+            client_name,
+            version_mismatch: None,
+            loader_mismatch: None,
+            mods,
+        })
+    };
+    let (data, dir, client) = (data.clone(), server.dir.clone(), client.id.clone());
+    let apply = move |plan: ServerSyncPlan, modal_action: ModalAction, cx: &mut App| {
+        // It may have been started while this was open
+        if !data.horizon.read(cx).can_forget_server(&dir) {
+            modal_action.set_finished_with_error(t::server::settings::sync_stop_first().into());
+            return;
+        }
+        // Offered again the next time
+        let servers = &mut InterfaceConfig::get_mut(cx).workspace.horizon_servers;
+        servers.entry(dir.clone()).or_default().linked_instance = Some(client.clone());
+        let request = FolderRequest::Sync {
+            instance: home.clone(),
+            mods: plan.mods,
+        };
+        work_in_folder(&data, &dir, request, modal_action, cx);
+    };
+    open_review(plan, apply, window, cx);
+}
+
+fn open_review(
+    plan: impl Future<Output = Option<ServerSyncPlan>> + 'static,
+    apply: impl Fn(ServerSyncPlan, ModalAction, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let state = cx.new(|cx| ServerSyncModalState::new(plan, apply, cx));
     window.open_dialog(cx, move |dialog, window, cx| {
         cx.update_entity(&state, |state, cx| state.render(dialog, window, cx))
     });

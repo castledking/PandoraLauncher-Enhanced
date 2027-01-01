@@ -1340,7 +1340,7 @@ impl Render for CurseforgeSearchPage {
     }
 }
 
-const FILTER_MOD_CATEGORIES: &[(&'static str, u32)] = &[
+pub(crate) const FILTER_MOD_CATEGORIES: &[(&'static str, u32)] = &[
     ("Addons", 426),
     ("Adventure & RPG", 422),
     ("API and Library", 421),
@@ -1400,7 +1400,7 @@ const FILTER_MODPACK_CATEGORIES: &[(&'static str, u32)] = &[
     ("Vanilla+", 5128),
 ];
 
-const FILTER_RESOURCEPACK_CATEGORIES: &[(&'static str, u32)] = &[
+pub(crate) const FILTER_RESOURCEPACK_CATEGORIES: &[(&'static str, u32)] = &[
     ("16x", 393),
     ("32x", 394),
     ("64x", 395),
@@ -1418,7 +1418,7 @@ const FILTER_RESOURCEPACK_CATEGORIES: &[(&'static str, u32)] = &[
     ("Traditional", 403),
 ];
 
-const FILTER_SHADERPACK_CATEGORIES: &[(&'static str, u32)] =
+pub(crate) const FILTER_SHADERPACK_CATEGORIES: &[(&'static str, u32)] =
     &[("Fantasy", 6554), ("Realistic", 6553), ("Vanilla", 6555)];
 
-const FILTER_DATAPACK_CATEGORIES: &[(&'static str, u32)] = &[("Data Packs", 5193)];
+pub const FILTER_DATAPACK_CATEGORIES: &[(&'static str, u32)] = &[("Data Packs", 5193)];

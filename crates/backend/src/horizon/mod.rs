@@ -34,6 +34,7 @@ fn kind_arg(kind: Kind) -> &'static str {
         Kind::Resource => "resource",
         Kind::Shader => "shader",
         Kind::Modpack => "modpack",
+        Kind::Datapack => "datapack",
     }
 }
 

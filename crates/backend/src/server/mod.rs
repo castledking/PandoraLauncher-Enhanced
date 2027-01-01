@@ -6,7 +6,7 @@ mod provision;
 mod pumpkin;
 mod startup_failure;
 mod sugarcane;
-mod sync;
+pub(crate) mod sync;
 
 use std::{
     io::Write,

@@ -3296,6 +3296,8 @@ sv = "Sök resurspaket..."
 ru = "Поиск ресурспаков..."
 fr = "Rechercher des packs de ressources..."
 it = "Cerca pacchetti di risorse..."
+[instance.content.search.datapack]
+en = "Search datapacks..."
 [instance.content.search.shader]
 en = "Search shaders..."
 tr = "Shader ara..."
@@ -7579,6 +7581,8 @@ en = "Close the game before changing its files."
 en = "This pack changed or is already updating. Reopen the version picker."
 [horizon.content.wrong_files]
 en = "Only .${extension: &str} files can be added here."
+[horizon.browse.runs_on]
+en = "Loader and version"
 [horizon.sign_in]
 en = "Sign in with Microsoft"
 [horizon.signed_in]
@@ -7651,12 +7655,6 @@ en = "Create your first instance"
 en = "The instance couldn’t be created"
 [horizon.instances.newest_version]
 en = "Newest version"
-[horizon.instances.not_played]
-en = "Not played yet"
-[horizon.instances.played]
-en = "${time: &str} played"
-[horizon.instances.playtime]
-en = "Playtime"
 [horizon.instances.add_mods]
 en = "Add mods"
 [horizon.instances.name_empty]

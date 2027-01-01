@@ -1,24 +1,68 @@
-//! What is in a Horizon instance's own folder. Its worlds, servers, screenshots and packs are laid out
-//! the way Minecraft's are, so they're read by the same code. Its mods are left to its launcher.
+//! What is in a Horizon instance's own folder. Its worlds, servers, screenshots, packs and Java
+//! mods are laid out the way Minecraft's are, so they're read by the same code. What Horizon's
+//! browser installed is still left to its launcher.
 use std::{
+    collections::BTreeSet,
+    hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use bridge::{
-    horizon::{Content, FolderRequest, FolderResponse, GAME_VERSION},
+    horizon::{Content, FolderRequest, FolderResponse, GAME_VERSION, SkylineMods, UNSORTED_MODS},
     install::InstallTarget,
-    instance::{ContentFolder, ContentSummary, InstanceContentSummary, InstanceID, InstancePath},
+    instance::{
+        ContentFolder, ContentSummary, ContentUpdateContext, ContentUpdateStatus, InstanceContentSummary, InstanceID,
+    },
     modal_action::ModalAction,
     safe_path::SafePath,
 };
 use schema::{auxiliary::AuxiliaryContentMeta, content_label::ContentLabelEdit, loader::Loader};
 use ustr::Ustr;
 
-use crate::{BackendState, instance::Instance, mod_metadata::ModMetadataManager};
+use crate::{
+    BackendState,
+    instance::Instance,
+    mod_metadata::{ContentUpdateAction, ContentUpdateKey, ModMetadataManager},
+    server::sync,
+};
 
-/// The kinds of content that are files here.
-const PACKS: [ContentFolder; 2] = [ContentFolder::ResourcePacks, ContentFolder::Shaders];
+/// The folders a kind of content can be in, with what Skyline sorts into each.
+fn folders(home: &Path, kind: ContentFolder) -> Vec<(PathBuf, Option<SkylineMods>)> {
+    if kind != ContentFolder::Mods {
+        return vec![(folder_of(home, kind), None)];
+    }
+    let unsorted = UNSORTED_MODS.into_iter().map(|folder| (home.join(folder), None));
+    unsorted
+        .chain(SkylineMods::ALL.into_iter().map(|mods| (home.join(mods.folder()), Some(mods))))
+        .collect()
+}
+
+/// Where new files of a kind go. A server's datapacks are its world's, and an instance has its own to
+/// add to worlds.
+pub fn folder_of(home: &Path, kind: ContentFolder) -> PathBuf {
+    match kind {
+        ContentFolder::Datapacks if is_server(home) => home.join(server_world(home)).join("datapacks"),
+        kind => home.join(kind.folder_name()),
+    }
+}
+
+fn is_server(home: &Path) -> bool {
+    home.join("server.toml").is_file()
+}
+
+/// The folder of a server's world, which its `server.toml` names.
+fn server_world(home: &Path) -> String {
+    let settings = std::fs::read_to_string(home.join("server.toml")).unwrap_or_default();
+    let settings: toml::Table = settings.parse().unwrap_or_default();
+    let name = settings.get("world").and_then(|world| world.get("name")).and_then(|name| name.as_str());
+    match name {
+        Some(name) if SafePath::new(name).is_some_and(|safe| safe.as_str() == name) && !name.contains('/') => {
+            name.into()
+        },
+        _ => "world".into(),
+    }
+}
 
 /// Which mods are on, one `mod.<id>:true` to a line.
 const MODS_FILE: &str = "horizon-mods.txt";
@@ -28,27 +72,55 @@ fn mods_on(settings: &str) -> Vec<String> {
     settings.lines().filter_map(on).collect()
 }
 
-fn content(home: &Path, kind: ContentFolder, metadata: &Arc<ModMetadataManager>) -> Vec<Content> {
-    if !PACKS.contains(&kind) {
-        return Vec::new();
+pub fn content(home: &Path, kind: ContentFolder, metadata: &Arc<ModMetadataManager>) -> Vec<Content> {
+    let mut found = Vec::new();
+    for (folder, sorted) in folders(home, kind) {
+        let (loader, version) = match sorted {
+            Some(mods) => (mods.loader(), mods.version()),
+            None => (Loader::Vanilla, GAME_VERSION),
+        };
+        let summaries = Instance::load_content_all(&folder, kind, metadata.clone(), loader, Ustr::from(version));
+        found.extend(summaries.into_iter().map(|mut summary| {
+            // The same file can be in two of the folders, and each is a row of its own
+            let mut hasher = DefaultHasher::new();
+            (folder.strip_prefix(home).ok(), summary.filename_hash).hash(&mut hasher);
+            summary.filename_hash = hasher.finish();
+            if let Some(aux) = label_file(home, kind, &summary) {
+                let aux: AuxiliaryContentMeta = crate::fs::read_json(&aux).unwrap_or_default();
+                summary.label = aux.label;
+            }
+            let mut content = Content {
+                path: summary.relative_path.to_path(&folder).into(),
+                sorted,
+                loader,
+                version: version.into(),
+                summary,
+            };
+            // Not sorted yet, but it can say which of them it'll be
+            if kind == ContentFolder::Mods
+                && sorted.is_none()
+                && let made_for = content.summary.content_summary.extra.mod_loader()
+                && let Some(mods) = SkylineMods::ALL
+                    .into_iter()
+                    .find(|mods| made_for == Some(mods.loader()) && content.is_for(mods.loader(), mods.version()))
+            {
+                (content.loader, content.version) = (mods.loader(), mods.version().into());
+            }
+            let key = ContentUpdateKey {
+                hash: content.summary.content_summary.hash,
+                loader: content.loader,
+                version: content.version,
+            };
+            let status = metadata.updates.read().get(&key).map(ContentUpdateAction::to_status);
+            let status = status.unwrap_or(ContentUpdateStatus::Unknown);
+            content.summary.update = ContentUpdateContext::new(status, content.loader, content.version.as_str());
+            content
+        }));
     }
-    let folder = home.join(kind.folder_name());
-    let version = Ustr::from(GAME_VERSION);
-    let summaries = Instance::load_content_all(&folder, kind, metadata.clone(), Loader::Vanilla, version);
-    let files = summaries.into_iter().map(|mut summary| {
-        if let Some(aux) = label_file(home, kind, &summary) {
-            let aux: AuxiliaryContentMeta = crate::fs::read_json(&aux).unwrap_or_default();
-            summary.label = aux.label;
-        }
-        Content {
-            path: summary.relative_path.to_path(&folder).into(),
-            summary,
-        }
-    });
-    files.collect()
+    found
 }
 
-/// Where the category and colour of a file are kept, out of the way of the game.
+/// Where the category and colour of a file are kept. Not beside it, as Skyline moves the mods.
 fn label_file(home: &Path, kind: ContentFolder, summary: &InstanceContentSummary) -> Option<PathBuf> {
     let file = crate::fs::pandora_relative_aux_path_for_content(summary)?;
     Some(file.to_path(&home.join(".pandora").join(kind.folder_name())))
@@ -61,13 +133,13 @@ fn set_label(
     edit: &ContentLabelEdit,
     metadata: &Arc<ModMetadataManager>,
 ) -> Result<(), String> {
-    for content in content(home, kind, metadata) {
-        if !paths.contains(&content.path) {
-            continue;
-        }
-        let Some(file) = label_file(home, kind, &content.summary) else {
-            continue;
-        };
+    // Two builds of the same mod share a file, which is edited once
+    let files: BTreeSet<PathBuf> = content(home, kind, metadata)
+        .iter()
+        .filter(|content| paths.contains(&content.path))
+        .filter_map(|content| label_file(home, kind, &content.summary))
+        .collect();
+    for file in files {
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder).map_err(|error| error.to_string())?;
         }
@@ -76,10 +148,28 @@ fn set_label(
     Ok(())
 }
 
-/// Only files right inside one of the pack folders are Pandora's to change.
+/// The kind of content a file is, going by the folder it's right inside of.
+fn kind_of(home: &Path, path: &Path) -> Option<ContentFolder> {
+    let kinds = [
+        ContentFolder::Mods,
+        ContentFolder::ResourcePacks,
+        ContentFolder::Shaders,
+        ContentFolder::Datapacks,
+    ];
+    let inside = |kind: &ContentFolder| {
+        folders(home, *kind).iter().any(|(folder, _)| path.parent() == Some(folder.as_path()))
+    };
+    kinds.into_iter().find(inside)
+}
+
+/// A file as its label knows it, by its kind rather than by the folder Skyline or a server has it in.
+fn label_path(home: &Path, path: &Path) -> Option<SafePath> {
+    SafePath::from_std_path(&Path::new(kind_of(home, path)?.folder_name()).join(path.file_name()?))
+}
+
+/// Only files right inside one of the content folders are Pandora's to change.
 fn check_content(home: &Path, path: &Path) -> Result<(), String> {
-    let known = PACKS.iter().any(|kind| path.parent() == Some(home.join(kind.folder_name()).as_path()));
-    if known && path.file_name().is_some() {
+    if kind_of(home, path).is_some() && path.file_name().is_some() {
         Ok(())
     } else {
         Err("This file isn’t part of the instance.".into())
@@ -125,7 +215,7 @@ pub(crate) fn replace_pack(
 
     // Horizon labels live under .pandora, separate from Minecraft's adjacent aux files.
     let label = |path: &Path, summary: &ContentSummary| {
-        let path = SafePath::from_std_path(path.strip_prefix(home).ok()?)?;
+        let path = label_path(home, path)?;
         let relative = crate::fs::pandora_relative_aux_path(&summary.id, &summary.name, &path)?;
         Some(relative.to_path(&home.join(".pandora")))
     };
@@ -173,7 +263,12 @@ fn set_server_eula(home: &Path, accepted: bool) -> Result<(), String> {
     crate::server::set_eula(home, accepted).map_err(|error| error.to_string())
 }
 
-fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> Result<FolderResponse, String> {
+fn respond(
+    backend: &Arc<BackendState>,
+    home: &Path,
+    request: FolderRequest,
+    modal_action: &ModalAction,
+) -> Result<FolderResponse, String> {
     let servers: PathBuf = home.join("servers.dat");
     Ok(match request {
         FolderRequest::Worlds => FolderResponse::Worlds(Instance::load_worlds_all(&home.join("saves"))),
@@ -195,7 +290,7 @@ fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> 
             if path.parent() != Some(home.join("screenshots").as_path()) {
                 return Err("This screenshot isn’t part of the instance.".into());
             }
-            std::fs::remove_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            delete(&path)?;
             FolderResponse::Done
         },
         FolderRequest::Content(kind) => {
@@ -211,16 +306,6 @@ fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> 
         FolderRequest::Identify(_) | FolderRequest::CheckUpdates(_) | FolderRequest::Update { .. } => {
             return Err("This isn’t done from here.".into());
         },
-        FolderRequest::SetProject { hashes, source } => {
-            // By hash alone, so it needs none of Pandora's instances
-            backend.set_content_project(InstanceID::dangling(), ContentFolder::Mods, &hashes, source);
-            FolderResponse::Done
-        },
-        FolderRequest::Eula => FolderResponse::Eula(crate::server::eula_accepted(home)),
-        FolderRequest::AcceptEula(accepted) => {
-            set_server_eula(home, accepted)?;
-            FolderResponse::Done
-        },
         FolderRequest::SetEnabled { paths, enabled } => {
             paths.iter().try_for_each(|path| check_content(home, path))?;
             paths.iter().try_for_each(|path| set_enabled(path, enabled))?;
@@ -231,8 +316,34 @@ fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> 
             paths.iter().try_for_each(|path| delete(path))?;
             FolderResponse::Done
         },
+        FolderRequest::Eula => FolderResponse::Eula(crate::server::eula_accepted(home)),
+        FolderRequest::AcceptEula(accepted) => {
+            set_server_eula(home, accepted)?;
+            FolderResponse::Done
+        },
+        FolderRequest::PlanSync { instance } => {
+            FolderResponse::SyncPlan(sync::compare_mods(&sync::horizon_mods(&instance), &sync::horizon_mods(home)))
+        },
+        FolderRequest::Sync { instance, mods } => {
+            let (copied, removed) = sync::sync_mods(&instance, home, &mods, modal_action);
+            backend.send.send_success(format!("Synced mods: {copied} copied, {removed} removed"));
+            FolderResponse::Done
+        },
+        FolderRequest::AddToWorld { datapacks, world } => {
+            let (folder, saves) = (home.join(ContentFolder::Datapacks.folder_name()), home.join("saves"));
+            for datapack in &datapacks {
+                let (name, world) = crate::datapacks::copy_to_world(datapack, &folder, &world, &saves)?;
+                backend.send.send_success(format!("Added {name} to {world}"));
+            }
+            FolderResponse::Done
+        },
         FolderRequest::SetLabel { folder, paths, edit } => {
             set_label(home, folder, &paths, &edit, &backend.mod_metadata_manager)?;
+            FolderResponse::Done
+        },
+        FolderRequest::SetProject { hashes, source } => {
+            // By hash alone, so it needs none of Pandora's instances
+            backend.set_content_project(InstanceID::dangling(), ContentFolder::Mods, &hashes, source);
             FolderResponse::Done
         },
     })
@@ -253,7 +364,6 @@ pub async fn run(
     if !home.is_absolute() {
         return Err("Invalid Horizon instance folder".into());
     }
-    let version = Ustr::from(GAME_VERSION);
     match request {
         FolderRequest::Identify(files) => {
             files.iter().try_for_each(|file| check_content(&home, &file.path))?;
@@ -262,9 +372,8 @@ pub async fn run(
             crate::content_tags::after_content_loaded(&backend, &summaries);
             return Ok(FolderResponse::Identified(found));
         },
-        FolderRequest::CheckUpdates(summaries) => {
-            let content = summaries.into_iter().map(|summary| (summary, Loader::Vanilla, version));
-            backend.check_updates(content.collect(), Default::default(), modal_action).await;
+        FolderRequest::CheckUpdates(content) => {
+            backend.check_updates(content, Default::default(), modal_action).await;
             return Ok(FolderResponse::Done);
         },
         FolderRequest::Update { folder, packs } => {
@@ -278,8 +387,8 @@ pub async fn run(
                             .any(|(path, hash)| *path == file.path && *hash == file.summary.content_summary.hash)
                 })
                 .filter_map(|file| {
-                    let path = SafePath::from_std_path(file.path.strip_prefix(&home).ok()?)?;
-                    Some((file.summary, InstancePath::InDotMinecraft(path), Loader::Vanilla, version))
+                    let path = file.instance_path(&home)?;
+                    Some((file.summary, path, file.loader, file.version))
                 })
                 .collect();
             if files.len() != packs.len() {
@@ -296,8 +405,9 @@ pub async fn run(
         },
         _ => {},
     }
+    let modal = modal_action.clone();
     // Reading a server list starts asking the servers, which needs the runtime this is on
-    tokio::task::spawn_blocking(move || respond(&backend, &home, request))
+    tokio::task::spawn_blocking(move || respond(&backend, &home, request, &modal))
         .await
         .map_err(|error| error.to_string())?
 }

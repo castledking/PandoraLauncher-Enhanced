@@ -18,35 +18,48 @@ impl BackendState {
             return;
         };
 
-        // Only ever from this instance's datapacks into one of its own worlds
-        if datapack.parent() != Some(&*datapacks_dir) || world.parent() != Some(&*saves_dir) || !world.is_dir() {
-            log::warn!("Refusing to copy {datapack:?} into {world:?}: not this instance's datapack and world");
-            return;
+        match copy_to_world(datapack, &datapacks_dir, world, &saves_dir) {
+            Ok((name, world)) => self.send.send_success(format!("Added {name} to {world}")),
+            Err(error) => self.send.send_error(error),
         }
-        let Some(file_name) = datapack.file_name().and_then(|name| name.to_str()) else {
-            return;
-        };
-        // A datapack switched off in the library still goes in switched on
-        let target_name = file_name.strip_suffix(".disabled").unwrap_or(file_name);
-        let target = world.join("datapacks").join(target_name);
-        let world_name = world.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    }
+}
 
-        let result = std::fs::create_dir_all(world.join("datapacks")).and_then(|_| {
-            if datapack.is_dir() {
-                copy_dir(datapack, &target)
-            } else {
-                // A copy of its own, so the world keeps working if the library's is updated or removed
-                crate::fs::fastcopy(datapack, &target, true, false)
-            }
-        });
-
-        match result {
-            Ok(()) => self.send.send_success(format!("Added {target_name} to {world_name}")),
-            Err(err) => {
-                log::error!("Unable to copy {datapack:?} into {target:?}: {err}");
-                self.send.send_error(format!("Unable to add {target_name} to {world_name}: {err}"));
-            },
+/// Copies a datapack into a world, and says what both are called. Only ever from the instance's own
+/// `datapacks_dir` into one of the worlds in its `saves_dir`.
+pub fn copy_to_world(
+    datapack: &Path,
+    datapacks_dir: &Path,
+    world: &Path,
+    saves_dir: &Path,
+) -> Result<(String, String), String> {
+    let file_name = datapack.file_name().and_then(|name| name.to_str());
+    let world_name = world.file_name().map(|name| name.to_string_lossy().into_owned());
+    let (Some(file_name), Some(world_name), true) = (
+        file_name,
+        world_name,
+        datapack.parent() == Some(datapacks_dir) && world.parent() == Some(saves_dir) && world.is_dir(),
+    ) else {
+        log::warn!("Refusing to copy {datapack:?} into {world:?}: not this instance's datapack and world");
+        return Err("This datapack or world isn’t part of the instance.".into());
+    };
+    // A datapack switched off in the library still goes in switched on
+    let target_name = file_name.strip_suffix(".disabled").unwrap_or(file_name);
+    let target = world.join("datapacks").join(target_name);
+    let result = std::fs::create_dir_all(world.join("datapacks")).and_then(|_| {
+        if datapack.is_dir() {
+            copy_dir(datapack, &target)
+        } else {
+            // A copy of its own, so the world keeps working if the library's is updated or removed
+            crate::fs::fastcopy(datapack, &target, true, false)
         }
+    });
+    match result {
+        Ok(()) => Ok((target_name.to_owned(), world_name)),
+        Err(error) => {
+            log::error!("Unable to copy {datapack:?} into {target:?}: {error}");
+            Err(format!("Unable to add {target_name} to {world_name}: {error}"))
+        },
     }
 }
 

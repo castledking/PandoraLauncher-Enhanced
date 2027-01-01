@@ -10,7 +10,7 @@ use bridge::{
     handle::BackendHandle,
     horizon::{
         Content, FolderRequest, FolderResponse, Installed, Instance, Kind, Project, Request, Response, Server,
-        ServerAction,
+        ServerAction, is_server,
     },
     install::ContentInstall,
     instance::{ContentFolder, InstanceStatus},
@@ -55,7 +55,7 @@ pub struct HorizonState {
     changes: usize,
     refresh_pending: bool,
     pub servers: Vec<Server>,
-    /// The servers in the form instances have, by which they can be looked up as well.
+    /// The servers as what mods go into.
     server_places: Vec<Instance>,
     pub registry: Registry,
     refreshing: bool,
@@ -72,6 +72,9 @@ pub struct HorizonState {
     pub installing: Option<String>,
     /// What Discover starts out looking for.
     pub discover_kind: Kind,
+    /// Held while files are put in an instance. The next lot sees what the last one brought along,
+    /// so two mods don't each bring their own copy of a third.
+    install_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 pub type Answer = Result<Response, String>;
@@ -105,6 +108,7 @@ impl HorizonState {
             seen: Default::default(),
             installing: None,
             discover_kind: Kind::Mod,
+            install_lock: Default::default(),
         }
     }
 
@@ -151,9 +155,9 @@ impl HorizonState {
             this.refreshing = false;
             match answer {
                 Ok(Response::Instances { entries, skyline }) => {
-                    let workspace = &InterfaceConfig::get(cx).workspace;
-                    if workspace.found_skyline != skyline {
+                    if InterfaceConfig::get(cx).workspace.found_skyline != skyline {
                         InterfaceConfig::get_mut(cx).workspace.found_skyline = skyline;
+                        cx.refresh_windows();
                     }
                     this.connection = Connection::Ready;
                     this.instances = entries;
@@ -232,6 +236,10 @@ impl HorizonState {
     }
 
     pub fn load_installed(&mut self, instance: &str, cx: &mut Context<Self>) {
+        // Horizon's browser only knows instances
+        if is_server(instance) {
+            return;
+        }
         let instance = instance.to_owned();
         self.ask(Request::Installed(instance.clone()), cx, move |this, answer, _| {
             if let Ok(Response::Installed(list)) = answer {
@@ -282,11 +290,6 @@ impl HorizonState {
         self.instances.iter().chain(&self.server_places).find(|instance| instance.id == id)
     }
 
-    /// Whether an instance or a server runs Java mods, which only Skyline does.
-    pub fn runs_java_mods(&self, id: &str, cx: &App) -> bool {
-        InterfaceConfig::get(cx).workspace.skyline() && self.instance(id).is_some_and(Instance::plays_skyline)
-    }
-
     /// How long the game has been running, or 0 when it isn't.
     pub fn session_secs(&self, instance: &str) -> u64 {
         let started = self.games.get(instance).and_then(|game| game.get_finished_at());
@@ -301,6 +304,9 @@ impl HorizonState {
 
     /// Whether Horizon can be played: everything else it needs is set up on the way.
     pub fn status(&self, instance: &str) -> InstanceStatus {
+        if let Some(server) = self.servers.iter().find(|server| is_server(instance) && server.id() == instance) {
+            return self.server_status(server);
+        }
         match self.games.get(instance) {
             None => InstanceStatus::NotRunning,
             Some(game) if game.has_requested_cancel() => InstanceStatus::Stopping,
@@ -330,6 +336,11 @@ impl HorizonState {
         self.working.contains_key(&server.dir)
     }
 
+    /// Whether an instance or a server runs Java mods, which only Skyline does.
+    pub fn runs_java_mods(&self, id: &str, cx: &App) -> bool {
+        InterfaceConfig::get(cx).workspace.skyline() && self.instance(id).is_none_or(Instance::plays_skyline)
+    }
+
     /// The instance Quickplay starts: the one being played, or else played last.
     pub fn latest_instance(&self) -> Option<&Instance> {
         self.instances
@@ -345,6 +356,9 @@ impl HorizonState {
     /// The instance Discover installs into: the one picked, or else Horizon's own choice.
     pub fn target(&self, cx: &App) -> Option<&Instance> {
         let picked = InterfaceConfig::get(cx).workspace.horizon_target.as_deref();
+        if let Some(server) = self.server_places.iter().find(|server| Some(server.id.as_str()) == picked) {
+            return Some(server);
+        }
         let choices = || self.instances.iter().filter(|instance| instance.takes_content());
         choices()
             .find(|instance| Some(instance.id.as_str()) == picked)
@@ -373,6 +387,10 @@ impl HorizonState {
                 && instance.can_delete()
                 && self.status(&instance.id) == InstanceStatus::NotRunning
         })
+    }
+
+    pub fn server_places(&self) -> &[Instance] {
+        &self.server_places
     }
 
     pub fn stop_game(&mut self, instance: &str, cx: &mut Context<Self>) {
@@ -642,14 +660,23 @@ pub fn change_installed(
         .detach();
 }
 
-/// Puts files in an instance's folder, showing how it goes.
-pub fn install_files(data: &DataEntities, home: &Path, content: ContentInstall, window: &mut Window, cx: &mut App) {
+/// Puts files in an instance's folder, showing how it goes. The future ends once that's over, with
+/// whether everything went in.
+pub fn install_files(
+    data: &DataEntities,
+    home: &Path,
+    content: ContentInstall,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Task<bool> {
     let modal_action = ModalAction::default();
     generic::show_notification(window, cx, t::instance::content::install::error().into(), modal_action.clone());
     let state = data.horizon.clone();
     let backend = data.backend_handle.clone();
+    let lock = state.read(cx).install_lock.clone();
     let home = home.to_owned();
     cx.spawn(async move |cx| {
+        let _turn = lock.lock().await;
         backend.send(MessageToBackend::InstallContent {
             content,
             modal_action: modal_action.clone(),
@@ -658,8 +685,8 @@ pub fn install_files(data: &DataEntities, home: &Path, content: ContentInstall, 
             cx.background_executor().timer(Duration::from_millis(200)).await;
         }
         state.update(cx, |_, cx| cx.emit(FolderChanged(home)));
+        modal_action.get_error_message().is_none() && !modal_action.has_requested_cancel()
     })
-    .detach();
 }
 
 /// What has a server start, stop or back up, with what it's to be started with.
@@ -694,6 +721,10 @@ pub fn change(
         Request::Install { instance, project, .. } => Some((instance.clone(), project.clone())),
         _ => None,
     };
+    let looked_at = match &request {
+        Request::Install { instance, .. } | Request::RemoveContent { instance, .. } => Some(instance.clone()),
+        _ => None,
+    };
     let answer = data.horizon.update(cx, |state, cx| {
         state.changes += 1;
         if let Some((dir, action)) = &working {
@@ -720,9 +751,14 @@ pub fn change(
                 if let Some((dir, _)) = &working {
                     state.working.remove(dir);
                 }
-                if let Some((instance, _)) = &installing {
+                if installing.is_some() {
                     state.installing = None;
+                }
+                if let Some(instance) = &looked_at {
                     state.load_installed(instance, cx);
+                    if let Some(home) = state.instance(instance).map(|instance| instance.home.clone()) {
+                        cx.emit(FolderChanged(home));
+                    }
                 }
                 state.refresh(cx);
                 cx.notify();
@@ -761,7 +797,7 @@ pub fn review(
     }
 }
 
-/// Asks for something without saying what went wrong.
+/// Asks something without showing that it's going on.
 pub fn send(data: &DataEntities, request: Request, cx: &App) -> impl Future<Output = Answer> + use<> {
     data.horizon.read(cx).send(request, ModalAction::default(), cx)
 }

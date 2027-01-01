@@ -1,5 +1,6 @@
-//! An instance's mods, resource packs or shaders. What comes from Horizon's own registry is switched and
-//! removed by its launcher, and packs put there by hand are files like a Minecraft instance's.
+//! An instance's mods, resource packs, datapacks or shaders. Skyline also has the Java mods in its
+//! `mods` folder and in the folders it sorts them into. What comes from Horizon's own registry is
+//! listed with them, and switched and removed by its launcher.
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     path::{Path, PathBuf},
@@ -8,7 +9,10 @@ use std::{
 };
 
 use bridge::{
-    horizon::{Content, FolderRequest, FolderResponse, GAME_VERSION, Installed, Instance, Kind, Request, Response},
+    horizon::{
+        Content, FolderRequest, FolderResponse, GAME_VERSION, Installed, Instance, Kind, Request, Response, SkylineMods,
+        is_server,
+    },
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
     instance::{
         ContentFolder, ContentSummary, ContentUpdateContext, ContentUpdateStatus, InstanceContentID,
@@ -48,7 +52,11 @@ use crate::{
     },
     interface_config::{InstanceContentSortKey, InterfaceConfig},
     pages::instance::content_subpage::{Changed, ContentType},
+    workspace::DiscoverProvider,
 };
+
+/// The heading of what's from Horizon's own registry.
+const HORIZON: &str = "Horizon";
 
 /// Everything there is to list: what a row shows, and what's behind it.
 #[derive(Default)]
@@ -59,9 +67,14 @@ struct Entries {
 
 impl Entries {
     fn packs(&self) -> impl Iterator<Item = (&InstanceContentSummary, &Arc<Path>)> {
+        self.local().map(|(summary, _, path)| (summary, path))
+    }
+
+    /// The archives Pandora may replace, with the rows that have their loader and version.
+    fn local(&self) -> impl Iterator<Item = (&InstanceContentSummary, &HorizonRow, &Arc<Path>)> {
         self.summaries.iter().filter_map(|summary| {
-            let path = self.rows.get(&summary.filename_hash)?.pack_path(summary)?;
-            Some((summary, path))
+            let row = self.rows.get(&summary.filename_hash)?;
+            Some((summary, row, row.pack_path(summary)?))
         })
     }
 }
@@ -152,9 +165,17 @@ fn entries(
         summary.filename_hash = hasher.finish();
         // Its launcher would lose track of a pack it installed if that got another name
         summary.can_toggle &= registry.is_none();
+        let section = match (&registry, folder) {
+            (Some(_), _) => HORIZON.into(),
+            (None, ContentFolder::Mods) if file.loader == Loader::Vanilla => t::instance::content::label::other().into(),
+            (None, _) => format!("{} {}", file.loader.pretty_name(), file.version).into(),
+        };
         let row = HorizonRow {
             path: Some(file.path.clone()),
             registry,
+            loader: file.loader,
+            version: file.version,
+            section,
         };
         entries.rows.insert(summary.filename_hash, row);
         entries.summaries.push(summary);
@@ -163,14 +184,27 @@ fn entries(
         let Some(summary) = registry_summary(folder, installed, instance.java.is_none(), mods_on) else {
             continue;
         };
-        let row = HorizonRow {
-            path: None,
-            registry: Some(installed.project.clone()),
-        };
-        entries.rows.insert(summary.filename_hash, row);
+        entries.rows.insert(
+            summary.filename_hash,
+            HorizonRow {
+                path: None,
+                registry: Some(installed.project.clone()),
+                loader: Loader::Vanilla,
+                version: Ustr::default(),
+                section: HORIZON.into(),
+            },
+        );
         entries.summaries.push(summary);
     }
     entries
+}
+
+fn add_label(provider: DiscoverProvider) -> SharedString {
+    match provider {
+        DiscoverProvider::Modrinth => t::instance::content::install::from_modrinth().into(),
+        DiscoverProvider::CurseForge => t::instance::content::install::from_curseforge().into(),
+        provider => t::horizon::content::add_from(provider.name()).into(),
+    }
 }
 
 pub struct HorizonContentSubpage {
@@ -184,6 +218,7 @@ pub struct HorizonContentSubpage {
     sort_dropdown: Entity<SelectState<NamedDropdown<InstanceContentSortKey>>>,
     file_drag_over: bool,
     _load_task: Task<()>,
+    _worlds_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -200,7 +235,9 @@ impl HorizonContentSubpage {
             instance: instance.id.as_str().into(),
             home: home.as_path().into(),
             rows: Default::default(),
+            worlds: Default::default(),
             locked: false,
+            sections: Vec::new(),
         };
         let enabled_first = content_type.sort_enabled_first(InterfaceConfig::get(cx));
         let sort_key = content_type.saved_sort_key(cx);
@@ -224,7 +261,7 @@ impl HorizonContentSubpage {
                     page.load(cx);
                 }
             }),
-            // Files are also put in by hand
+            // Files are also put in by hand, and sorted by the game
             cx.observe_window_activation(window, |page, window, cx| {
                 if window.is_window_active() {
                     page.load(cx);
@@ -242,25 +279,60 @@ impl HorizonContentSubpage {
             sort_dropdown,
             file_drag_over: false,
             _load_task: Task::ready(()),
+            _worlds_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
         page.load(cx);
         page
     }
 
+    /// Whether these are datapacks to add to worlds. A server's are its world's already.
+    fn is_library(&self) -> bool {
+        self.folder() == ContentFolder::Datapacks && !is_server(&self.instance.id)
+    }
+
+    /// Finds the worlds datapacks can be added to.
+    fn load_worlds(&mut self, cx: &mut Context<Self>) {
+        if !self.is_library() {
+            return;
+        }
+        let home: Arc<Path> = self.instance.home.as_path().into();
+        let answer = ask_folder(&self.data.backend_handle, home.clone(), FolderRequest::Worlds);
+        self._worlds_task = cx.spawn(async move |page, cx| {
+            let Ok(FolderResponse::Worlds(worlds)) = answer.await else {
+                return;
+            };
+            let saves = home.join("saves");
+            let worlds = worlds.iter().map(|world| (world.title.clone(), world.path(&saves).into())).collect();
+            _ = page.update(cx, |page, cx| {
+                page.list.update(cx, |list, _| {
+                    if let Some(horizon) = list.delegate_mut().horizon_mut() {
+                        horizon.worlds = worlds;
+                    }
+                });
+            });
+        });
+    }
+
     /// What's on screen stays there meanwhile.
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.load_worlds(cx);
         let folder = self.folder();
         let home: Arc<Path> = self.instance.home.as_path().into();
         let backend = self.data.backend_handle.clone();
         let files = ask_folder(&backend, home.clone(), FolderRequest::Content(folder));
         // Horizon goes online for this, which takes a second or more
-        let installed = horizon::send(&self.data, Request::Installed(self.instance.id.clone()), cx);
+        // It only knows what it put in instances, not in servers
+        let installed = (!is_server(&self.instance.id))
+            .then(|| horizon::send(&self.data, Request::Installed(self.instance.id.clone()), cx));
         let generation = self.data.horizon.read(cx).generation();
         self._load_task = cx.spawn(async move |page, cx| {
             let files = files.await;
             _ = page.update(cx, |page, cx| page.show_known(&files, generation, cx));
-            let installed = installed.await;
+            let installed = match installed {
+                Some(installed) => installed.await,
+                None => Ok(Response::Installed(Vec::new())),
+            };
             let Ok(packs) = page.update(cx, |page, cx| {
                 if generation != page.data.horizon.read(cx).generation() {
                     return Vec::new();
@@ -272,9 +344,12 @@ impl HorizonContentSubpage {
                     return Vec::new();
                 }
                 page.entries
-                    .packs()
-                    .map(|(summary, path)| Content {
+                    .local()
+                    .map(|(summary, row, path)| Content {
                         path: path.clone(),
+                        sorted: None,
+                        loader: row.loader,
+                        version: row.version,
                         summary: summary.clone(),
                     })
                     .collect()
@@ -355,11 +430,20 @@ impl HorizonContentSubpage {
         let sort_key = self.content_type.saved_sort_key(cx);
         let locked = self.running(cx);
         let entries = &self.entries;
+        // Only mods are for a loader and version. The newest come first, and what's in none last
+        let mut sections: Vec<SharedString> = Vec::new();
+        if self.folder() == ContentFolder::Mods {
+            let known = std::iter::once(HORIZON.into())
+                .chain(SkylineMods::ALL.into_iter().map(|mods| mods.name().into()))
+                .chain(std::iter::once(t::instance::content::label::other().into()));
+            sections.extend(known.filter(|name| entries.rows.values().any(|row| row.section == *name)));
+        }
         self.list.update(cx, |list, cx| {
             let list = list.delegate_mut();
             if let Some(horizon) = list.horizon_mut() {
                 horizon.rows = entries.rows.clone();
                 horizon.locked = locked;
+                horizon.sections = sections;
             }
             list.set_sort_options(sort_key, enabled_first);
             list.set_content(&entries.summaries, cx);
@@ -372,13 +456,14 @@ impl HorizonContentSubpage {
         match self.folder() {
             ContentFolder::ResourcePacks => Kind::Resource,
             ContentFolder::Shaders => Kind::Shader,
+            ContentFolder::Datapacks => Kind::Datapack,
             _ => Kind::Mod,
         }
     }
 
-    /// Packs are files. Mods only come from Horizon's registry.
-    fn takes_files(&self) -> bool {
-        self.folder() != ContentFolder::Mods
+    /// Java mods are files to Skyline alone. Packs are to any Horizon.
+    fn takes_files(&self, cx: &App) -> bool {
+        self.folder() != ContentFolder::Mods || self.data.horizon.read(cx).runs_java_mods(&self.instance.id, cx)
     }
 
     fn running(&self, cx: &App) -> bool {
@@ -391,8 +476,14 @@ impl HorizonContentSubpage {
             window.push_notification((NotificationType::Warning, message), cx);
             return;
         }
-        let fits =
-            |path: &&PathBuf| path.is_file() && path.extension().is_some_and(|found| found.eq_ignore_ascii_case("zip"));
+        let extension = if self.folder() == ContentFolder::Mods {
+            "jar"
+        } else {
+            "zip"
+        };
+        let fits = |path: &&PathBuf| {
+            path.is_file() && path.extension().is_some_and(|found| found.eq_ignore_ascii_case(extension))
+        };
         let files: Vec<_> = paths
             .iter()
             .filter(fits)
@@ -408,7 +499,7 @@ impl HorizonContentSubpage {
             })
             .collect();
         if files.len() < paths.len() {
-            let message = SharedString::from(t::horizon::content::wrong_files("zip"));
+            let message = SharedString::from(t::horizon::content::wrong_files(extension));
             window.push_notification((NotificationType::Warning, message), cx);
         }
         if files.is_empty() {
@@ -420,7 +511,7 @@ impl HorizonContentSubpage {
             minecraft_version: Ustr::from(GAME_VERSION),
             files: files.into(),
         };
-        horizon::install_files(&self.data, &self.instance.home, content, window, cx);
+        horizon::install_files(&self.data, &self.instance.home, content, window, cx).detach();
     }
 
     fn add_from_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -438,43 +529,75 @@ impl HorizonContentSubpage {
         .detach();
     }
 
-    fn browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        super::discover_for(&self.data, &self.instance.id, self.kind(), window, cx);
+    fn browse(&mut self, provider: DiscoverProvider, window: &mut Window, cx: &mut Context<Self>) {
+        super::discover_for(&self.data, &self.instance, self.kind(), provider, window, cx);
     }
 
-    fn add_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let label = SharedString::from(t::horizon::content::add_from(schema::game::GameId::Horizon.name()));
-        let from_registry = self.instance.takes_content();
-        let button = Button::new("horizon-add").compact();
-        let button = if from_registry {
-            button
-                .label(label.clone())
-                .on_click(cx.listener(|page, _, window, cx| page.browse(window, cx)))
+    fn add_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let skyline = self.data.horizon.read(cx).runs_java_mods(&self.instance.id, cx);
+        // Horizon's own registry has no datapacks
+        let datapacks = self.folder() == ContentFolder::Datapacks;
+        let from_sites = self.instance.takes_content() && (skyline || !datapacks);
+        // Its launcher only installs into instances
+        let from_horizon = from_sites && !datapacks && !is_server(&self.instance.id);
+        let files = self.takes_files(cx);
+        if !from_sites && !files {
+            return None;
+        }
+        let page = cx.entity();
+        let button = if from_sites {
+            let provider = InterfaceConfig::get(cx).workspace.provider(schema::game::GameId::Horizon);
+            let provider = match provider {
+                _ if !skyline => DiscoverProvider::Horizon,
+                DiscoverProvider::Horizon if !from_horizon => DiscoverProvider::Modrinth,
+                provider => provider,
+            };
+            Button::new("horizon-add")
+                .label(add_label(provider))
+                .on_click(cx.listener(move |page, _, window, cx| page.browse(provider, window, cx)))
         } else {
-            button
+            Button::new("horizon-add")
                 .label(t::instance::content::install::from_file())
                 .on_click(cx.listener(|page, _, window, cx| page.add_from_file(window, cx)))
         };
-        match (from_registry, self.takes_files()) {
-            (false, false) => return None,
-            (true, true) => {},
-            _ => return Some(button.success().small().into_any_element()),
-        }
-        let page = cx.entity();
-        let menu = DropdownButton::new("horizon-add-menu").success().small().button(button);
-        let menu = menu.dropdown_menu(move |menu, window, _| {
-            let browse = window.listener_for(&page, |page: &mut Self, _, window, cx| page.browse(window, cx));
-            let from_file = window.listener_for(&page, |page: &mut Self, _, window, cx| page.add_from_file(window, cx));
-            menu.item(PopupMenuItem::new(label.clone()).on_click(browse))
-                .item(PopupMenuItem::new(t::instance::content::install::from_file()).on_click(from_file))
-        });
-        Some(menu.into_any_element())
+        Some(
+            DropdownButton::new("horizon-add-menu")
+                .success()
+                .small()
+                .button(button.compact())
+                .dropdown_menu(move |mut menu, window, _| {
+                    let providers = DiscoverProvider::for_game(schema::game::GameId::Horizon).iter().copied();
+                    let offered = |provider: &DiscoverProvider| {
+                        if *provider == DiscoverProvider::Horizon {
+                            from_horizon
+                        } else {
+                            from_sites && skyline
+                        }
+                    };
+                    for provider in providers.filter(offered) {
+                        menu = menu.item(PopupMenuItem::new(add_label(provider)).on_click(window.listener_for(
+                            &page,
+                            move |page, _, window, cx| {
+                                page.browse(provider, window, cx);
+                            },
+                        )));
+                    }
+                    menu.when(files, |menu| {
+                        menu.item(PopupMenuItem::new(t::instance::content::install::from_file()).on_click(
+                            window.listener_for(&page, |page, _, window, cx| {
+                                page.add_from_file(window, cx);
+                            }),
+                        ))
+                    })
+                }),
+        )
     }
 
     fn check_updates(&self, window: &mut Window, cx: &mut App) {
         let modal_action = ModalAction::default();
-        let summaries = self.entries.packs().map(|(item, _)| item.content_summary.clone()).collect();
-        let request = FolderRequest::CheckUpdates(summaries);
+        let content = self.entries.local();
+        let content = content.map(|(item, row, _)| (item.content_summary.clone(), row.loader, row.version));
+        let request = FolderRequest::CheckUpdates(content.collect());
         horizon::work_in_folder(&self.data, &self.instance.home, request, modal_action.clone(), cx);
         let title = t::instance::content::update::check::title().into();
         let error = t::instance::content::update::check::error().into();
@@ -485,6 +608,7 @@ impl HorizonContentSubpage {
         match self.folder() {
             ContentFolder::ResourcePacks => t::instance::content::update_all_resourcepacks(count),
             ContentFolder::Shaders => t::instance::content::update_all_shaders(count),
+            ContentFolder::Datapacks => t::instance::content::update_all_datapacks(count),
             _ => t::instance::content::update_all_mods(count),
         }
     }
@@ -601,7 +725,7 @@ impl Render for HorizonContentSubpage {
                     });
                 }
             })
-            .when(self.takes_files(), |area| {
+            .when(self.takes_files(cx), |area| {
                 area.on_drag_move(cx.listener(|page, event: &DragMoveEvent<ExternalPaths>, window, cx| {
                     let over = event.bounds.contains(&event.event.position);
                     crate::component::file_drop::set_over_content(over, window, cx);
@@ -621,6 +745,13 @@ impl Render for HorizonContentSubpage {
                 area.child(crate::component::file_drop::drop_overlay("horizon-content-drop", hint, cx))
             });
 
+        let hint = (self.folder() == ContentFolder::Datapacks).then(|| {
+            if self.is_library() {
+                t::instance::content::datapacks::hint()
+            } else {
+                t::instance::content::datapacks::server_hint()
+            }
+        });
         v_flex()
             .p_4()
             .size_full()
@@ -630,13 +761,17 @@ impl Render for HorizonContentSubpage {
                     .clone()
                     .map(|error| div().ml_1().mb_2().text_sm().text_color(theme.danger).child(error)),
             )
+            .children(
+                hint.and_then(|hint| crate::explained(hint, cx))
+                    .map(|hint| div().ml_1().mb_2().text_sm().text_color(theme.muted_foreground).child(hint)),
+            )
             .child(area)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Content, ContentFolder, Installed, Instance, entries, registry_summary};
+    use super::{Content, ContentFolder, Installed, Instance, Loader, entries, registry_summary};
 
     #[test]
     fn horizon_pack_actions_distinguish_disabled_files_and_registry_ownership() {
@@ -650,6 +785,9 @@ mod tests {
         let mut summary = registry_summary(folder, &pack, false, &[]).unwrap();
         summary.can_toggle = true;
         let files = ["pack.zip", "pack.zip.disabled"].map(|name| Content {
+            sorted: None,
+            loader: Loader::Vanilla,
+            version: Default::default(),
             path: instance.home.join("resourcepacks").join(name).into(),
             summary: summary.clone(),
         });
@@ -679,6 +817,9 @@ mod tests {
                 std::sync::Arc::make_mut(&mut summary.content_summary).hash = [1; 20];
             }
             Content {
+                sorted: None,
+                loader: Loader::Vanilla,
+                version: Default::default(),
                 path: instance.home.join("resourcepacks").join(name).into(),
                 summary,
             }
@@ -700,6 +841,9 @@ mod tests {
         summary.can_toggle = true;
         std::sync::Arc::make_mut(&mut summary.content_summary).hash = [7; 20];
         let file = Content {
+            sorted: None,
+            loader: Loader::Vanilla,
+            version: Default::default(),
             path: instance.home.join(&pack.file).into(),
             summary,
         };
@@ -710,6 +854,8 @@ mod tests {
             home: instance.home.into(),
             rows: entries.rows,
             locked: false,
+            sections: Vec::new(),
+            worlds: Vec::new(),
         };
         assert!(files.validate_pack(&entries.summaries, key, &[7; 20]).is_ok());
         assert!(files.validate_pack(&entries.summaries, key, &[8; 20]).is_err());
@@ -733,6 +879,9 @@ mod tests {
             summary.can_toggle = true;
             std::sync::Arc::make_mut(&mut summary.content_summary).hash = [hash; 20];
             Content {
+                sorted: None,
+                loader: Loader::Vanilla,
+                version: Default::default(),
                 path: instance.home.join("resourcepacks").join(name).into(),
                 summary,
             }

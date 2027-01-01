@@ -8,17 +8,21 @@ use schema::{
     content::ContentSource,
     content_label::ContentLabelEdit,
     instance::{InstanceJvmFlagsConfiguration, InstanceMemoryConfiguration},
+    loader::Loader,
     server::ServerProperty,
 };
 use serde::{Deserialize, Serialize};
+use ustr::Ustr;
 use uuid::Uuid;
 
 use crate::{
     instance::{
-        ContentFolder, ContentSummary, InstanceContentSummary, InstanceScreenshotSummary, InstanceServerSummary,
-        InstanceStatus, InstanceWorldSummary,
+        ContentFolder, ContentSummary, InstanceContentSummary, InstancePath, InstanceScreenshotSummary,
+        InstanceServerSummary, InstanceStatus, InstanceWorldSummary,
     },
     message::QuickPlayLaunch,
+    safe_path::SafePath,
+    server_sync::SyncableMod,
 };
 
 /// Minecraft compatibility used for Horizon pack versions and server queries.
@@ -51,7 +55,7 @@ pub struct PlayOptions {
     pub sandbox: bool,
     /// Keep the sandboxed game off the network.
     pub no_network: bool,
-    /// For the JVMs Skyline runs Java mods in. What's turned on goes in the environment.
+    /// For the JVMs that run Java mods. What's turned on goes in the environment.
     pub memory: Option<InstanceMemoryConfiguration>,
     pub jvm_flags: Option<InstanceJvmFlagsConfiguration>,
 }
@@ -64,6 +68,8 @@ pub struct ServerOptions {
     pub environment: String,
     pub memory: Option<InstanceMemoryConfiguration>,
     pub jvm_flags: Option<InstanceJvmFlagsConfiguration>,
+    /// The instance its mods were last synced with, by its ID.
+    pub linked_instance: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -185,9 +191,12 @@ pub enum Kind {
     Resource,
     Shader,
     Modpack,
+    /// Not in Horizon's registry, but on the sites Minecraft's come from.
+    Datapack,
 }
 
 impl Kind {
+    /// What the registry has.
     pub const ALL: [Self; 4] = [Self::Mod, Self::Resource, Self::Shader, Self::Modpack];
 }
 
@@ -399,11 +408,103 @@ pub enum Response {
     Done,
 }
 
+/// A loader and Minecraft version whose Java mods Skyline runs. It sorts the jars it finds in an
+/// instance's `mods` folder into a folder for each when the game starts.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkylineMods {
+    #[default]
+    NeoForge121,
+    Fabric121,
+    Forge120,
+    Fabric120,
+    Forge1710,
+}
+
+impl SkylineMods {
+    pub const ALL: [Self; 5] = [
+        Self::NeoForge121,
+        Self::Fabric121,
+        Self::Forge120,
+        Self::Fabric120,
+        Self::Forge1710,
+    ];
+
+    pub fn loader(self) -> Loader {
+        match self {
+            Self::NeoForge121 => Loader::NeoForge,
+            Self::Fabric121 | Self::Fabric120 => Loader::Fabric,
+            Self::Forge120 | Self::Forge1710 => Loader::Forge,
+        }
+    }
+
+    pub fn version(self) -> &'static str {
+        match self {
+            Self::NeoForge121 | Self::Fabric121 => "1.21.1",
+            Self::Forge120 | Self::Fabric120 => "1.20.1",
+            Self::Forge1710 => "1.7.10",
+        }
+    }
+
+    pub fn name(self) -> String {
+        format!("{} {}", self.loader().pretty_name(), self.version())
+    }
+
+    /// Where Skyline keeps the mods of this kind.
+    pub fn folder(self) -> &'static str {
+        match self {
+            Self::NeoForge121 => "mods-java-neoforge-1.21.1",
+            Self::Fabric121 => "mods-java-fabric-1.21.1",
+            Self::Forge120 => "mods-java-forge-1.20.1",
+            Self::Fabric120 => "mods-java-1.20.1",
+            Self::Forge1710 => "mods-java-1.7.10",
+        }
+    }
+}
+
+/// The folders of Java mods that haven't been sorted yet. The second is used when `mods` already
+/// has something else in it.
+pub const UNSORTED_MODS: [&str; 2] = ["mods", "mods-unsorted"];
+
 /// A file in one of an instance's content folders.
 #[derive(Clone, Debug)]
 pub struct Content {
     pub path: Arc<Path>,
+    /// The loader and version Skyline has sorted it under.
+    pub sorted: Option<SkylineMods>,
+    /// The loader and Minecraft version its updates are looked for.
+    pub loader: Loader,
+    pub version: Ustr,
     pub summary: InstanceContentSummary,
+}
+
+impl Content {
+    /// Where it is from the instance's folder, which says more than its content folder does.
+    pub fn instance_path(&self, home: &Path) -> Option<InstancePath> {
+        let relative = self.path.strip_prefix(home).ok()?;
+        SafePath::from_std_path(relative).map(InstancePath::InDotMinecraft)
+    }
+
+    /// Whether it's a mod for this loader and version. One that hasn't been sorted yet goes by its
+    /// own loader, and by the version in its file name when there is one.
+    pub fn is_for(&self, loader: Loader, version: &str) -> bool {
+        if let Some(sorted) = self.sorted {
+            return sorted.loader() == loader && sorted.version() == version;
+        }
+        let made_for = self.summary.content_summary.extra.mod_loader();
+        made_for.is_none_or(|made_for| made_for == loader) && !names_another_version(&self.summary.filename, version)
+    }
+}
+
+/// Whether a file name such as `create-1.20.1-6.0.jar` has a version Skyline runs, but not this one.
+fn names_another_version(filename: &str, version: &str) -> bool {
+    let release = |version: &'static str| version.rsplit_once('.').map_or(version, |(release, _)| release);
+    let named: Vec<_> = SkylineMods::ALL
+        .into_iter()
+        .map(|mods| mods.version())
+        .filter(|version| filename.contains(release(version)))
+        .collect();
+    !named.is_empty() && !named.contains(&version)
 }
 
 /// What Pandora reads and changes in an instance's folder itself.
@@ -420,7 +521,8 @@ pub enum FolderRequest {
     Content(ContentFolder),
     /// Finds out which projects the files are from, for their icons and updates.
     Identify(Vec<Content>),
-    CheckUpdates(Vec<Arc<ContentSummary>>),
+    /// Each with the loader and version it's for.
+    CheckUpdates(Vec<(Arc<ContentSummary>, Loader, Ustr)>),
     /// Installs the newer versions that were found.
     Update {
         folder: ContentFolder,
@@ -436,14 +538,28 @@ pub enum FolderRequest {
         enabled: bool,
     },
     DeleteContent(Vec<Arc<Path>>),
+    /// Puts files in a category or gives them a colour in the list.
     SetLabel {
         folder: ContentFolder,
         paths: Vec<Arc<Path>>,
         edit: ContentLabelEdit,
     },
+    /// Copies datapacks from the instance's `datapacks` folder into one of its worlds.
+    AddToWorld {
+        datapacks: Vec<Arc<Path>>,
+        world: Arc<Path>,
+    },
     /// Whether Minecraft's EULA has been agreed to for a server, which it needs to start.
     Eula,
     AcceptEula(bool),
+    /// What a server's mods need in order to match an instance's.
+    PlanSync {
+        instance: Arc<Path>,
+    },
+    Sync {
+        instance: Arc<Path>,
+        mods: Arc<[SyncableMod]>,
+    },
 }
 
 pub enum FolderResponse {
@@ -452,11 +568,12 @@ pub enum FolderResponse {
     Screenshots(Arc<[InstanceScreenshotSummary]>),
     Content {
         files: Arc<[Content]>,
-        /// The IDs of the mods that are on.
+        /// The IDs of Horizon's own mods that are on.
         mods_on: Arc<[String]>,
     },
-    /// Whether there's anything new to show.
+    /// Whether looking the files up found anything new.
     Identified(bool),
     Eula(bool),
+    SyncPlan(Arc<[SyncableMod]>),
     Done,
 }

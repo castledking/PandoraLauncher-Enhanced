@@ -1051,12 +1051,6 @@ impl HorizonList {
         }));
         columns.extend([
             list_order::controls_column(cx),
-            // Keep actions visible while scrolling through the metadata.
-            column("menu", "", layout.menu_width())
-                .fixed_left()
-                .resizable(false)
-                .selectable(false)
-                .p_0(),
             column("name", t::instance::name(), 220.).sortable(),
         ]);
         match kind {
@@ -1069,6 +1063,7 @@ impl HorizonList {
                 column("folder", t::horizon::folder(), 320.).sortable(),
             ]),
         }
+        columns.push(column("menu", "", layout.menu_width()).resizable(false));
         list_order::apply_widths(&mut columns, InterfaceConfig::get(cx).column_widths.get(Self::widths_key(kind)));
         columns
     }

@@ -151,7 +151,7 @@ impl HorizonServerPage {
                     .items_center()
                     .justify_center()
                     .child(
-                        super::icon::own_icon(&server.dir.to_string_lossy(), &server.dir, px(24.), cx)
+                        super::icon::own_icon(&server.id(), &server.dir, px(24.), cx)
                             .unwrap_or_else(|| crate::ui::game_icon_at(schema::game::GameId::Horizon, px(24.))),
                     ),
             )
@@ -255,6 +255,8 @@ struct ServerSettings {
     auto_restart: Option<bool>,
     /// Whether its EULA has been agreed to, once that's known.
     eula: Option<bool>,
+    saving_eula: bool,
+    saving_restart: bool,
 }
 
 impl ServerSettings {
@@ -288,7 +290,7 @@ impl ServerSettings {
         .detach();
         let settings = data.horizon.read(cx).server_settings(server.dir.clone(), cx);
         cx.spawn(async move |page, cx| {
-            let settings = settings.await;
+            let Ok(settings) = settings.await else { return };
             let restart = settings.iter().find(|setting| &*setting.key == RESTART_ON_CRASH);
             let restart = restart.map(|setting| &*setting.value == "true");
             _ = page.update(cx, |page: &mut Self, cx| {
@@ -303,11 +305,16 @@ impl ServerSettings {
             runtime,
             auto_restart: None,
             eula: None,
+            saving_eula: false,
+            saving_restart: false,
         }
     }
 
     fn set_auto_restart(&mut self, restart: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.auto_restart = Some(restart);
+        if self.saving_restart {
+            return;
+        }
+        self.saving_restart = true;
         let request = Request::SetServerSettings {
             dir: self.server.dir.clone(),
             settings: vec![ServerProperty {
@@ -315,8 +322,44 @@ impl ServerSettings {
                 value: restart.to_string().into(),
             }],
         };
-        horizon::change(&self.data, request, t::horizon::change_error(), false, window, cx, |_, _, _| {});
+        let answer = horizon::send(&self.data, request, cx);
+        cx.spawn_in(window, async move |page, cx| {
+            let result = answer.await;
+            _ = page.update_in(cx, |page, window, cx| {
+                page.saving_restart = false;
+                match result {
+                    Ok(_) => page.auto_restart = Some(restart),
+                    Err(error) => horizon::show_error(&error, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
+    }
+
+    fn set_eula(&mut self, accepted: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving_eula {
+            return;
+        }
+        self.saving_eula = true;
+        let answer = ask_folder(
+            &self.data.backend_handle,
+            self.server.dir.as_path().into(),
+            FolderRequest::AcceptEula(accepted),
+        );
+        cx.spawn_in(window, async move |page, cx| {
+            let result = answer.await;
+            _ = page.update_in(cx, |page, window, cx| {
+                page.saving_eula = false;
+                match result {
+                    Ok(_) => page.eula = Some(accepted),
+                    Err(error) => horizon::show_error(&error, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -324,8 +367,7 @@ impl Render for ServerSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let state = self.data.horizon.read(cx);
-        let stopped = state.server_status(&self.server) == InstanceStatus::NotRunning;
-        let working = state.working_on(&self.server);
+        let can_forget = state.can_forget_server(&self.server.dir);
 
         let behaviour = self.auto_restart.map(|restart| {
             card(
@@ -349,7 +391,7 @@ impl Render for ServerSettings {
                                 cx,
                             )),
                     )
-                    .child(Switch::new("auto-restart").checked(restart).on_click(
+                    .child(Switch::new("auto-restart").disabled(self.saving_restart).checked(restart).on_click(
                         cx.listener(|page, value: &bool, window, cx| page.set_auto_restart(*value, window, cx)),
                     )),
             )
@@ -357,9 +399,7 @@ impl Render for ServerSettings {
 
         let eula = self.eula.map(|accepted| {
             let accept = cx.listener(|page, value: &bool, window, cx| {
-                page.eula = Some(*value);
-                horizon::change_folder(&page.data, &page.server.dir, FolderRequest::AcceptEula(*value), window, cx);
-                cx.notify();
+                page.set_eula(*value, window, cx);
             });
             eula_card(accepted, accept, cx)
         });
@@ -388,7 +428,7 @@ impl Render for ServerSettings {
                             .small()
                             .icon(PandoraIcon::Trash2)
                             .label(t::horizon::servers::forget())
-                            .disabled(working || !stopped)
+                            .disabled(!can_forget)
                             .on_click(move |_, window, cx| open_remove_dialog(&item, &data, window, cx)),
                     ),
             );

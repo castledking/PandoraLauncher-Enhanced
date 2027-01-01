@@ -204,12 +204,12 @@ impl HorizonState {
         &self,
         dir: PathBuf,
         cx: &App,
-    ) -> impl Future<Output = Vec<schema::server::ServerProperty>> + use<> {
+    ) -> impl Future<Output = Result<Vec<schema::server::ServerProperty>, String>> + use<> {
         let answer = self.send(Request::ServerSettings(dir), ModalAction::default(), cx);
         async move {
-            match answer.await {
-                Ok(Response::ServerSettings(settings)) => settings,
-                _ => Vec::new(),
+            match answer.await? {
+                Response::ServerSettings(settings) => Ok(settings),
+                _ => Err(t::horizon::interrupted().into()),
             }
         }
     }
@@ -315,6 +315,15 @@ impl HorizonState {
             Some(ServerAction::Stop) => InstanceStatus::Stopping,
             Some(ServerAction::Backup) | None => server.status(),
         }
+    }
+
+    /// Settings and confirmation dialogs can outlive the server snapshot they opened with.
+    pub fn can_forget_server(&self, dir: &Path) -> bool {
+        !self.working.contains_key(dir)
+            && self
+                .servers
+                .iter()
+                .any(|server| server.dir == dir && server.status() == InstanceStatus::NotRunning)
     }
 
     pub fn working_on(&self, server: &Server) -> bool {
@@ -781,6 +790,27 @@ mod tests {
         let mut state = HorizonState::new(bridge::handle::create_pair().1);
         state.instances = serde_json::from_value::<Vec<Instance>>(instances).unwrap();
         state
+    }
+
+    #[test]
+    fn forgetting_a_server_requires_a_current_idle_entry() {
+        use bridge::horizon::{Server, ServerAction};
+        let mut launcher = state(serde_json::json!([]));
+        let server: Server = serde_json::from_value(serde_json::json!({
+            "name":"Town", "dir":"servers/town", "phase":"stopped"
+        }))
+        .unwrap();
+        let dir = server.dir.clone();
+        assert!(!launcher.can_forget_server(&dir));
+        launcher.servers.push(server);
+        assert!(launcher.can_forget_server(&dir));
+        launcher.working.insert(dir.clone(), ServerAction::Backup);
+        assert!(!launcher.can_forget_server(&dir));
+        launcher.working.clear();
+        for phase in ["starting", "running", "stopping", "restarting"] {
+            launcher.servers[0].phase = phase.into();
+            assert!(!launcher.can_forget_server(&dir));
+        }
     }
 
     #[test]

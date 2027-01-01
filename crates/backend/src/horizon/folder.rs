@@ -166,6 +166,13 @@ fn delete(path: &Path) -> Result<(), String> {
     result.map_err(|error| format!("{}: {error}", path.display()))
 }
 
+fn set_server_eula(home: &Path, accepted: bool) -> Result<(), String> {
+    if !home.is_dir() {
+        return Err("The server folder is no longer available.".into());
+    }
+    crate::server::set_eula(home, accepted).map_err(|error| error.to_string())
+}
+
 fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> Result<FolderResponse, String> {
     let servers: PathBuf = home.join("servers.dat");
     Ok(match request {
@@ -210,13 +217,8 @@ fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> 
             FolderResponse::Done
         },
         FolderRequest::Eula => FolderResponse::Eula(crate::server::eula_accepted(home)),
-        FolderRequest::AcceptEula(true) => {
-            crate::server::write_eula(home);
-            FolderResponse::Done
-        },
-        FolderRequest::AcceptEula(false) => {
-            crate::fs::write_safe(&home.join("eula.txt"), b"# https://aka.ms/MinecraftEULA\neula=false\n")
-                .map_err(|error| error.to_string())?;
+        FolderRequest::AcceptEula(accepted) => {
+            set_server_eula(home, accepted)?;
             FolderResponse::Done
         },
         FolderRequest::SetEnabled { paths, enabled } => {
@@ -305,6 +307,22 @@ mod tests {
     use super::*;
     use bridge::instance::UNKNOWN_CONTENT_SUMMARY;
     use std::fs;
+
+    #[test]
+    fn eula_changes_require_an_existing_folder_and_report_write_errors() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        assert!(set_server_eula(&dir, true).is_err());
+        assert!(!dir.exists());
+        fs::create_dir(&dir).unwrap();
+        set_server_eula(&dir, true).unwrap();
+        assert!(crate::server::eula_accepted(&dir));
+        set_server_eula(&dir, false).unwrap();
+        assert!(!crate::server::eula_accepted(&dir));
+        fs::remove_file(dir.join("eula.txt")).unwrap();
+        fs::create_dir(dir.join("eula.txt")).unwrap();
+        assert!(set_server_eula(&dir, true).is_err());
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn updating_a_pack_does_not_overwrite_a_neighbour_or_recreate_a_missing_pack() {

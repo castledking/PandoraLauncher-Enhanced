@@ -314,6 +314,26 @@ async fn created(horizon: &Horizon, output: &[u8]) -> Response {
     Response::Created { id, home }
 }
 
+/// An unfinished edit in launch settings must never prevent stopping or backing up a server.
+fn launch_environment(request: &Request) -> Result<Vec<(String, String)>, String> {
+    match request {
+        Request::Manage {
+            dir,
+            action: ServerAction::Start | ServerAction::Restart,
+            arguments,
+            environment,
+        } => {
+            // Horizon handles first-time setup. If consent was withdrawn, don't stop a live
+            // server for a restart that cannot succeed.
+            if dir.join("eula.txt").exists() && !crate::server::eula_accepted(dir) {
+                return Err("Accept the Minecraft EULA in the server settings before starting it.".into());
+            }
+            options::server_environment(environment, arguments)
+        },
+        _ => Ok(Vec::new()),
+    }
+}
+
 async fn respond(
     chosen: Option<std::path::PathBuf>,
     request: Request,
@@ -325,12 +345,7 @@ async fn respond(
         return Ok(Response::Registry(registry::get(&context.client).await?));
     }
 
-    let env = match &request {
-        Request::Manage {
-            arguments, environment, ..
-        } => options::server_environment(environment, arguments)?,
-        _ => Vec::new(),
-    };
+    let env = launch_environment(&request)?;
     let horizon = Horizon {
         env,
         path: find::launcher(chosen)?,
@@ -418,8 +433,13 @@ async fn respond(
         Request::Versions => return Ok(Response::Versions(versions(&horizon, &arguments).await)),
         Request::Servers => {
             let mut servers: Vec<bridge::horizon::Server> = parse(&horizon.query(&arguments).await?)?;
-            let version = skyline::server_version();
-            servers.iter_mut().for_each(|server| server.version = version.clone());
+            if skyline::is_skyline(&horizon.path)
+                && let Some(version) = skyline::server_version()
+            {
+                for server in &mut servers {
+                    server.version.get_or_insert_with(|| version.clone());
+                }
+            }
             return Ok(Response::Servers(servers));
         },
         Request::Installed(_) => {
@@ -564,6 +584,65 @@ mod tests {
         assert_eq!(list[0].id, "horizon");
         assert_eq!((list[0].played_secs, list[0].last_played_ms), (90, Some(5)));
         assert!(instances(b"{}").is_err());
+    }
+
+    #[test]
+    fn launch_errors_do_not_block_stop_or_backup() {
+        let request = |action| Request::Manage {
+            dir: std::env::temp_dir().join(uuid::Uuid::new_v4().to_string()),
+            action,
+            arguments: "unfinished '".into(),
+            environment: "INVALID".into(),
+        };
+        for action in [ServerAction::Start, ServerAction::Restart] {
+            assert!(launch_environment(&request(action)).is_err());
+        }
+        for action in [ServerAction::Stop, ServerAction::Backup] {
+            assert!(launch_environment(&request(action)).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_declined_eula_prevents_restarting_but_allows_stopping() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir(&dir).unwrap();
+        let request = |action| Request::Manage {
+            dir: dir.clone(),
+            action,
+            arguments: "--name 'two words'".into(),
+            environment: String::new(),
+        };
+        crate::server::set_eula(&dir, false).unwrap();
+        assert!(launch_environment(&request(ServerAction::Restart)).is_err());
+        assert!(launch_environment(&request(ServerAction::Start)).is_err());
+        assert!(launch_environment(&request(ServerAction::Stop)).is_ok());
+        crate::server::set_eula(&dir, true).unwrap();
+        assert_eq!(
+            launch_environment(&request(ServerAction::Start)).unwrap(),
+            vec![("HORIZON_SERVER_ARGS".into(), "--name\ntwo words".into())]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn server_config_keeps_scalars_and_preserves_spaces_in_values() {
+        let settings = server_settings(
+            serde_json::from_value(serde_json::json!({
+                "server": {"motd":"A private world","port":25565,"players":["one"]},
+                "engine": {"restart_on_crash":false},
+                "internal": {"state":"hidden"}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(settings.len(), 3);
+        let args = args(&Request::SetServerSettings {
+            dir: std::env::temp_dir(),
+            settings,
+        })
+        .unwrap();
+        assert!(args.iter().any(|s| s == "server.motd=A private world"));
+        assert!(args.iter().any(|s| s == "server.port=25565"));
+        assert!(args.iter().any(|s| s == "engine.restart_on_crash=false"));
     }
 
     #[test]

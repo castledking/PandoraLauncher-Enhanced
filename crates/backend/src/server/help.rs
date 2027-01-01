@@ -9,6 +9,7 @@ use std::{
 };
 
 use bridge::{
+    horizon::GAME_VERSION,
     instance::InstanceID,
     message::{LogSource, ServerNames},
 };
@@ -21,7 +22,6 @@ use crate::BackendState;
 const QUIET: Duration = Duration::from_millis(150);
 /// How long a server gets to answer at all.
 const ANSWER: Duration = Duration::from_secs(2);
-const HORIZON_VERSION: &str = "26.3";
 
 /// An answer being waited for, whose lines are kept off the console.
 pub(crate) struct Asking {
@@ -118,7 +118,7 @@ impl BackendState {
                 let version = instance.configuration.get_ref().minecraft_version.to_string();
                 (instance.dot_minecraft_path.clone(), version)
             },
-            LogSource::Folder(dir) => (dir.clone(), HORIZON_VERSION.to_owned()),
+            LogSource::Folder(dir) => (dir.clone(), GAME_VERSION.to_owned()),
         };
         let mut found = Found::default();
         found.game(&self.directories.libraries_dir, &dir, &version);

@@ -3,7 +3,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use bridge::{
     handle::BackendHandle,
-    horizon::{Request, Response, ServerAction},
+    horizon::{GAME_VERSION, Request, Response, ServerAction},
     instance::{InstanceID, InstanceStatus},
     message::{GameOutputMsg, LogSource, MessageToBackend, ServerNames},
 };
@@ -18,9 +18,6 @@ use crate::{
     },
     pages::servers_page::start_server,
 };
-
-/// The Minecraft version Horizon's servers are.
-const HORIZON_VERSION: &str = "26.3";
 
 #[derive(Clone)]
 pub enum ServerRef {
@@ -39,6 +36,27 @@ pub enum ServerRef {
 pub enum Watched {
     Minecraft(Entity<InstanceEntry>),
     Horizon(Entity<HorizonState>),
+}
+
+/// The tab owns its log subscription directly. Dropping an idle console closes the reader
+/// even when the server never writes another line.
+pub enum ConsoleLines {
+    Minecraft(tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>),
+    Horizon(tokio::sync::mpsc::Receiver<Arc<str>>),
+}
+
+impl ConsoleLines {
+    pub async fn recv(&mut self) -> Option<GameOutputMsg> {
+        match self {
+            Self::Minecraft(receiver) => receiver.recv().await,
+            Self::Horizon(lines) => loop {
+                let line = lines.recv().await?;
+                if !line.contains("]: System chat: /") {
+                    return Some(log_line(&line));
+                }
+            },
+        }
+    }
 }
 
 impl ServerRef {
@@ -71,7 +89,7 @@ impl ServerRef {
     pub fn version(&self, cx: &App) -> String {
         match self {
             Self::Minecraft { instance, .. } => instance.read(cx).configuration.minecraft_version.to_string(),
-            Self::Horizon { .. } => HORIZON_VERSION.into(),
+            Self::Horizon { .. } => GAME_VERSION.into(),
         }
     }
 
@@ -115,33 +133,22 @@ impl ServerRef {
     }
 
     /// Everything the running server has said, and what it says from now on.
-    pub async fn console(self) -> Option<(Vec<GameOutputMsg>, tokio::sync::mpsc::UnboundedReceiver<GameOutputMsg>)> {
+    pub async fn console(self) -> Option<(Vec<GameOutputMsg>, ConsoleLines)> {
         match self {
             Self::Minecraft { id, backend, .. } => {
                 let (channel, answer) = tokio::sync::oneshot::channel();
                 backend.send(MessageToBackend::SubscribeServerConsole { id, channel });
-                answer.await.ok()
+                let (history, live) = answer.await.ok()?;
+                Some((history, ConsoleLines::Minecraft(live)))
             },
             Self::Horizon { data, dir } => {
-                let (send, mut lines) = tokio::sync::mpsc::channel::<Arc<str>>(256);
+                let (send, lines) = tokio::sync::mpsc::channel::<Arc<str>>(256);
                 data.backend_handle.send(MessageToBackend::ReadLog {
                     path: dir.join("logs/latest.log").into(),
                     source: LogSource::Folder(dir.into()),
                     send,
                 });
-                let (forward, live) = tokio::sync::mpsc::unbounded_channel();
-                std::thread::spawn(move || {
-                    while let Some(line) = lines.blocking_recv() {
-                        // The answers to `help`, which completing a command asks for
-                        if line.contains("]: System chat: /") {
-                            continue;
-                        }
-                        if forward.send(log_line(&line)).is_err() {
-                            break;
-                        }
-                    }
-                });
-                Some((Vec::new(), live))
+                Some((Vec::new(), ConsoleLines::Horizon(lines)))
             },
         }
     }
@@ -175,12 +182,12 @@ impl ServerRef {
         answer.await.unwrap_or_default()
     }
 
-    pub async fn properties(self, cx: &mut gpui::AsyncApp) -> Vec<ServerProperty> {
+    pub async fn properties(self, cx: &mut gpui::AsyncApp) -> Result<Vec<ServerProperty>, String> {
         match self {
             Self::Minecraft { id, backend, .. } => {
                 let (channel, answer) = tokio::sync::oneshot::channel();
                 backend.send(MessageToBackend::GetServerProperties { id, channel });
-                answer.await.unwrap_or_default()
+                Ok(answer.await.unwrap_or_default())
             },
             Self::Horizon { data, dir } => {
                 let answer = data.horizon.update(cx, |state, cx| state.server_settings(dir, cx));
@@ -189,18 +196,29 @@ impl ServerRef {
         }
     }
 
-    pub fn set_properties(&self, properties: Arc<[ServerProperty]>, window: &mut Window, cx: &mut App) {
-        match self {
+    pub fn set_properties(
+        &self,
+        properties: Arc<[ServerProperty]>,
+        cx: &App,
+    ) -> impl Future<Output = Result<(), String>> + use<> {
+        let answer = match self {
             Self::Minecraft { id, backend, .. } => {
                 backend.send(MessageToBackend::SetServerProperties { id: *id, properties });
+                None
             },
             Self::Horizon { data, dir } => {
                 let request = Request::SetServerSettings {
                     dir: dir.clone(),
                     settings: properties.to_vec(),
                 };
-                horizon::change(data, request, t::horizon::change_error(), false, window, cx, |_, _, _| {});
+                Some(horizon::send(data, request, cx))
             },
+        };
+        async move {
+            if let Some(answer) = answer {
+                answer.await?;
+            }
+            Ok(())
         }
     }
 }
@@ -232,5 +250,29 @@ fn log_line(line: &str) -> GameOutputMsg {
         time,
         level,
         text: Arc::new([text.into()]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bridge::game_output::GameOutputLogLevel;
+
+    #[test]
+    fn idle_console_releases_its_reader_when_closed() {
+        let (sender, receiver) = tokio::sync::mpsc::channel(1);
+        let console = ConsoleLines::Horizon(receiver);
+        assert!(!sender.is_closed());
+        drop(console);
+        assert!(sender.is_closed());
+    }
+
+    #[test]
+    fn console_keeps_log_levels_and_continuation_text() {
+        let warning = log_line("[01:02:03] [Server thread/WARN]: Example: warning");
+        assert!(matches!(warning.level, GameOutputLogLevel::Warn));
+        assert_eq!(warning.text[0].as_ref(), "Example: warning");
+        let plain = log_line("    at line 2");
+        assert_eq!(plain.text[0].as_ref(), "    at line 2");
     }
 }

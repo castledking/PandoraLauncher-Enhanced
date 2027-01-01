@@ -127,6 +127,7 @@ struct Row {
 
 enum LoadState {
     Loading,
+    Failed(SharedString),
     Loaded,
 }
 
@@ -137,6 +138,7 @@ pub struct ServerPropertiesSubpage {
     /// version of Minecraft. They're still shown, just listed rather than edited.
     state: LoadState,
     search: Entity<InputState>,
+    saving: bool,
     _load_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -151,6 +153,7 @@ impl ServerPropertiesSubpage {
             rows: Vec::new(),
             state: LoadState::Loading,
             search,
+            saving: false,
             _load_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
@@ -164,8 +167,13 @@ impl ServerPropertiesSubpage {
         self._load_task = cx.spawn_in(window, async move |this, cx| {
             let properties = server.properties(cx).await;
             _ = this.update_in(cx, |this, window, cx| {
-                this.rows = properties.into_iter().map(|property| make_row(property, window, cx)).collect();
-                this.state = LoadState::Loaded;
+                match properties {
+                    Ok(properties) => {
+                        this.rows = properties.into_iter().map(|property| make_row(property, window, cx)).collect();
+                        this.state = LoadState::Loaded;
+                    },
+                    Err(message) => this.state = LoadState::Failed(message.into()),
+                }
                 cx.notify();
             });
         });
@@ -188,20 +196,44 @@ impl ServerPropertiesSubpage {
     /// have, which aren't the launcher's to add, and the server may have changed others since they
     /// were loaded, as `whitelist off` does.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let mut changed = Vec::new();
-        for row in &mut self.rows {
-            let value = Self::current_value(row, cx);
-            if value != row.original {
-                row.original = value.clone();
-                changed.push(ServerProperty {
+        if self.saving {
+            return;
+        }
+        let properties: Arc<[ServerProperty]> = self
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let value = Self::current_value(row, cx);
+                (value != row.original).then(|| ServerProperty {
                     key: row.key.clone(),
                     value,
-                });
-            }
+                })
+            })
+            .collect();
+        if properties.is_empty() {
+            return;
         }
-        let properties: Arc<[ServerProperty]> = changed.into();
-
-        self.server.set_properties(properties, window, cx);
+        self.saving = true;
+        let answer = self.server.set_properties(properties.clone(), cx);
+        cx.spawn_in(window, async move |page, cx| {
+            let result = answer.await;
+            _ = page.update_in(cx, |page, window, cx| {
+                page.saving = false;
+                match result {
+                    Ok(()) => {
+                        // Any edits made while waiting still need to be saved.
+                        for row in &mut page.rows {
+                            if let Some(saved) = properties.iter().find(|property| property.key == row.key) {
+                                row.original = saved.value.clone();
+                            }
+                        }
+                    },
+                    Err(error) => crate::entity::horizon::show_error(&error, window, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
@@ -342,6 +374,21 @@ impl Render for ServerPropertiesSubpage {
                 .child(Spinner::new())
                 .into_any_element();
         }
+        if let LoadState::Failed(message) = &self.state {
+            return v_flex()
+                .size_full()
+                .gap_3()
+                .items_center()
+                .justify_center()
+                .child(div().max_w(px(440.)).text_sm().text_center().child(message.clone()))
+                .child(
+                    Button::new("retry-properties")
+                        .small()
+                        .label(t::server::properties::reload())
+                        .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+                )
+                .into_any_element();
+        }
         if self.rows.is_empty() {
             return self.render_empty(cx).into_any_element();
         }
@@ -437,6 +484,7 @@ impl Render for ServerPropertiesSubpage {
                     .small()
                     .ghost()
                     .icon(PandoraIcon::RefreshCcw)
+                    .disabled(self.saving)
                     .tooltip(t::server::properties::reload())
                     .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
             )
@@ -445,7 +493,7 @@ impl Render for ServerPropertiesSubpage {
                     .small()
                     .outline()
                     .label(t::server::properties::revert())
-                    .disabled(changed == 0)
+                    .disabled(self.saving || changed == 0)
                     .on_click(cx.listener(|this, _, window, cx| this.revert(window, cx))),
             )
             .child(
@@ -457,7 +505,7 @@ impl Render for ServerPropertiesSubpage {
                     } else {
                         t::server::properties::save(changed)
                     })
-                    .disabled(changed == 0)
+                    .disabled(self.saving || changed == 0)
                     .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
             );
 

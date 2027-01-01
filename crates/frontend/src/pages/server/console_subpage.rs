@@ -110,6 +110,9 @@ impl ServerConsoleSubpage {
         let running = self.is_running(cx);
 
         if !running {
+            if self.attached && matches!(self.server, ServerRef::Horizon { .. }) {
+                self._attach_task = Task::ready(());
+            }
             self.attached = false;
             return;
         }

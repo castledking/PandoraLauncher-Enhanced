@@ -677,7 +677,7 @@ fn menu_items(menu: PopupMenu, item: &Item, data: &DataEntities, cx: &App) -> Po
                 .separator()
                 .item(remove_item(
                     t::horizon::servers::forget(),
-                    status == InstanceStatus::NotRunning && !working,
+                    data.horizon.read(cx).can_forget_server(&server.dir),
                     item,
                     data,
                 ))
@@ -754,7 +754,12 @@ fn remove_then(
                 home: instance.home.clone(),
             }
         },
-        Item::Server(server) => Request::ForgetServer(server.dir.clone()),
+        Item::Server(server) => {
+            if !data.horizon.read(cx).can_forget_server(&server.dir) {
+                return;
+            }
+            Request::ForgetServer(server.dir.clone())
+        },
     };
     let key = item.customization_key();
     let kind = item.kind();
@@ -762,11 +767,15 @@ fn remove_then(
         Request::DeleteInstance { home, .. } => Some(home.clone()),
         _ => None,
     };
-    if let Request::ForgetServer(dir) = &request {
-        InterfaceConfig::get_mut(cx).workspace.horizon_servers.remove(dir);
-    }
+    let forgotten = match &request {
+        Request::ForgetServer(dir) => Some(dir.clone()),
+        _ => None,
+    };
     horizon::change(data, request, t::horizon::change_error(), false, window, cx, move |_, window, cx| {
         let config = InterfaceConfig::get_mut(cx);
+        if let Some(dir) = forgotten {
+            config.workspace.horizon_servers.remove(&dir);
+        }
         config.horizon_icons.remove(&key);
         config.horizon_groups_mut(kind).members.remove(&key);
         if let Some(home) = home {

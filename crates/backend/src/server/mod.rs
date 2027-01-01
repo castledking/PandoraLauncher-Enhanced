@@ -1449,12 +1449,19 @@ pub(crate) fn eula_accepted(server_dir: &Path) -> bool {
 
 /// Mojang's EULA has to be accepted in `eula.txt` or the server refuses to start. Only written
 /// once the user has ticked the box in the UI, which is their acceptance.
-pub(crate) fn write_eula(server_dir: &Path) {
-    let path = server_dir.join("eula.txt");
-    let contents = "# Accepted through Pandora Launcher\n# https://aka.ms/MinecraftEULA\neula=true\n";
-    if let Err(err) = crate::fs::write_safe(&path, contents.as_bytes()) {
+fn write_eula(server_dir: &Path) {
+    if let Err(err) = set_eula(server_dir, true) {
         log::error!("Unable to write eula.txt: {err}");
     }
+}
+
+pub(crate) fn set_eula(server_dir: &Path, accepted: bool) -> std::io::Result<()> {
+    let contents = if accepted {
+        "# Accepted through Pandora Launcher\n# https://aka.ms/MinecraftEULA\neula=true\n"
+    } else {
+        "# https://aka.ms/MinecraftEULA\neula=false\n"
+    };
+    crate::fs::write_safe(&server_dir.join("eula.txt"), contents.as_bytes())
 }
 
 /// Server consoles print plain text carrying their own `[time LEVEL]` prefix, rather than the

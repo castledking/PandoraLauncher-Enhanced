@@ -50,7 +50,7 @@ Enabling the sandbox sets Pandora as the instance’s outer game wrapper in Hori
 
 ## Pages
 
-- **Instances** creates, renames, starts, stops and deletes instances. Deleted ones go to the trash. They and the servers can be sorted into groups and given icons, which Pandora keeps for itself. **View** opens an instance: its playtime, worlds and servers to go straight to, its logs, its screenshots, and its mods, resource packs and shaders. Those can be turned off, removed and labelled there, and packs from Modrinth and CurseForge updated; packs from Horizon’s registry can only be removed. **Settings** also duplicates and exports an instance and makes a shortcut that plays it.
+- **Instances** creates, renames, starts, stops and deletes instances. Deleted ones go to the trash. They and the servers can be sorted into groups and given icons, which Pandora keeps for itself. **View** opens an instance: its playtime, worlds and servers to go straight to, its logs, its screenshots, and its mods, resource packs, shaders and datapacks, which **Add to world** copies into a world. Those can be turned off, removed and labelled there, and packs from Modrinth and CurseForge updated; packs from Horizon’s registry can only be removed. **Settings** also duplicates and exports an instance and makes a shortcut that plays it.
 - **Servers** creates, starts, stops, restarts and backs up servers. **View** opens a server’s page with its console, logs, properties and settings. In the console, Tab completes commands, players and items. **☰ → Web panel** opens the panel of a running server in the browser. What a server is started with is kept by Pandora, and game arguments need the server program of a current Skyline. Creating one requires agreeing to the Minecraft EULA. Servers keep running after Pandora is closed.
 - **Discover** searches the [Horizon registry](https://github.com/horizon-rust/horizon/blob/main/docs/mod-browser.md) for mods, resource packs, shaders and modpacks, and installs them into the chosen instance. Before anything is installed, Horizon says whether it fits the version. A modpack becomes an instance of its own.
 
@@ -60,6 +60,6 @@ Mods from Modrinth and CurseForge are made for Minecraft and don't work in Horiz
 
 ### Java mods in Skyline
 
-With **Use installed Skyline** selected, Discover can switch between Horizon, Modrinth and CurseForge at the top. Pick the loader and version at the side: NeoForge or Fabric 1.21.1, Forge or Fabric 1.20.1, or Forge 1.7.10. Mods made for anything else aren’t offered. Servers have a Mods tab for them as well.
+With **Use installed Skyline** selected, Discover can switch between Horizon, Modrinth and CurseForge at the top. Pick the loader and version at the side: NeoForge or Fabric 1.21.1, Forge or Fabric 1.20.1, or Forge 1.7.10. Mods made for anything else aren’t offered. Servers have a Mods tab for them as well, and their settings can copy an instance’s mods to them, after showing what that changes.
 
 Pandora puts a mod and the mods it requires in the instance’s `mods` folder. Skyline sorts them into a folder for each loader and version when the game starts. The Mods tab lists them under their loader and version, and looks for each mod’s updates there.

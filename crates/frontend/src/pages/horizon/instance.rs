@@ -45,13 +45,14 @@ const INSTANCES: PageType = PageType::Horizon {
 };
 
 /// The tabs, in the order a Minecraft instance has them.
-const TABS: [InstanceSubpageType; 7] = [
+const TABS: [InstanceSubpageType; 8] = [
     InstanceSubpageType::Quickplay,
     InstanceSubpageType::Logs,
     InstanceSubpageType::Mods,
     InstanceSubpageType::ResourcePacks,
     InstanceSubpageType::Screenshots,
     InstanceSubpageType::Shaders,
+    InstanceSubpageType::Datapacks,
     InstanceSubpageType::Settings,
 ];
 
@@ -149,6 +150,7 @@ impl HorizonInstancePage {
         match tab {
             InstanceSubpageType::Mods => content(ContentType::Mods, window, cx),
             InstanceSubpageType::ResourcePacks => content(ContentType::ResourcePacks, window, cx),
+            InstanceSubpageType::Datapacks => content(ContentType::Datapacks, window, cx),
             InstanceSubpageType::Shaders => content(ContentType::Shaders, window, cx),
             InstanceSubpageType::Settings => {
                 cx.new(|cx| settings::HorizonSettingsSubpage::new(instance, data, window, cx)).into()

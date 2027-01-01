@@ -644,6 +644,48 @@ pub(crate) fn eula_card(accepted: bool, on_click: impl Fn(&bool, &mut Window, &m
     )
 }
 
+/// The instance to take a server's mods from, and the way to review what that changes.
+pub(crate) fn sync_card<T: Clone + PartialEq + 'static>(
+    source: &Entity<SelectState<NamedDropdown<T>>>,
+    linked: Option<&str>,
+    picked: bool,
+    running: bool,
+    on_review: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Div {
+    let theme = cx.theme();
+    card(
+        PandoraIcon::GitBranch,
+        t::server::settings::sync_title(),
+        t::server::settings::sync_desc(),
+        cx,
+    )
+    .when_some(linked, |this, linked| {
+        this.child(
+            h_flex()
+                .gap_1p5()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(Icon::new(PandoraIcon::Link).size_3p5())
+                .child(t::server::list::linked_to(linked)),
+        )
+    })
+    .child(
+        h_flex().gap_2().child(div().flex_1().child(Select::new(source).small().w_full())).child(
+            Button::new("review-sync")
+                .small()
+                .primary()
+                .icon(PandoraIcon::RefreshCcw)
+                .label(t::server::settings::sync_review())
+                .disabled(!picked || running)
+                .on_click(on_review),
+        ),
+    )
+    .when(running, |this| {
+        this.child(div().text_xs().text_color(theme.warning).child(t::server::settings::sync_stop_first()))
+    })
+}
+
 impl Render for ServerSettingsSubpage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let software = self.render_software(cx);
@@ -874,67 +916,57 @@ impl Render for ServerSettingsSubpage {
         let sync_target = self.sync_source.read(cx).selected_value().copied().flatten();
         // Only modded servers share mods with a client; plugins have no client-side counterpart
         let sync = server.platform.uses_mods().then(|| {
-            card(
-                PandoraIcon::GitBranch,
-                t::server::settings::sync_title(),
-                t::server::settings::sync_desc(),
+            let review = {
+                let backend_handle = self.backend_handle.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    if let Some(client_id) = sync_target {
+                        crate::modals::server_sync::open_server_sync(id, client_id, backend_handle.clone(), window, cx);
+                    }
+                }
+            };
+            sync_card(
+                &self.sync_source,
+                server.linked_instance.as_deref(),
+                sync_target.is_some(),
+                is_running,
+                review,
                 cx,
             )
-            .when(server.platform == ServerPlatform::Babric && server.active_custom_jar().is_none(), |this| {
-                this.child(Button::new("matching-client").small().outline()
-                    .label("Create matching client instance")
-                    .disabled(is_running)
-                    .on_click({
-                        let backend = self.backend_handle.clone();
-                        move |_, window, cx| {
-                            let modal_action = ModalAction::default();
-                            backend.send(MessageToBackend::CreateMatchingClient {server_id:id, modal_action:modal_action.clone()});
-                            crate::modals::generic::show_notification(window, cx, "Could not create matching client".into(), modal_action);
-                        }
-                    }))
-                    .child(div().text_xs().text_color(theme.muted_foreground)
-                        .child("Installs exact Modrinth versions of enabled client-compatible mods. Unknown files require manual review."))
-            })
-            .when_some(server.linked_instance.clone(), |this, linked| {
-                this.child(
-                    h_flex()
-                        .gap_1p5()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::new(PandoraIcon::Link).size_3p5())
-                        .child(t::server::list::linked_to(&linked)),
-                )
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(div().flex_1().child(Select::new(&self.sync_source).small().w_full()))
-                    .child(
-                        Button::new("review-sync")
+            .when(
+                server.platform == ServerPlatform::Babric && server.active_custom_jar().is_none(),
+                |this| {
+                    this.child(
+                        Button::new("matching-client")
                             .small()
-                            .primary()
-                            .icon(PandoraIcon::RefreshCcw)
-                            .label(t::server::settings::sync_review())
-                            .disabled(sync_target.is_none() || is_running)
+                            .outline()
+                            .label("Create matching client instance")
+                            .disabled(is_running)
                             .on_click({
-                                let backend_handle = self.backend_handle.clone();
+                                let backend = self.backend_handle.clone();
                                 move |_, window, cx| {
-                                    if let Some(client_id) = sync_target {
-                                        crate::modals::server_sync::open_server_sync(
-                                            id,
-                                            client_id,
-                                            backend_handle.clone(),
-                                            window,
-                                            cx,
-                                        );
-                                    }
+                                    let modal_action = ModalAction::default();
+                                    backend.send(MessageToBackend::CreateMatchingClient {
+                                        server_id: id,
+                                        modal_action: modal_action.clone(),
+                                    });
+                                    crate::modals::generic::show_notification(
+                                        window,
+                                        cx,
+                                        "Could not create matching client".into(),
+                                        modal_action,
+                                    );
                                 }
                             }),
-                    ),
+                    )
+                    .children(crate::explained(
+                        div().text_xs().text_color(theme.muted_foreground).child(
+                            "Installs exact Modrinth versions of enabled client-compatible mods. Unknown files \
+                                 require manual review.",
+                        ),
+                        cx,
+                    ))
+                },
             )
-            .when(is_running, |this| {
-                this.child(div().text_xs().text_color(theme.warning).child(t::server::settings::sync_stop_first()))
-            })
         });
 
         let danger = v_flex()

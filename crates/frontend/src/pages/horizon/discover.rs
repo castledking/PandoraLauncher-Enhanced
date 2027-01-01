@@ -68,6 +68,7 @@ pub(super) fn kind_name(kind: Kind) -> &'static str {
         Kind::Resource => t::instance::content::resourcepacks(),
         Kind::Shader => t::instance::content::shaders(),
         Kind::Modpack => t::instance::content::modpacks(),
+        Kind::Datapack => t::instance::content::datapacks(),
     }
 }
 
@@ -77,6 +78,7 @@ pub(super) fn search_hint(kind: Kind) -> &'static str {
         Kind::Resource => t::instance::content::search::resourcepack(),
         Kind::Shader => t::instance::content::search::shader(),
         Kind::Modpack => t::instance::content::search::modpack(),
+        Kind::Datapack => t::instance::content::search::datapack(),
     }
 }
 
@@ -598,6 +600,9 @@ impl Render for HorizonDiscoverPage {
             };
             browse.update(cx, |browse, cx| browse.set_source(source, cx));
             return browse.into_any_element();
+        }
+        if !Kind::ALL.contains(&self.kind) {
+            self.set_kind(Kind::Mod, window, cx);
         }
         let theme = cx.theme().clone();
         let bg_opacity = InterfaceConfig::get(cx).bg_opacity();

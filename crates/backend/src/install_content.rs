@@ -387,7 +387,7 @@ impl BackendState {
             })
         } else if let InstallTarget::Folder(home) | InstallTarget::ReplacePack { home, .. } = &content.target {
             Some(InstanceContentDirectories {
-                content_folders: EnumMap::from_fn(|kind: ContentFolder| home.join(kind.folder_name()).into()),
+                content_folders: EnumMap::from_fn(|kind| crate::horizon::folder::folder_of(home, kind).into()),
                 dot_minecraft: home.clone(),
             })
         } else {

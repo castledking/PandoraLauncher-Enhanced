@@ -130,7 +130,10 @@ impl HorizonRow {
             || summary.content_summary.hash == [0; 20]
             || !matches!(
                 summary.content_folder,
-                ContentFolder::Mods | ContentFolder::ResourcePacks | ContentFolder::Shaders
+                ContentFolder::Mods
+                    | ContentFolder::ResourcePacks
+                    | ContentFolder::Shaders
+                    | ContentFolder::Datapacks
             )
         {
             return None;
@@ -146,6 +149,8 @@ pub struct HorizonFiles {
     pub home: Arc<Path>,
     /// By the `filename_hash` of the row's summary.
     pub rows: FxHashMap<u64, HorizonRow>,
+    /// The worlds its datapacks can be added to, by name.
+    pub worlds: Vec<(Arc<str>, Arc<Path>)>,
     /// The game is running, and has them open.
     pub locked: bool,
     /// The headings there can be, in order.
@@ -330,6 +335,11 @@ impl ContentListDelegate {
                 }
             })
             .collect()
+    }
+
+    fn horizon_paths(&self, element_id: u64) -> Vec<Arc<Path>> {
+        let rows = self.acted_on(element_id).into_iter();
+        rows.filter_map(|summary| self.horizon_row(summary.filename_hash)?.path.clone()).collect()
     }
 
     fn delete(&self, element_id: u64, window: &mut Window, cx: &mut App) {
@@ -542,6 +552,10 @@ impl ContentListDelegate {
     ) -> Option<(Vec<Arc<std::path::Path>>, Vec<(Arc<str>, Arc<std::path::Path>)>)> {
         if self.content_folder != ContentFolder::Datapacks {
             return None;
+        }
+        if let Some(horizon) = &self.horizon {
+            let library = !bridge::horizon::is_server(&horizon.instance);
+            return library.then(|| (self.horizon_paths(element_id), horizon.worlds.clone()));
         }
         let entry = self.data.instances.read(cx).entries.get(&self.id)?.read(cx);
         if entry.configuration.server.is_some() {
@@ -1066,6 +1080,8 @@ impl ContentListDelegate {
                     if let Some((datapacks, worlds)) = delegate.datapacks_for_world_menu(element_id, cx) {
                         let backend_handle = delegate.backend_handle.clone();
                         let instance = delegate.id;
+                        let horizon =
+                            delegate.horizon.as_ref().map(|horizon| (horizon.home.clone(), delegate.data.clone()));
                         menu = menu
                             .submenu_with_icon(
                                 Some(PandoraIcon::Globe.into()),
@@ -1083,9 +1099,18 @@ impl ContentListDelegate {
                                         let datapacks = datapacks.clone();
                                         let world_path = world_path.clone();
                                         let backend_handle = backend_handle.clone();
+                                        let horizon = horizon.clone();
                                         menu = menu.item(
                                             PopupMenuItem::new(SharedString::new(world_title.clone())).on_click(
-                                                move |_, _, _| {
+                                                move |_, window, cx| {
+                                                    if let Some((home, data)) = &horizon {
+                                                        let request = FolderRequest::AddToWorld {
+                                                            datapacks: datapacks.clone(),
+                                                            world: world_path.clone(),
+                                                        };
+                                                        horizon::change_folder(data, home, request, window, cx);
+                                                        return;
+                                                    }
                                                     for datapack in &datapacks {
                                                         backend_handle.send(MessageToBackend::AddDatapackToWorld {
                                                             id: instance,

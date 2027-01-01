@@ -3296,6 +3296,8 @@ sv = "Sök resurspaket..."
 ru = "Поиск ресурспаков..."
 fr = "Rechercher des packs de ressources..."
 it = "Cerca pacchetti di risorse..."
+[instance.content.search.datapack]
+en = "Search datapacks..."
 [instance.content.search.shader]
 en = "Search shaders..."
 tr = "Shader ara..."

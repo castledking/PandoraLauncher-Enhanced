@@ -5,9 +5,10 @@ use std::{
 };
 
 use bridge::{
+    horizon::{SkylineMods, UNSORTED_MODS},
     instance::{ContentFolder, InstanceID},
     message::MessageToFrontend,
-    modal_action::ModalAction,
+    modal_action::{ModalAction, ProgressTrackerFinishType},
     server_sync::{ServerSyncPlan, ServerSyncSide, SyncableMod},
 };
 
@@ -232,34 +233,7 @@ impl BackendState {
         let client_mods = read_mod_dir(&client_mods_dir);
         let server_mods = read_mod_dir(&server_mods_dir);
 
-        let mut mods = Vec::new();
-
-        for (filename, path) in &client_mods {
-            let side = detect_mod_side(path);
-            mods.push(SyncableMod {
-                filename: filename.clone(),
-                side,
-                // Client-only mods start unticked; the user can override
-                selected: side != ServerSyncSide::ClientOnly,
-                already_on_server: server_mods.contains_key(filename),
-                only_on_server: false,
-            });
-        }
-
-        // Mods the server has that the client doesn't, which syncing would remove
-        for filename in server_mods.keys() {
-            if !client_mods.contains_key(filename) {
-                mods.push(SyncableMod {
-                    filename: filename.clone(),
-                    side: ServerSyncSide::Unknown,
-                    selected: true,
-                    already_on_server: true,
-                    only_on_server: true,
-                });
-            }
-        }
-
-        mods.sort_by(|a, b| a.filename.cmp(&b.filename));
+        let mods = compare_mods(&in_folder("", client_mods), &in_folder("", server_mods));
 
         Some(ServerSyncPlan {
             server_id,
@@ -270,7 +244,7 @@ impl BackendState {
                 .then(|| format!("{client_version} -> {server_version}").into()),
             loader_mismatch: (client_loader != server_loader)
                 .then(|| format!("{} -> {}", client_loader.pretty_name(), server_loader.pretty_name()).into()),
-            mods: mods.into(),
+            mods,
         })
     }
 
@@ -301,38 +275,7 @@ impl BackendState {
 
         _ = std::fs::create_dir_all(&server_mods_dir);
 
-        let tracker = modal_action.push_tracker("Syncing mods".into());
-        tracker.set_total(plan.mods.len());
-
-        let mut copied = 0usize;
-        let mut removed = 0usize;
-
-        for entry in plan.mods.iter() {
-            tracker.add_count(1);
-
-            if !entry.selected {
-                continue;
-            }
-
-            let target = server_mods_dir.join(&*entry.filename);
-
-            if entry.only_on_server {
-                if std::fs::remove_file(&target).is_ok() {
-                    removed += 1;
-                }
-                continue;
-            }
-
-            let source = client_mods_dir.join(&*entry.filename);
-            if !source.is_file() {
-                continue;
-            }
-
-            match crate::fs::fastcopy(&source, &target, true, true) {
-                Ok(()) => copied += 1,
-                Err(err) => log::error!("Unable to sync {:?}: {err}", entry.filename),
-            }
-        }
+        let (copied, removed) = sync_mods(&client_mods_dir, &server_mods_dir, &plan.mods, &modal_action);
 
         // Record the pairing so the server page can offer to sync again later
         if let Some(instance) = self.instance_state.write().instances.get_mut(plan.server_id) {
@@ -345,7 +288,6 @@ impl BackendState {
             self.send.send(instance.create_modify_message());
         }
 
-        tracker.set_finished(bridge::modal_action::ProgressTrackerFinishType::Normal);
         modal_action.set_finished();
 
         self.send.send_success(format!("Synced mods: {copied} copied, {removed} removed"));
@@ -353,6 +295,89 @@ impl BackendState {
 
         tokio::task::spawn(crate::instance::Instance::load_content(self.clone(), plan.server_id, ContentFolder::Mods));
     }
+}
+
+/// A mod by the folder it's in and its name.
+pub(crate) type ModFile = (&'static str, Arc<str>, PathBuf);
+
+fn in_folder(folder: &'static str, mods: BTreeMap<Arc<str>, PathBuf>) -> Vec<ModFile> {
+    mods.into_iter().map(|(filename, path)| (folder, filename, path)).collect()
+}
+
+/// The mods in each of the folders a Horizon instance or server has them in.
+pub(crate) fn horizon_mods(home: &Path) -> Vec<ModFile> {
+    let folders = UNSORTED_MODS.into_iter().chain(SkylineMods::ALL.map(SkylineMods::folder));
+    folders.flat_map(|folder| in_folder(folder, read_mod_dir(&home.join(folder)))).collect()
+}
+
+/// What a server's mods need in order to match a client's.
+pub(crate) fn compare_mods(client: &[ModFile], server: &[ModFile]) -> Arc<[SyncableMod]> {
+    // One that's still to be sorted can be any of those of that name
+    let same = |a: &ModFile, b: &ModFile| {
+        a.1 == b.1 && (a.0 == b.0 || UNSORTED_MODS.contains(&a.0) || UNSORTED_MODS.contains(&b.0))
+    };
+    let mut mods = Vec::new();
+    for entry in client {
+        let (folder, filename, path) = entry;
+        let side = detect_mod_side(path);
+        let there = server.iter().find(|other| same(entry, other));
+        mods.push(SyncableMod {
+            filename: filename.clone(),
+            folder,
+            server_folder: there.map_or(folder, |there| there.0),
+            side,
+            // Client-only mods start unticked; the user can override
+            selected: side != ServerSyncSide::ClientOnly,
+            already_on_server: there.is_some(),
+            only_on_server: false,
+        });
+    }
+    // Mods the server has that the client doesn't, which syncing would remove
+    for entry in server.iter().filter(|entry| !client.iter().any(|other| same(entry, other))) {
+        mods.push(SyncableMod {
+            filename: entry.1.clone(),
+            folder: entry.0,
+            server_folder: entry.0,
+            side: ServerSyncSide::Unknown,
+            selected: true,
+            already_on_server: true,
+            only_on_server: true,
+        });
+    }
+    mods.sort_by(|a, b| a.filename.cmp(&b.filename));
+    mods.into()
+}
+
+/// Copies and removes the selected mods, and says how many of each.
+pub(crate) fn sync_mods(client: &Path, server: &Path, mods: &[SyncableMod], modal: &ModalAction) -> (usize, usize) {
+    let tracker = modal.push_tracker("Syncing mods".into());
+    tracker.set_total(mods.len());
+    let (mut copied, mut removed) = (0, 0);
+    for entry in mods {
+        tracker.add_count(1);
+        if !entry.selected {
+            continue;
+        }
+        let folder = server.join(entry.server_folder);
+        let target = folder.join(&*entry.filename);
+        if entry.only_on_server {
+            if std::fs::remove_file(&target).is_ok() {
+                removed += 1;
+            }
+            continue;
+        }
+        let source = client.join(entry.folder).join(&*entry.filename);
+        if !source.is_file() {
+            continue;
+        }
+        _ = std::fs::create_dir_all(&folder);
+        match crate::fs::fastcopy(&source, &target, true, true) {
+            Ok(()) => copied += 1,
+            Err(err) => log::error!("Unable to sync {:?}: {err}", entry.filename),
+        }
+    }
+    tracker.set_finished(ProgressTrackerFinishType::Normal);
+    (copied, removed)
 }
 
 fn read_mod_dir(dir: &Path) -> BTreeMap<Arc<str>, PathBuf> {

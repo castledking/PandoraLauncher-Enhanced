@@ -66,25 +66,35 @@ impl Render for ServerContent {
             primary.clone().into_any_element()
         };
 
-        v_flex()
-            .size_full()
-            .child(
-                h_flex().px_4().pt_2().child(
-                    TabBar::new("server-content-kind")
-                        .segmented()
-                        .small()
-                        .selected_index(usize::from(self.showing_datapacks))
-                        .child(Tab::new().label(primary_label))
-                        .child(Tab::new().label(t::instance::content::datapacks()))
-                        .on_click(cx.listener(|this, index: &usize, _, cx| {
-                            this.showing_datapacks = *index == 1;
-                            cx.notify();
-                        })),
-                ),
-            )
-            .child(div().flex_1().min_h_0().child(shown))
-            .into_any_element()
+        let on_pick = cx.listener(|this, datapacks: &bool, _, cx| {
+            this.showing_datapacks = *datapacks;
+            cx.notify();
+        });
+        with_datapacks(primary_label, self.showing_datapacks, shown, on_pick).into_any_element()
     }
+}
+
+/// What a server loads, under a switch between that and its world's datapacks.
+pub(crate) fn with_datapacks(
+    label: &'static str,
+    showing_datapacks: bool,
+    shown: impl IntoElement,
+    on_pick: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    v_flex()
+        .size_full()
+        .child(
+            h_flex().px_4().pt_2().child(
+                TabBar::new("server-content-kind")
+                    .segmented()
+                    .small()
+                    .selected_index(usize::from(showing_datapacks))
+                    .child(Tab::new().label(label))
+                    .child(Tab::new().label(t::instance::content::datapacks()))
+                    .on_click(move |index, window, cx| on_pick(&(*index == 1), window, cx)),
+            ),
+        )
+        .child(div().flex_1().min_h_0().child(shown))
 }
 
 #[derive(Clone)]

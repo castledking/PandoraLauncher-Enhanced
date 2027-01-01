@@ -1421,4 +1421,4 @@ pub(crate) const FILTER_RESOURCEPACK_CATEGORIES: &[(&'static str, u32)] = &[
 pub(crate) const FILTER_SHADERPACK_CATEGORIES: &[(&'static str, u32)] =
     &[("Fantasy", 6554), ("Realistic", 6553), ("Vanilla", 6555)];
 
-const FILTER_DATAPACK_CATEGORIES: &[(&'static str, u32)] = &[("Data Packs", 5193)];
+pub const FILTER_DATAPACK_CATEGORIES: &[(&'static str, u32)] = &[("Data Packs", 5193)];

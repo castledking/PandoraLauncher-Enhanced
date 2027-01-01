@@ -22,6 +22,7 @@ use crate::{
     },
     message::QuickPlayLaunch,
     safe_path::SafePath,
+    server_sync::SyncableMod,
 };
 
 /// Minecraft compatibility used for Horizon pack versions and server queries.
@@ -67,6 +68,8 @@ pub struct ServerOptions {
     pub environment: String,
     pub memory: Option<InstanceMemoryConfiguration>,
     pub jvm_flags: Option<InstanceJvmFlagsConfiguration>,
+    /// The instance its mods were last synced with, by its ID.
+    pub linked_instance: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,6 +191,8 @@ pub enum Kind {
     Resource,
     Shader,
     Modpack,
+    /// Not in Horizon's registry, but on the sites Minecraft's come from.
+    Datapack,
 }
 
 impl Kind {
@@ -539,9 +544,22 @@ pub enum FolderRequest {
         paths: Vec<Arc<Path>>,
         edit: ContentLabelEdit,
     },
+    /// Copies datapacks from the instance's `datapacks` folder into one of its worlds.
+    AddToWorld {
+        datapacks: Vec<Arc<Path>>,
+        world: Arc<Path>,
+    },
     /// Whether Minecraft's EULA has been agreed to for a server, which it needs to start.
     Eula,
     AcceptEula(bool),
+    /// What a server's mods need in order to match an instance's.
+    PlanSync {
+        instance: Arc<Path>,
+    },
+    Sync {
+        instance: Arc<Path>,
+        mods: Arc<[SyncableMod]>,
+    },
 }
 
 pub enum FolderResponse {
@@ -556,5 +574,6 @@ pub enum FolderResponse {
     /// Whether looking the files up found anything new.
     Identified(bool),
     Eula(bool),
+    SyncPlan(Arc<[SyncableMod]>),
     Done,
 }

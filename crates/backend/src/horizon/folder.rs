@@ -24,17 +24,44 @@ use crate::{
     BackendState,
     instance::Instance,
     mod_metadata::{ContentUpdateAction, ContentUpdateKey, ModMetadataManager},
+    server::sync,
 };
 
 /// The folders a kind of content can be in, with what Skyline sorts into each.
 fn folders(home: &Path, kind: ContentFolder) -> Vec<(PathBuf, Option<SkylineMods>)> {
     if kind != ContentFolder::Mods {
-        return vec![(home.join(kind.folder_name()), None)];
+        return vec![(folder_of(home, kind), None)];
     }
     let unsorted = UNSORTED_MODS.into_iter().map(|folder| (home.join(folder), None));
     unsorted
         .chain(SkylineMods::ALL.into_iter().map(|mods| (home.join(mods.folder()), Some(mods))))
         .collect()
+}
+
+/// Where new files of a kind go. A server's datapacks are its world's, and an instance has its own to
+/// add to worlds.
+pub fn folder_of(home: &Path, kind: ContentFolder) -> PathBuf {
+    match kind {
+        ContentFolder::Datapacks if is_server(home) => home.join(server_world(home)).join("datapacks"),
+        kind => home.join(kind.folder_name()),
+    }
+}
+
+fn is_server(home: &Path) -> bool {
+    home.join("server.toml").is_file()
+}
+
+/// The folder of a server's world, which its `server.toml` names.
+fn server_world(home: &Path) -> String {
+    let settings = std::fs::read_to_string(home.join("server.toml")).unwrap_or_default();
+    let settings: toml::Table = settings.parse().unwrap_or_default();
+    let name = settings.get("world").and_then(|world| world.get("name")).and_then(|name| name.as_str());
+    match name {
+        Some(name) if SafePath::new(name).is_some_and(|safe| safe.as_str() == name) && !name.contains('/') => {
+            name.into()
+        },
+        _ => "world".into(),
+    }
 }
 
 /// Which mods are on, one `mod.<id>:true` to a line.
@@ -121,27 +148,28 @@ fn set_label(
     Ok(())
 }
 
-/// A file as its label knows it. Java mods share theirs, whichever folder Skyline sorted them into.
-fn label_path(home: &Path, path: &Path) -> Option<SafePath> {
-    let sorted = folders(home, ContentFolder::Mods).into_iter().any(|(folder, _)| path.parent() == Some(folder.as_path()));
-    if sorted {
-        return SafePath::from_std_path(&Path::new(ContentFolder::Mods.folder_name()).join(path.file_name()?));
-    }
-    SafePath::from_std_path(path.strip_prefix(home).ok()?)
-}
-
-/// Only files right inside one of the content folders are Pandora's to change.
-fn check_content(home: &Path, path: &Path) -> Result<(), String> {
+/// The kind of content a file is, going by the folder it's right inside of.
+fn kind_of(home: &Path, path: &Path) -> Option<ContentFolder> {
     let kinds = [
         ContentFolder::Mods,
         ContentFolder::ResourcePacks,
         ContentFolder::Shaders,
+        ContentFolder::Datapacks,
     ];
-    let known = kinds
-        .into_iter()
-        .flat_map(|kind| folders(home, kind))
-        .any(|(folder, _)| path.parent() == Some(folder.as_path()));
-    if known && path.file_name().is_some() {
+    let inside = |kind: &ContentFolder| {
+        folders(home, *kind).iter().any(|(folder, _)| path.parent() == Some(folder.as_path()))
+    };
+    kinds.into_iter().find(inside)
+}
+
+/// A file as its label knows it, by its kind rather than by the folder Skyline or a server has it in.
+fn label_path(home: &Path, path: &Path) -> Option<SafePath> {
+    SafePath::from_std_path(&Path::new(kind_of(home, path)?.folder_name()).join(path.file_name()?))
+}
+
+/// Only files right inside one of the content folders are Pandora's to change.
+fn check_content(home: &Path, path: &Path) -> Result<(), String> {
+    if kind_of(home, path).is_some() && path.file_name().is_some() {
         Ok(())
     } else {
         Err("This file isn’t part of the instance.".into())
@@ -235,7 +263,12 @@ fn set_server_eula(home: &Path, accepted: bool) -> Result<(), String> {
     crate::server::set_eula(home, accepted).map_err(|error| error.to_string())
 }
 
-fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> Result<FolderResponse, String> {
+fn respond(
+    backend: &Arc<BackendState>,
+    home: &Path,
+    request: FolderRequest,
+    modal_action: &ModalAction,
+) -> Result<FolderResponse, String> {
     let servers: PathBuf = home.join("servers.dat");
     Ok(match request {
         FolderRequest::Worlds => FolderResponse::Worlds(Instance::load_worlds_all(&home.join("saves"))),
@@ -286,6 +319,22 @@ fn respond(backend: &Arc<BackendState>, home: &Path, request: FolderRequest) -> 
         FolderRequest::Eula => FolderResponse::Eula(crate::server::eula_accepted(home)),
         FolderRequest::AcceptEula(accepted) => {
             set_server_eula(home, accepted)?;
+            FolderResponse::Done
+        },
+        FolderRequest::PlanSync { instance } => {
+            FolderResponse::SyncPlan(sync::compare_mods(&sync::horizon_mods(&instance), &sync::horizon_mods(home)))
+        },
+        FolderRequest::Sync { instance, mods } => {
+            let (copied, removed) = sync::sync_mods(&instance, home, &mods, modal_action);
+            backend.send.send_success(format!("Synced mods: {copied} copied, {removed} removed"));
+            FolderResponse::Done
+        },
+        FolderRequest::AddToWorld { datapacks, world } => {
+            let (folder, saves) = (home.join(ContentFolder::Datapacks.folder_name()), home.join("saves"));
+            for datapack in &datapacks {
+                let (name, world) = crate::datapacks::copy_to_world(datapack, &folder, &world, &saves)?;
+                backend.send.send_success(format!("Added {name} to {world}"));
+            }
             FolderResponse::Done
         },
         FolderRequest::SetLabel { folder, paths, edit } => {
@@ -356,8 +405,9 @@ pub async fn run(
         },
         _ => {},
     }
+    let modal = modal_action.clone();
     // Reading a server list starts asking the servers, which needs the runtime this is on
-    tokio::task::spawn_blocking(move || respond(&backend, &home, request))
+    tokio::task::spawn_blocking(move || respond(&backend, &home, request, &modal))
         .await
         .map_err(|error| error.to_string())?
 }

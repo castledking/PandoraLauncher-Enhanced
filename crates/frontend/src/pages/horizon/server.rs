@@ -3,16 +3,17 @@
 use std::{path::PathBuf, sync::Arc};
 
 use bridge::{
-    horizon::{FolderRequest, FolderResponse, Request, Server, ServerAction},
+    horizon::{FolderRequest, FolderResponse, Request, Server, ServerAction, ServerOptions},
     instance::InstanceStatus,
     message::LogSource,
 };
 use gpui::{prelude::*, *};
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, Sizable, StyledExt,
+    ActiveTheme, Disableable, Icon, IndexPath, Sizable, StyledExt,
     button::{Button, ButtonVariants},
     h_flex,
     scroll::ScrollableElement,
+    select::SelectState,
     switch::Switch,
     tab::{Tab, TabBar},
     v_flex,
@@ -20,20 +21,23 @@ use gpui_component::{
 use schema::server::ServerProperty;
 
 use crate::{
+    component::named_dropdown::{DropdownName, NamedDropdown, NamedDropdownItem},
     entity::{
         DataEntities,
         horizon::{self, Connection, ask_folder},
     },
     icon::PandoraIcon,
     interface_config::InterfaceConfig,
+    modals::server_sync::open_horizon_sync,
     pages::{
         instance::{content_subpage::ContentType, logs_subpage::InstanceLogsSubpage},
         page::Page,
         server::{
             console_subpage::ServerConsoleSubpage,
             properties_subpage::ServerPropertiesSubpage,
+            server_page::with_datapacks,
             server_ref::ServerRef,
-            settings_subpage::{card, eula_card},
+            settings_subpage::{card, eula_card, sync_card},
         },
         servers_page::status_pill,
     },
@@ -134,8 +138,19 @@ impl HorizonServerPage {
             },
             ServerTab::Content => {
                 let place = server.place();
-                cx.new(|cx| HorizonContentSubpage::new(&place, ContentType::Mods, data, window, cx))
-                    .into()
+                let content = |content_type, window: &mut Window, cx: &mut Context<Self>| {
+                    cx.new(|cx| HorizonContentSubpage::new(&place, content_type, data, window, cx))
+                };
+                // Horizon's own mods for servers aren't Pandora's to install
+                let skyline = data.horizon.read(cx).runs_java_mods(&server.id(), cx);
+                let mods = skyline.then(|| content(ContentType::Mods, window, cx));
+                let datapacks = content(ContentType::Datapacks, window, cx);
+                cx.new(|_| ServerContent {
+                    mods,
+                    datapacks,
+                    showing_datapacks: false,
+                })
+                .into()
             },
             ServerTab::Properties => cx.new(|cx| ServerPropertiesSubpage::new(of, window, cx)).into(),
             ServerTab::Settings => cx.new(|cx| ServerSettings::new(data, server, window, cx)).into(),
@@ -214,16 +229,18 @@ impl Render for HorizonServerPage {
         let Some(server) = self.server(cx) else {
             return super::not_connected(&self.data, cx).unwrap_or_else(|| div().into_any_element());
         };
-        // Horizon's own mods for servers aren't Pandora's to install
-        let java = self.data.horizon.read(cx).runs_java_mods(&server.id(), cx);
+        let content = if self.data.horizon.read(cx).runs_java_mods(&server.id(), cx) {
+            t::server::mods_datapacks()
+        } else {
+            t::instance::content::datapacks()
+        };
         let tabs = [
             (ServerTab::Console, t::server::tab::console(), PandoraIcon::SquareTerminal),
             (ServerTab::Logs, t::instance::logs::title(), PandoraIcon::Scroll),
-            (ServerTab::Content, t::instance::content::mods(), PandoraIcon::PackageOpen),
+            (ServerTab::Content, content, PandoraIcon::PackageOpen),
             (ServerTab::Properties, t::server::tab::properties(), PandoraIcon::SlidersVertical),
             (ServerTab::Settings, t::settings::title(), PandoraIcon::Settings),
         ];
-        let tabs: Vec<_> = tabs.into_iter().filter(|(tab, ..)| java || *tab != ServerTab::Content).collect();
         let subpage = match &self.subpage {
             Some((tab, subpage)) if *tab == self.tab => subpage.clone(),
             _ => {
@@ -256,6 +273,28 @@ impl Render for HorizonServerPage {
     }
 }
 
+/// A server's mods, for Skyline, and the datapacks in its world.
+struct ServerContent {
+    mods: Option<Entity<HorizonContentSubpage>>,
+    datapacks: Entity<HorizonContentSubpage>,
+    showing_datapacks: bool,
+}
+
+impl Render for ServerContent {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let datapacks = self.datapacks.clone();
+        let Some(mods) = self.mods.clone() else {
+            return datapacks.into_any_element();
+        };
+        let shown = if self.showing_datapacks { datapacks } else { mods };
+        let on_pick = cx.listener(|page, datapacks: &bool, _, cx| {
+            page.showing_datapacks = *datapacks;
+            cx.notify();
+        });
+        with_datapacks(t::instance::content::mods(), self.showing_datapacks, shown, on_pick).into_any_element()
+    }
+}
+
 /// A server's settings, laid out as those of Minecraft's servers. What it's started with is Pandora's
 /// to keep; the rest is in its properties.
 struct ServerSettings {
@@ -268,6 +307,32 @@ struct ServerSettings {
     eula: Option<bool>,
     saving_eula: bool,
     saving_restart: bool,
+    sync_source: Entity<SelectState<NamedDropdown<Option<SharedString>>>>,
+}
+
+/// The instances a server can take its mods from, with the one it did last picked.
+fn sync_sources(
+    data: &DataEntities,
+    linked: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<SelectState<NamedDropdown<Option<SharedString>>>> {
+    let instances = data
+        .horizon
+        .read(cx)
+        .instances
+        .iter()
+        .filter(|instance| instance.java.is_none() && instance.plays_skyline());
+    let mut sources = vec![NamedDropdownItem {
+        name: DropdownName::translated(t::server::settings::sync_pick),
+        item: None,
+    }];
+    sources.extend(instances.map(|instance| NamedDropdownItem {
+        name: DropdownName::new(instance.name.clone()),
+        item: Some(instance.id.clone().into()),
+    }));
+    let picked = sources.iter().position(|source| source.item.as_deref() == linked).unwrap_or(0);
+    cx.new(|cx| SelectState::new(NamedDropdown::new(sources), Some(IndexPath::new(picked)), window, cx))
 }
 
 impl ServerSettings {
@@ -283,12 +348,17 @@ impl ServerSettings {
         });
         cx.subscribe(&runtime, |page, runtime, RuntimeChanged, cx| {
             let options = runtime.read(cx).server_options(cx);
-            InterfaceConfig::get_mut(cx)
-                .workspace
-                .horizon_servers
-                .insert(page.server.dir.clone(), options);
+            let servers = &mut InterfaceConfig::get_mut(cx).workspace.horizon_servers;
+            let kept = servers.entry(page.server.dir.clone()).or_default();
+            let linked_instance = kept.linked_instance.take();
+            *kept = ServerOptions {
+                linked_instance,
+                ..options
+            };
         })
         .detach();
+        let sync_source = sync_sources(data, options.linked_instance.as_deref(), window, cx);
+        cx.observe(&sync_source, |_, _, cx| cx.notify()).detach();
         let eula = ask_folder(&data.backend_handle, server.dir.as_path().into(), FolderRequest::Eula);
         cx.spawn(async move |page, cx| {
             if let Ok(FolderResponse::Eula(accepted)) = eula.await {
@@ -318,6 +388,7 @@ impl ServerSettings {
             eula: None,
             saving_eula: false,
             saving_restart: false,
+            sync_source,
         }
     }
 
@@ -415,6 +486,23 @@ impl Render for ServerSettings {
             eula_card(accepted, accept, cx)
         });
 
+        // Its mods are only Pandora's for Skyline
+        let sync = state.runs_java_mods(&self.server.id(), cx).then(|| {
+            let picked = self.sync_source.read(cx).selected_value().cloned().flatten();
+            let picked = picked.and_then(|id| state.instance(&id).cloned());
+            let servers = &InterfaceConfig::get(cx).workspace.horizon_servers;
+            let linked = servers.get(&self.server.dir).and_then(|options| options.linked_instance.as_deref());
+            let linked = linked.and_then(|id| state.instance(id)).map(|instance| instance.name.clone());
+            let any = picked.is_some();
+            let (data, server) = (self.data.clone(), self.server.clone());
+            let review = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                if let Some(instance) = &picked {
+                    open_horizon_sync(&server, instance, &data, window, cx);
+                }
+            };
+            sync_card(&self.sync_source, linked.as_deref(), any, !can_forget, review, cx)
+        });
+
         let (data, item) = (self.data.clone(), Item::Server(self.server.clone()));
         let danger = v_flex()
             .gap_3()
@@ -452,6 +540,7 @@ impl Render for ServerSettings {
                 .children(eula)
                 .child(self.runtime.clone())
                 .children(behaviour)
+                .children(sync)
                 .child(danger),
         )
     }

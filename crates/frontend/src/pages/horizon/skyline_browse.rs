@@ -26,7 +26,7 @@ use schema::{
     content::{ContentInstallReason, ContentSource},
     curseforge::{CurseforgeClassId, CurseforgeSearchRequest, CurseforgeSearchResult, CurseforgeSortField},
     loader::Loader,
-    modrinth::{ModrinthProjectType, ModrinthSearchIndex, ModrinthSearchRequest, ModrinthSearchResult},
+    modrinth::{ModrinthLoader, ModrinthProjectType, ModrinthSearchIndex, ModrinthSearchRequest, ModrinthSearchResult},
 };
 use ustr::Ustr;
 
@@ -48,7 +48,7 @@ use super::discover::{Sort, kind_name, search_hint, target_picker};
 const PAGE_SIZE: usize = 20;
 /// CurseForge serves no results past this many.
 const CURSEFORGE_LIMIT: usize = 10_000;
-const KINDS: [Kind; 3] = [Kind::Mod, Kind::Resource, Kind::Shader];
+const KINDS: [Kind; 4] = [Kind::Mod, Kind::Resource, Kind::Datapack, Kind::Shader];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Source {
@@ -82,6 +82,7 @@ impl Source {
             Self::Curseforge => match kind {
                 Kind::Resource => curseforge_page::FILTER_RESOURCEPACK_CATEGORIES,
                 Kind::Shader => curseforge_page::FILTER_SHADERPACK_CATEGORIES,
+                Kind::Datapack => curseforge_page::FILTER_DATAPACK_CATEGORIES,
                 _ => curseforge_page::FILTER_MOD_CATEGORIES,
             }
             .iter()
@@ -95,6 +96,7 @@ fn modrinth_type(kind: Kind) -> ModrinthProjectType {
     match kind {
         Kind::Resource => ModrinthProjectType::Resourcepack,
         Kind::Shader => ModrinthProjectType::Shader,
+        Kind::Datapack => ModrinthProjectType::Datapack,
         _ => ModrinthProjectType::Mod,
     }
 }
@@ -103,6 +105,7 @@ fn content_folder(kind: Kind) -> ContentFolder {
     match kind {
         Kind::Resource => ContentFolder::ResourcePacks,
         Kind::Shader => ContentFolder::Shaders,
+        Kind::Datapack => ContentFolder::Datapacks,
         _ => ContentFolder::Mods,
     }
 }
@@ -125,7 +128,11 @@ impl Query {
     /// The Minecraft version it has to be for. Resource packs and shaders work whatever version they
     /// were made for.
     fn version(&self) -> Option<&'static str> {
-        (self.kind == Kind::Mod).then(|| self.mods.version())
+        match self.kind {
+            Kind::Mod => Some(self.mods.version()),
+            Kind::Datapack => Some(GAME_VERSION),
+            _ => None,
+        }
     }
 
     fn modrinth(&self, offset: usize) -> ModrinthSearchRequest {
@@ -161,6 +168,7 @@ impl Query {
             class_id: match self.kind {
                 Kind::Resource => CurseforgeClassId::Resourcepack,
                 Kind::Shader => CurseforgeClassId::Shader,
+                Kind::Datapack => CurseforgeClassId::Datapack,
                 _ => CurseforgeClassId::Mod,
             } as u32,
             category_ids: (!self.categories.is_empty())
@@ -185,7 +193,8 @@ impl Query {
                 project_id: project_id.clone(),
                 version_id: None,
                 install_dependencies: self.kind == Kind::Mod,
-                only_loaders: None,
+                // Its mod build isn't what was picked
+                only_loaders: (self.kind == Kind::Datapack).then(|| [ModrinthLoader::Datapack].into()),
             },
             ContentSource::CurseforgeProject { project_id } => ContentDownload::Curseforge {
                 project_id: *project_id,
@@ -262,6 +271,7 @@ fn curseforge_hits(result: &CurseforgeSearchResult, kind: Kind) -> Vec<Hit> {
     let section = match kind {
         Kind::Resource => "texture-packs",
         Kind::Shader => "shaders",
+        Kind::Datapack => "data-packs",
         _ => "mc-mods",
     };
     let hits = result.data.iter().map(|hit| {

@@ -1,4 +1,4 @@
-//! An instance's mods, resource packs or shaders. Skyline also has the Java mods in its
+//! An instance's mods, resource packs, datapacks or shaders. Skyline also has the Java mods in its
 //! `mods` folder and in the folders it sorts them into. What comes from Horizon's own registry is
 //! listed with them, and switched and removed by its launcher.
 use std::{
@@ -218,6 +218,7 @@ pub struct HorizonContentSubpage {
     sort_dropdown: Entity<SelectState<NamedDropdown<InstanceContentSortKey>>>,
     file_drag_over: bool,
     _load_task: Task<()>,
+    _worlds_task: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -234,6 +235,7 @@ impl HorizonContentSubpage {
             instance: instance.id.as_str().into(),
             home: home.as_path().into(),
             rows: Default::default(),
+            worlds: Default::default(),
             locked: false,
             sections: Vec::new(),
         };
@@ -277,14 +279,44 @@ impl HorizonContentSubpage {
             sort_dropdown,
             file_drag_over: false,
             _load_task: Task::ready(()),
+            _worlds_task: Task::ready(()),
             _subscriptions: subscriptions,
         };
         page.load(cx);
         page
     }
 
+    /// Whether these are datapacks to add to worlds. A server's are its world's already.
+    fn is_library(&self) -> bool {
+        self.folder() == ContentFolder::Datapacks && !is_server(&self.instance.id)
+    }
+
+    /// Finds the worlds datapacks can be added to.
+    fn load_worlds(&mut self, cx: &mut Context<Self>) {
+        if !self.is_library() {
+            return;
+        }
+        let home: Arc<Path> = self.instance.home.as_path().into();
+        let answer = ask_folder(&self.data.backend_handle, home.clone(), FolderRequest::Worlds);
+        self._worlds_task = cx.spawn(async move |page, cx| {
+            let Ok(FolderResponse::Worlds(worlds)) = answer.await else {
+                return;
+            };
+            let saves = home.join("saves");
+            let worlds = worlds.iter().map(|world| (world.title.clone(), world.path(&saves).into())).collect();
+            _ = page.update(cx, |page, cx| {
+                page.list.update(cx, |list, _| {
+                    if let Some(horizon) = list.delegate_mut().horizon_mut() {
+                        horizon.worlds = worlds;
+                    }
+                });
+            });
+        });
+    }
+
     /// What's on screen stays there meanwhile.
     fn load(&mut self, cx: &mut Context<Self>) {
+        self.load_worlds(cx);
         let folder = self.folder();
         let home: Arc<Path> = self.instance.home.as_path().into();
         let backend = self.data.backend_handle.clone();
@@ -424,6 +456,7 @@ impl HorizonContentSubpage {
         match self.folder() {
             ContentFolder::ResourcePacks => Kind::Resource,
             ContentFolder::Shaders => Kind::Shader,
+            ContentFolder::Datapacks => Kind::Datapack,
             _ => Kind::Mod,
         }
     }
@@ -502,9 +535,11 @@ impl HorizonContentSubpage {
 
     fn add_button(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
         let skyline = self.data.horizon.read(cx).runs_java_mods(&self.instance.id, cx);
-        let from_sites = self.instance.takes_content();
+        // Horizon's own registry has no datapacks
+        let datapacks = self.folder() == ContentFolder::Datapacks;
+        let from_sites = self.instance.takes_content() && (skyline || !datapacks);
         // Its launcher only installs into instances
-        let from_horizon = from_sites && !is_server(&self.instance.id);
+        let from_horizon = from_sites && !datapacks && !is_server(&self.instance.id);
         let files = self.takes_files(cx);
         if !from_sites && !files {
             return None;
@@ -573,6 +608,7 @@ impl HorizonContentSubpage {
         match self.folder() {
             ContentFolder::ResourcePacks => t::instance::content::update_all_resourcepacks(count),
             ContentFolder::Shaders => t::instance::content::update_all_shaders(count),
+            ContentFolder::Datapacks => t::instance::content::update_all_datapacks(count),
             _ => t::instance::content::update_all_mods(count),
         }
     }
@@ -709,6 +745,13 @@ impl Render for HorizonContentSubpage {
                 area.child(crate::component::file_drop::drop_overlay("horizon-content-drop", hint, cx))
             });
 
+        let hint = (self.folder() == ContentFolder::Datapacks).then(|| {
+            if self.is_library() {
+                t::instance::content::datapacks::hint()
+            } else {
+                t::instance::content::datapacks::server_hint()
+            }
+        });
         v_flex()
             .p_4()
             .size_full()
@@ -717,6 +760,10 @@ impl Render for HorizonContentSubpage {
                 self.error
                     .clone()
                     .map(|error| div().ml_1().mb_2().text_sm().text_color(theme.danger).child(error)),
+            )
+            .children(
+                hint.and_then(|hint| crate::explained(hint, cx))
+                    .map(|hint| div().ml_1().mb_2().text_sm().text_color(theme.muted_foreground).child(hint)),
             )
             .child(area)
     }
@@ -808,6 +855,7 @@ mod tests {
             rows: entries.rows,
             locked: false,
             sections: Vec::new(),
+            worlds: Vec::new(),
         };
         assert!(files.validate_pack(&entries.summaries, key, &[7; 20]).is_ok());
         assert!(files.validate_pack(&entries.summaries, key, &[8; 20]).is_err());

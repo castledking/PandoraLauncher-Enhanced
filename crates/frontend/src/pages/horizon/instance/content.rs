@@ -8,7 +8,7 @@ use std::{
 };
 
 use bridge::{
-    horizon::{Content, FolderRequest, FolderResponse, Installed, Instance, Kind, Request, Response},
+    horizon::{Content, FolderRequest, FolderResponse, GAME_VERSION, Installed, Instance, Kind, Request, Response},
     install::{ContentDownload, ContentInstall, ContentInstallFile, ContentInstallPath, InstallTarget},
     instance::{
         ContentFolder, ContentSummary, ContentUpdateContext, ContentUpdateStatus, InstanceContentID,
@@ -55,6 +55,15 @@ use crate::{
 struct Entries {
     summaries: Vec<InstanceContentSummary>,
     rows: FxHashMap<u64, HorizonRow>,
+}
+
+impl Entries {
+    fn packs(&self) -> impl Iterator<Item = (&InstanceContentSummary, &Arc<Path>)> {
+        self.summaries.iter().filter_map(|summary| {
+            let path = self.rows.get(&summary.filename_hash)?.pack_path(summary)?;
+            Some((summary, path))
+        })
+    }
 }
 
 /// The kind of content something from the registry is, going by the folder it's in.
@@ -250,24 +259,50 @@ impl HorizonContentSubpage {
         let generation = self.data.horizon.read(cx).generation();
         self._load_task = cx.spawn(async move |page, cx| {
             let files = files.await;
-            _ = page.update(cx, |page, cx| page.show_known(&files, cx));
+            _ = page.update(cx, |page, cx| page.show_known(&files, generation, cx));
             let installed = installed.await;
-            _ = page.update(cx, |page, cx| page.show(&files, installed, generation, cx));
-            // What's been asked about isn't asked about again
-            if let Ok(FolderResponse::Identified(true)) =
-                ask_folder(&backend, home.clone(), FolderRequest::Identify(folder)).await
+            let Ok(packs) = page.update(cx, |page, cx| {
+                if generation != page.data.horizon.read(cx).generation() {
+                    return Vec::new();
+                }
+                let complete =
+                    matches!((&files, &installed), (Ok(FolderResponse::Content { .. }), Ok(Response::Installed(_))));
+                page.show(&files, installed, cx);
+                if !complete {
+                    return Vec::new();
+                }
+                page.entries
+                    .packs()
+                    .map(|(summary, path)| Content {
+                        path: path.clone(),
+                        summary: summary.clone(),
+                    })
+                    .collect()
+            }) else {
+                return;
+            };
+            // Only ask about local archives after checking ownership against the fresh registry.
+            if !packs.is_empty()
+                && let Ok(FolderResponse::Identified(true)) =
+                    ask_folder(&backend, home.clone(), FolderRequest::Identify(packs)).await
             {
                 let files = ask_folder(&backend, home, FolderRequest::Content(folder)).await;
-                _ = page.update(cx, |page, cx| page.show_known(&files, cx));
+                _ = page.update(cx, |page, cx| page.show_known(&files, generation, cx));
             }
         });
     }
 
     /// Shows the folder without waiting for Horizon, when it's known which files are Horizon's.
-    fn show_known(&mut self, files: &Result<FolderResponse, String>, cx: &mut Context<Self>) {
-        let Ok(FolderResponse::Content { files, mods_on }) = files else { return };
+    fn show_known(&mut self, files: &Result<FolderResponse, String>, generation: u64, cx: &mut Context<Self>) {
+        let Ok(FolderResponse::Content { files, mods_on }) = files else {
+            return;
+        };
         let folder = self.folder();
-        let Some(known) = self.data.horizon.read(cx).known_content(&self.instance.id, folder, files) else {
+        let state = self.data.horizon.read(cx);
+        if state.generation() != generation {
+            return;
+        }
+        let Some(known) = state.known_content(&self.instance, folder, files) else {
             return;
         };
         self.entries = entries(&self.instance, folder, files, mods_on, known);
@@ -280,7 +315,6 @@ impl HorizonContentSubpage {
         &mut self,
         files: &Result<FolderResponse, String>,
         installed: Result<Response, String>,
-        generation: u64,
         cx: &mut Context<Self>,
     ) {
         let folder = self.folder();
@@ -289,16 +323,20 @@ impl HorizonContentSubpage {
                 self.entries = entries(&self.instance, folder, files, mods_on, &installed);
                 self.error = None;
                 self.data.horizon.update(cx, |state, _| {
-                    if state.generation() == generation {
-                        state.keep_content(&self.instance.id, folder, files, installed);
-                    }
+                    state.keep_content(&self.instance.id, folder, files, installed);
                 });
             },
-            // Without a connection, what's known is still right
-            (Ok(_), Err(_)) if self.loaded && self.error.is_none() => {},
+            // Keep the cached list offline only if the current folder still matches it.
+            (Ok(FolderResponse::Content { files, .. }), Err(_))
+                if self.loaded
+                    && self.error.is_none()
+                    && self.data.horizon.read(cx).known_content(&self.instance, folder, files).is_some() => {},
             (Err(error), _) => self.error = Some(error.clone().into()),
             (_, Err(error)) => self.error = Some(error.into()),
             _ => self.error = Some(t::horizon::interrupted().into()),
+        }
+        if self.error.is_some() {
+            self.entries = Entries::default();
         }
         self.loaded = true;
         self.update_list(cx);
@@ -379,7 +417,7 @@ impl HorizonContentSubpage {
         let content = ContentInstall {
             target: InstallTarget::Folder(self.instance.home.as_path().into()),
             loader: Loader::Vanilla,
-            minecraft_version: Ustr::from("26.3"),
+            minecraft_version: Ustr::from(GAME_VERSION),
             files: files.into(),
         };
         horizon::install_files(&self.data, &self.instance.home, content, window, cx);
@@ -435,7 +473,8 @@ impl HorizonContentSubpage {
 
     fn check_updates(&self, window: &mut Window, cx: &mut App) {
         let modal_action = ModalAction::default();
-        let request = FolderRequest::CheckUpdates(self.folder());
+        let summaries = self.entries.packs().map(|(item, _)| item.content_summary.clone()).collect();
+        let request = FolderRequest::CheckUpdates(summaries);
         horizon::work_in_folder(&self.data, &self.instance.home, request, modal_action.clone(), cx);
         let title = t::instance::content::update::check::title().into();
         let error = t::instance::content::update::check::error().into();
@@ -463,7 +502,7 @@ impl Render for HorizonContentSubpage {
         }
 
         // Horizon's launcher keeps the mods up to date
-        let packs = self.folder() != ContentFolder::Mods;
+        let packs = self.entries.packs().next().is_some();
         let updatable = self.list.read(cx).delegate().updatable();
         let header = h_flex()
             .gap_3()
@@ -623,5 +662,88 @@ mod tests {
             assert_eq!(row.registry.as_deref(), (index == 0).then_some("my-pack"));
             assert_eq!(summary.can_toggle, index == 1);
         }
+    }
+    #[test]
+    fn only_local_archives_are_sent_for_project_lookup_and_updates() {
+        let instance: Instance = serde_json::from_str(r#"{"id":"a","home":"game","name":"A"}"#).unwrap();
+        let folder = ContentFolder::ResourcePacks;
+        let managed = Installed {
+            project: "managed".into(),
+            file: "resourcepacks/managed.zip".into(),
+            ..Default::default()
+        };
+        let files = ["managed.zip", "local.zip.disabled", "folder", "unknown.zip"].map(|name| {
+            let mut summary = registry_summary(folder, &managed, false, &[]).unwrap();
+            summary.can_toggle = name != "folder";
+            if name != "unknown.zip" {
+                std::sync::Arc::make_mut(&mut summary.content_summary).hash = [1; 20];
+            }
+            Content {
+                path: instance.home.join("resourcepacks").join(name).into(),
+                summary,
+            }
+        });
+        let entries = entries(&instance, folder, &files, &[], &[managed]);
+        let paths: Vec<_> = entries.packs().map(|(_, path)| path).collect();
+        assert_eq!(paths, vec![&files[1].path]);
+    }
+    #[test]
+    fn version_dialog_rechecks_the_game_and_pack_before_installing() {
+        let instance: Instance = serde_json::from_str(r#"{"id":"a","home":"game","name":"A"}"#).unwrap();
+        let folder = ContentFolder::Shaders;
+        let pack = Installed {
+            project: "shader".into(),
+            file: "shaderpacks/test.zip".into(),
+            ..Default::default()
+        };
+        let mut summary = registry_summary(folder, &pack, false, &[]).unwrap();
+        summary.can_toggle = true;
+        std::sync::Arc::make_mut(&mut summary.content_summary).hash = [7; 20];
+        let file = Content {
+            path: instance.home.join(&pack.file).into(),
+            summary,
+        };
+        let entries = entries(&instance, folder, &[file], &[], &[]);
+        let key = entries.summaries[0].filename_hash;
+        let mut files = super::HorizonFiles {
+            instance: "a".into(),
+            home: instance.home.into(),
+            rows: entries.rows,
+            locked: false,
+        };
+        assert!(files.validate_pack(&entries.summaries, key, &[7; 20]).is_ok());
+        assert!(files.validate_pack(&entries.summaries, key, &[8; 20]).is_err());
+        files.locked = true;
+        assert!(files.validate_pack(&entries.summaries, key, &[7; 20]).is_err());
+        files.locked = false;
+        files.rows.get_mut(&key).unwrap().registry = Some(pack.project);
+        assert!(files.validate_pack(&entries.summaries, key, &[7; 20]).is_err());
+    }
+    #[test]
+    fn cached_registry_cannot_claim_new_or_replaced_packs_as_manual() {
+        let instance: Instance = serde_json::from_str(r#"{"id":"a","home":"game","name":"A"}"#).unwrap();
+        let folder = ContentFolder::ResourcePacks;
+        let managed = Installed {
+            project: "managed".into(),
+            file: r"resourcepacks\managed.zip".into(),
+            ..Default::default()
+        };
+        let file = |name: &str, hash: u8| {
+            let mut summary = registry_summary(folder, &managed, false, &[]).unwrap();
+            summary.can_toggle = true;
+            std::sync::Arc::make_mut(&mut summary.content_summary).hash = [hash; 20];
+            Content {
+                path: instance.home.join("resourcepacks").join(name).into(),
+                summary,
+            }
+        };
+        let mut state = super::horizon::HorizonState::new(bridge::handle::create_pair().1);
+        state.keep_content(&instance.id, folder, &[file("manual.zip", 1)], vec![managed.clone()]);
+        assert!(state.known_content(&instance, folder, &[file("manual.zip", 1)]).is_some());
+        assert!(state.known_content(&instance, folder, &[file("manual.zip", 2)]).is_none());
+        assert!(state.known_content(&instance, folder, &[file("fresh.zip", 3)]).is_none());
+        let files = [file("managed.zip", 4)];
+        let known = state.known_content(&instance, folder, &files).unwrap();
+        assert_eq!(entries(&instance, folder, &files, &[], known).packs().count(), 0);
     }
 }

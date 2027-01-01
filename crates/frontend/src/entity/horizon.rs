@@ -3,7 +3,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use bridge::{
@@ -19,7 +19,7 @@ use bridge::{
 };
 use gpui::{App, Context, Entity, EventEmitter, SharedString, Window};
 use gpui_component::{WindowExt, notification::NotificationType};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use schema::game::InstanceKind;
 
 use crate::{entity::DataEntities, interface_config::InterfaceConfig, modals::generic};
@@ -64,10 +64,8 @@ pub struct HorizonState {
     working: FxHashMap<PathBuf, ServerAction>,
     /// The registry projects in the instances that have been looked at.
     installed: FxHashMap<String, Vec<Installed>>,
-    /// When that was last asked, by instance.
-    installed_at: FxHashMap<String, Instant>,
     /// The files that were in an instance's content folder the last time it was looked at in full.
-    seen: FxHashMap<(String, ContentFolder), FxHashSet<Arc<Path>>>,
+    seen: FxHashMap<(String, ContentFolder), FxHashMap<Arc<Path>, [u8; 20]>>,
     /// The registry project being installed.
     pub installing: Option<String>,
     /// What Discover starts out looking for.
@@ -101,7 +99,6 @@ impl HorizonState {
             games: Default::default(),
             working: Default::default(),
             installed: Default::default(),
-            installed_at: Default::default(),
             seen: Default::default(),
             installing: None,
             discover_kind: Kind::Mod,
@@ -226,7 +223,6 @@ impl HorizonState {
     }
 
     fn keep_installed(&mut self, instance: String, list: Vec<Installed>) {
-        self.installed_at.insert(instance.clone(), Instant::now());
         self.installed.insert(instance, list);
     }
 
@@ -237,19 +233,25 @@ impl HorizonState {
 
     /// Remembers what a folder holds and what Horizon installed, so that it's shown at once next time.
     pub fn keep_content(&mut self, instance: &str, folder: ContentFolder, files: &[Content], list: Vec<Installed>) {
-        let files = files.iter().map(|file| file.path.clone()).collect();
+        let files = files.iter().map(|file| (file.path.clone(), file.summary.content_summary.hash)).collect();
         self.seen.insert((instance.to_owned(), folder), files);
         self.keep_installed(instance.to_owned(), list);
     }
 
     /// What Horizon installed, if that's enough to tell whose each of these files is. Something else
     /// may have put a new one there since, which must not look like it was added by hand.
-    pub fn known_content(&self, instance: &str, folder: ContentFolder, files: &[Content]) -> Option<&[Installed]> {
-        let installed = self.installed.get(instance)?;
-        let recent = self.installed_at.get(instance).is_some_and(|at| at.elapsed() < Duration::from_secs(10));
-        let seen = self.seen.get(&(instance.to_owned(), folder));
-        let known = |file: &Content| seen.is_some_and(|seen| seen.contains(&file.path));
-        (recent || files.iter().all(known)).then_some(installed)
+    pub fn known_content(&self, instance: &Instance, folder: ContentFolder, files: &[Content]) -> Option<&[Installed]> {
+        let installed = self.installed.get(&instance.id)?;
+        let seen = self.seen.get(&(instance.id.clone(), folder));
+        // Even a very recent response may predate a registry install. Never infer that a
+        // new or replaced file is manual just because the last request was fast.
+        let known = |file: &Content| {
+            seen.and_then(|seen| seen.get(&file.path)) == Some(&file.summary.content_summary.hash)
+                || installed
+                    .iter()
+                    .any(|item| instance.home.join(item.file.replace('\\', "/")) == *file.path)
+        };
+        files.iter().all(known).then_some(installed)
     }
 
     /// What Horizon's browser has put in an instance, as far as it's been looked at.
@@ -376,7 +378,6 @@ impl HorizonState {
         self.instances.clear();
         self.servers.clear();
         self.installed.clear();
-        self.installed_at.clear();
         self.seen.clear();
         self.refreshing = false;
         self.refresh(cx);

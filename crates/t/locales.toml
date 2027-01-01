@@ -7575,6 +7575,8 @@ en = "Sandboxing needs bubblewrap and xdg-dbus-proxy, or Landlock in Flatpak."
 en = "Add from ${source: &str}"
 [horizon.content.close_first]
 en = "Close the game before changing its files."
+[horizon.content.pack_changed]
+en = "This pack changed or is already updating. Reopen the version picker."
 [horizon.content.wrong_files]
 en = "Only .${extension: &str} files can be added here."
 [horizon.sign_in]

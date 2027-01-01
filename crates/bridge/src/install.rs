@@ -20,6 +20,11 @@ pub enum InstallTarget {
     Instance(InstanceID),
     /// A game folder Pandora has no instance of its own for, such as one of Horizon's.
     Folder(Arc<Path>),
+    /// Only replace the Horizon archive selected before the download started.
+    ReplacePack {
+        home: Arc<Path>,
+        expected: [u8; 20],
+    },
     Library,
     NewInstance {
         loader_version: Option<Ustr>,

@@ -14,11 +14,14 @@ use uuid::Uuid;
 
 use crate::{
     instance::{
-        ContentFolder, InstanceContentSummary, InstanceScreenshotSummary, InstanceServerSummary, InstanceStatus,
-        InstanceWorldSummary,
+        ContentFolder, ContentSummary, InstanceContentSummary, InstanceScreenshotSummary, InstanceServerSummary,
+        InstanceStatus, InstanceWorldSummary,
     },
     message::QuickPlayLaunch,
 };
+
+/// Minecraft compatibility used for Horizon pack versions and server queries.
+pub const GAME_VERSION: &str = "26.3";
 
 /// Skyline installs a user wrapper even when the system command is installed.
 /// Flatpak's own XDG_DATA_HOME points at a different, empty installation.
@@ -348,12 +351,12 @@ pub enum FolderRequest {
     DeleteScreenshot(Arc<Path>),
     Content(ContentFolder),
     /// Finds out which projects the files are from, for their icons and updates.
-    Identify(ContentFolder),
-    CheckUpdates(ContentFolder),
+    Identify(Vec<Content>),
+    CheckUpdates(Vec<Arc<ContentSummary>>),
     /// Installs the newer versions that were found.
     Update {
         folder: ContentFolder,
-        paths: Vec<Arc<Path>>,
+        packs: Vec<(Arc<Path>, [u8; 20])>,
     },
     /// Says which project files put there by hand are from.
     SetProject {

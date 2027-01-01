@@ -358,7 +358,7 @@ impl BackendState {
                 }),
                 dot_minecraft: dot_minecraft_dir.into(),
             })
-        } else if let InstallTarget::Folder(home) = &content.target {
+        } else if let InstallTarget::Folder(home) | InstallTarget::ReplacePack { home, .. } = &content.target {
             Some(InstanceContentDirectories {
                 content_folders: EnumMap::from_fn(|folder: ContentFolder| home.join(folder.folder_name()).into()),
                 dot_minecraft: home.clone(),
@@ -373,6 +373,33 @@ impl BackendState {
 
             for install in files {
                 let target_path = content_directories.resolve(install.install_path.clone());
+
+                if let InstallTarget::ReplacePack { home, expected } = &content.target {
+                    let Some(replace) = &install.replace else {
+                        modal_action.set_finished_with_error("Missing original Horizon pack.".into());
+                        continue;
+                    };
+                    let old = content_directories.resolve(replace.clone());
+                    let previous = self.mod_metadata_manager.get_path(&old);
+                    match crate::horizon::folder::replace_pack(
+                        home,
+                        &install.from,
+                        &old,
+                        &target_path,
+                        expected,
+                        &previous,
+                        &install.mod_summary,
+                    ) {
+                        Ok(()) if matches!(install.mod_summary.extra, ContentType::ShaderPack) => {
+                            Self::replace_shaderpack_settings_path(&old, &target_path);
+                        },
+                        Ok(()) => {},
+                        Err(error) => modal_action.set_finished_with_error(
+                            format!("Could not update {}: {error}", target_path.display()).into(),
+                        ),
+                    }
+                    continue;
+                }
 
                 _ = std::fs::create_dir_all(target_path.parent().unwrap());
 

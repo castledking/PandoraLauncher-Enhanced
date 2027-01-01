@@ -762,6 +762,13 @@ impl ChangeVersionDialog {
                             return;
                         }
 
+                        if let InstallTarget::ReplacePack { expected, .. } = &target
+                            && let Err(message) =
+                                content_list.read(cx).delegate().validate_pack_change(filename_hash, expected)
+                        {
+                            window.push_notification((NotificationType::Warning, message), cx);
+                            return;
+                        }
                         let install_file = match &selected.source {
                             VersionSource::Modrinth(version) => {
                                 let Some(file) =
@@ -867,7 +874,7 @@ impl ChangeVersionDialog {
                             window,
                             cx,
                         );
-                        if let InstallTarget::Folder(home) = &target {
+                        if let InstallTarget::ReplacePack { home, .. } = &target {
                             crate::entity::horizon::changed_after(&data, home, modal_action, cx);
                         }
                         content_list.update(cx, |_, cx| cx.notify());

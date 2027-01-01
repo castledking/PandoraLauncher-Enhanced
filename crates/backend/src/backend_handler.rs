@@ -334,7 +334,7 @@ impl BackendState {
     /// The installs that bring files up to the newer versions [`Self::check_updates`] found.
     pub(crate) fn update_installs(
         &self,
-        target: InstallTarget,
+        target: impl Fn([u8; 20]) -> InstallTarget,
         files: &[(InstanceContentSummary, InstancePath, Loader, Ustr)],
     ) -> Vec<ContentInstall> {
         let updates = self.mod_metadata_manager.updates.read();
@@ -384,7 +384,7 @@ impl BackendState {
                     };
 
                     content_installs.push(ContentInstall {
-                        target: target.clone(),
+                        target: target(mod_summary.content_summary.hash),
                         loader: *loader,
                         minecraft_version: *minecraft_version,
                         files: [ContentInstallFile {
@@ -432,7 +432,7 @@ impl BackendState {
                     };
 
                     content_installs.push(ContentInstall {
-                        target: target.clone(),
+                        target: target(mod_summary.content_summary.hash),
                         loader: *loader,
                         minecraft_version: *minecraft_version,
                         files: [ContentInstallFile {
@@ -1394,7 +1394,7 @@ impl BackendState {
                     return;
                 };
 
-                for content_install in self.update_installs(InstallTarget::Instance(id), &files) {
+                for content_install in self.update_installs(|_| InstallTarget::Instance(id), &files) {
                     self.install_content(content_install, modal_action.clone()).await;
                 }
                 modal_action.set_finished();

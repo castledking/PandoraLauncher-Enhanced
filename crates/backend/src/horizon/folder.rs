@@ -6,9 +6,9 @@ use std::{
 };
 
 use bridge::{
-    horizon::{Content, FolderRequest, FolderResponse},
+    horizon::{Content, FolderRequest, FolderResponse, GAME_VERSION},
     install::InstallTarget,
-    instance::{ContentFolder, InstanceContentSummary, InstanceID, InstancePath},
+    instance::{ContentFolder, ContentSummary, InstanceContentSummary, InstanceID, InstancePath},
     modal_action::ModalAction,
     safe_path::SafePath,
 };
@@ -16,9 +16,6 @@ use schema::{auxiliary::AuxiliaryContentMeta, content_label::ContentLabelEdit, l
 use ustr::Ustr;
 
 use crate::{BackendState, instance::Instance, mod_metadata::ModMetadataManager};
-
-/// The Minecraft version Horizon is, which its servers are asked as.
-const GAME_VERSION: &str = "26.3";
 
 /// The kinds of content that are files here.
 const PACKS: [ContentFolder; 2] = [ContentFolder::ResourcePacks, ContentFolder::Shaders];
@@ -87,6 +84,60 @@ fn check_content(home: &Path, path: &Path) -> Result<(), String> {
     } else {
         Err("This file isn’t part of the instance.".into())
     }
+}
+
+/// Replacing a pack must never overwrite a different file, including a registry pack.
+/// A same-name download is staged first so a failed copy leaves the original intact.
+pub(crate) fn replace_pack(
+    home: &Path,
+    source: &Path,
+    old: &Path,
+    new: &Path,
+    expected: &[u8; 20],
+    previous: &ContentSummary,
+    next: &ContentSummary,
+) -> std::io::Result<()> {
+    use std::{fs, io};
+    if &previous.hash != expected || check_content(home, old).is_err() || old.parent() != new.parent() || !old.is_file()
+    {
+        return Err(io::Error::other("The original Horizon pack is no longer available."));
+    }
+    let staged = if old == new {
+        new.with_file_name(format!(".{}.tmp", uuid::Uuid::new_v4()))
+    } else {
+        new.to_owned()
+    };
+    let mut input = fs::File::open(source)?;
+    let mut output = fs::File::create_new(&staged)?;
+    let result = io::copy(&mut input, &mut output);
+    drop(output);
+    let result = result.and_then(|_| {
+        if old == new {
+            fs::rename(&staged, new)
+        } else {
+            fs::remove_file(old)
+        }
+    });
+    if let Err(error) = result {
+        _ = fs::remove_file(&staged);
+        return Err(error);
+    }
+
+    // Horizon labels live under .pandora, separate from Minecraft's adjacent aux files.
+    let label = |path: &Path, summary: &ContentSummary| {
+        let path = SafePath::from_std_path(path.strip_prefix(home).ok()?)?;
+        let relative = crate::fs::pandora_relative_aux_path(&summary.id, &summary.name, &path)?;
+        Some(relative.to_path(&home.join(".pandora")))
+    };
+    if let (Some(from), Some(to)) = (label(old, previous), label(new, next))
+        && from != to
+        && from.is_file()
+        && !to.exists()
+        && let Err(error) = fs::rename(&from, &to)
+    {
+        log::warn!("Unable to move Horizon label {from:?} to {to:?}: {error}");
+    }
+    Ok(())
 }
 
 fn set_enabled(path: &Path, enabled: bool) -> Result<(), String> {
@@ -192,30 +243,41 @@ pub async fn run(
     }
     let version = Ustr::from(GAME_VERSION);
     match request {
-        FolderRequest::Identify(kind) => {
-            let files = files(&backend, &home, kind).await?;
+        FolderRequest::Identify(files) => {
+            files.iter().try_for_each(|file| check_content(&home, &file.path))?;
             let summaries: Vec<_> = files.iter().map(|file| file.summary.clone()).collect();
             let found = crate::content_links::link_files(&backend, &files).await;
             crate::content_tags::after_content_loaded(&backend, &summaries);
             return Ok(FolderResponse::Identified(found));
         },
-        FolderRequest::CheckUpdates(kind) => {
-            let files = files(&backend, &home, kind).await?;
-            let content = files.iter().map(|file| (file.summary.content_summary.clone(), Loader::Vanilla, version));
+        FolderRequest::CheckUpdates(summaries) => {
+            let content = summaries.into_iter().map(|summary| (summary, Loader::Vanilla, version));
             backend.check_updates(content.collect(), Default::default(), modal_action).await;
             return Ok(FolderResponse::Done);
         },
-        FolderRequest::Update { folder, paths } => {
+        FolderRequest::Update { folder, packs } => {
             let files: Vec<_> = files(&backend, &home, folder)
                 .await?
                 .into_iter()
-                .filter(|file| paths.contains(&file.path))
+                .filter(|file| {
+                    file.summary.can_toggle
+                        && packs
+                            .iter()
+                            .any(|(path, hash)| *path == file.path && *hash == file.summary.content_summary.hash)
+                })
                 .filter_map(|file| {
                     let path = SafePath::from_std_path(file.path.strip_prefix(&home).ok()?)?;
                     Some((file.summary, InstancePath::InDotMinecraft(path), Loader::Vanilla, version))
                 })
                 .collect();
-            for install in backend.update_installs(InstallTarget::Folder(home.clone()), &files) {
+            if files.len() != packs.len() {
+                return Err("The selected packs changed. Check for updates again.".into());
+            }
+            let target = |expected| InstallTarget::ReplacePack {
+                home: home.clone(),
+                expected,
+            };
+            for install in backend.update_installs(target, &files) {
                 backend.install_content(install, modal_action.clone()).await;
             }
             return Ok(FolderResponse::Done);
@@ -226,4 +288,79 @@ pub async fn run(
     tokio::task::spawn_blocking(move || respond(&backend, &home, request))
         .await
         .map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bridge::instance::UNKNOWN_CONTENT_SUMMARY;
+    use std::fs;
+
+    #[test]
+    fn updating_a_pack_does_not_overwrite_a_neighbour_or_recreate_a_missing_pack() {
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let folder = home.join("resourcepacks");
+        fs::create_dir_all(&folder).unwrap();
+        let old = folder.join("v1.zip");
+        let new = folder.join("v2.zip");
+        let source = home.join("download");
+        fs::write(&source, "new").unwrap();
+        fs::write(&old, "original").unwrap();
+        fs::write(&new, "registry").unwrap();
+        let update =
+            || replace_pack(&home, &source, &old, &new, &[0; 20], &UNKNOWN_CONTENT_SUMMARY, &UNKNOWN_CONTENT_SUMMARY);
+        assert!(update().is_err());
+        assert_eq!(fs::read(&old).unwrap(), b"original");
+        assert_eq!(fs::read(&new).unwrap(), b"registry");
+        fs::remove_file(&old).unwrap();
+        fs::remove_file(&new).unwrap();
+        assert!(update().is_err());
+        assert!(!new.exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn changing_a_pack_during_download_cancels_the_replacement() {
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let folder = home.join("resourcepacks");
+        fs::create_dir_all(&folder).unwrap();
+        let old = folder.join("pack.zip");
+        let source = home.join("download");
+        fs::write(&old, "changed").unwrap();
+        fs::write(&source, "new").unwrap();
+        let replace = |expected| {
+            replace_pack(&home, &source, &old, &old, expected, &UNKNOWN_CONTENT_SUMMARY, &UNKNOWN_CONTENT_SUMMARY)
+        };
+        assert!(replace(&[1; 20]).is_err());
+        assert_eq!(fs::read(&old).unwrap(), b"changed");
+        replace(&[0; 20]).unwrap();
+        assert_eq!(fs::read(&old).unwrap(), b"new");
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
+    fn disabled_shader_keeps_its_horizon_label_when_changing_version() {
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let folder = home.join("shaderpacks");
+        let labels = home.join(".pandora/shaderpacks");
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(&labels).unwrap();
+        let source = home.join("download");
+        let old = folder.join("v1.zip.disabled");
+        let new = folder.join("v2.zip.disabled");
+        fs::write(&source, "new").unwrap();
+        fs::write(&old, "previous").unwrap();
+        fs::write(labels.join(".v1.zip.aux.json"), "label").unwrap();
+        replace_pack(&home, &source, &old, &new, &[0; 20], &UNKNOWN_CONTENT_SUMMARY, &UNKNOWN_CONTENT_SUMMARY).unwrap();
+        assert_eq!(fs::read(&new).unwrap(), b"new");
+        assert!(!old.exists());
+        assert_eq!(fs::read(labels.join(".v2.zip.aux.json")).unwrap(), b"label");
+        assert!(!labels.join(".v1.zip.aux.json").exists());
+        assert!(
+            replace_pack(&home, &old, &new, &new, &[0; 20], &UNKNOWN_CONTENT_SUMMARY, &UNKNOWN_CONTENT_SUMMARY)
+                .is_err()
+        );
+        assert_eq!(fs::read(&new).unwrap(), b"new");
+        fs::remove_dir_all(home).unwrap();
+    }
 }

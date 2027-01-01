@@ -7655,12 +7655,6 @@ en = "Create your first instance"
 en = "The instance couldn’t be created"
 [horizon.instances.newest_version]
 en = "Newest version"
-[horizon.instances.not_played]
-en = "Not played yet"
-[horizon.instances.played]
-en = "${time: &str} played"
-[horizon.instances.playtime]
-en = "Playtime"
 [horizon.instances.add_mods]
 en = "Add mods"
 [horizon.instances.name_empty]

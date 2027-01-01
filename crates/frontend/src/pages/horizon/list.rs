@@ -341,13 +341,11 @@ fn version_label(instance: &Instance) -> SharedString {
     }
 }
 
-fn playtime_label(instance: &Instance) -> SharedString {
-    if instance.played_secs == 0 {
-        t::horizon::instances::not_played().into()
-    } else {
-        t::horizon::instances::played(&crate::pages::instance::quickplay_subpage::format_playtime(instance.played_secs))
-            .into()
-    }
+/// The version a server runs, by the name instances on it have for it.
+fn server_version(server: &Server, instances: &[Instance]) -> SharedString {
+    let place = server.place();
+    let named = |instance: &&Instance| instance.version_label.is_some() && instance.version == place.version;
+    version_label(instances.iter().find(named).filter(|_| place.version.is_some()).unwrap_or(&place))
 }
 
 /// The icon it was given, or else Horizon's mark on a tinted square, or a server's. Clicking it
@@ -909,8 +907,11 @@ fn render_card(
     let line = |text: SharedString| div().truncate().text_xs().text_color(theme.muted_foreground).child(text);
     let (second_icon, second) = second_button(index, item);
     let details = match item {
-        Item::Instance(instance) => vec![line(version_label(instance)), line(playtime_label(instance))],
-        Item::Server(server) => vec![line(server.dir.to_string_lossy().into_owned().into())],
+        Item::Instance(instance) => vec![line(version_label(instance))],
+        Item::Server(server) => vec![
+            line(server_version(server, &data.horizon.read(cx).instances)),
+            line(server.dir.to_string_lossy().into_owned().into()),
+        ],
     };
 
     v_flex()
@@ -1063,11 +1064,9 @@ impl HorizonList {
             column("name", t::instance::name(), 220.).sortable(),
         ]);
         match kind {
-            ListKind::Instances => columns.extend([
-                column("version", t::instance::version(), 220.).sortable(),
-                column("playtime", t::horizon::instances::playtime(), 170.),
-            ]),
+            ListKind::Instances => columns.push(column("version", t::instance::version(), 220.).sortable()),
             ListKind::Servers => columns.extend([
+                column("version", t::server::column::version(), 220.).sortable(),
                 column("status", t::server::column::status(), 130.),
                 column("folder", t::horizon::folder(), 320.).sortable(),
             ]),
@@ -1256,6 +1255,7 @@ impl HorizonList {
     fn apply_sort(&mut self, cx: &App) {
         self.order.refresh(&self.items, |item, key| match (key, item) {
             ("version", Item::Instance(instance)) => version_label(instance),
+            ("version", Item::Server(server)) => server_version(server, &self.data.horizon.read(cx).instances),
             ("folder", _) => item.folder().to_string_lossy().into_owned().into(),
             _ => item.name().to_owned().into(),
         });
@@ -1381,7 +1381,9 @@ impl TableDelegate for HorizonList {
                 .into_any_element(),
             ("name", _) => cell().gap_2().child(item_name(index, item, &self.data, cx)).into_any_element(),
             ("version", Item::Instance(instance)) => text(version_label(instance)),
-            ("playtime", Item::Instance(instance)) => text(playtime_label(instance)),
+            ("version", Item::Server(server)) => {
+                text(server_version(server, &self.data.horizon.read(cx).instances))
+            },
             ("grip", _) if self.order.manual() => {
                 let (key, name) = (item.key().to_owned().into(), item.name().to_owned().into());
                 list_order::drag_handle_for(cx.entity_id(), row, key, name, cx)
